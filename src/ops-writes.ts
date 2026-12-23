@@ -17,7 +17,7 @@
  * the returned record and a fresh committed snapshot to the shared detail
  * projection in `src/ops-records.ts`.
  */
-import { MissingRecordError, ValidationError } from "./model.ts";
+import { MissingRecordError, ValidationError, TASK_PRIORITIES, TASK_STATUSES } from "./model.ts";
 import { submitTranscript } from "./transcript-import.ts";
 import { transcriptService, type TranscriptImportOutcome } from "./transcript-store.ts";
 import type {
@@ -287,13 +287,56 @@ function visibleItem(snapshot: Snapshot, itemId: string): void {
  * supplied status string is passed unchanged for the store to validate.
  */
 /** One scalar field of a task's saved record, as the change map reports it. */
-type PatchScalarField = "title" | "owner" | "dueDate" | "context";
+type PatchScalarField = "title" | "status" | "priority" | "owner" | "dueDate" | "context";
 
 /** The editable scalar fields a supplied patch can actually change. */
-const PATCH_SCALAR_FIELDS: readonly PatchScalarField[] = ["title", "owner", "dueDate", "context"];
+const PATCH_SCALAR_FIELDS: readonly PatchScalarField[] = [
+  "title",
+  "status",
+  "priority",
+  "owner",
+  "dueDate",
+  "context",
+];
+
+/** The output-only completion day, reported beside the editable fields. */
+type PatchReportField = PatchScalarField | "finishedOn";
+
+/** The editable fields the change map compares, completion day included. */
+const PATCH_REPORT_FIELDS: readonly PatchReportField[] = [...PATCH_SCALAR_FIELDS, "finishedOn"];
+
+/** The store's own validated-text and date reasons a task edit can raise. */
+const PATCH_TITLE_REASON = "task.title must be nonblank";
+const PATCH_DUE_DATE_REASONS: readonly string[] = [
+  "task.dueDate must be a YYYY-MM-DD date",
+  "task.dueDate must be a real calendar date",
+];
+const PATCH_STATUS_REASON = `task.status must be one of ${TASK_STATUSES.join(", ")}`;
+const PATCH_PRIORITY_REASON = `task.priority must be one of ${TASK_PRIORITIES.join(", ")}`;
+
+/** The record form's wording for one task edit refusal. */
+const PATCH_TITLE_REQUIRED = "Title is required";
+const PATCH_DUE_DATE_INVALID = "Enter a valid date for due date";
+const PATCH_STATUS_CHOICE = "Choose a valid status";
+const PATCH_PRIORITY_CHOICE = "Choose a valid priority";
+
+/**
+ * Translate only the task edit's own store refusals into the wording the task
+ * form shows a person; every other failure is propagated unchanged so create
+ * operations and unrelated validation reasons keep their own messages.
+ */
+function editRefusal(error: unknown): unknown {
+  if (!(error instanceof ValidationError)) return error;
+  const message = error.message;
+  if (message === PATCH_TITLE_REASON) return new ValidationError(PATCH_TITLE_REQUIRED);
+  if (PATCH_DUE_DATE_REASONS.includes(message)) return new ValidationError(PATCH_DUE_DATE_INVALID);
+  if (message === PATCH_STATUS_REASON) return new ValidationError(PATCH_STATUS_CHOICE);
+  if (message === PATCH_PRIORITY_REASON) return new ValidationError(PATCH_PRIORITY_CHOICE);
+  return error;
+}
 
 /** One scalar value as the change map reports it: null when the stored record has none. */
-function scalarChangeValue(task: Task, field: PatchScalarField): string | null {
+function scalarChangeValue(task: Task, field: PatchReportField): string | null {
   const value = task[field];
   return value === undefined ? null : value;
 }
@@ -307,7 +350,7 @@ function scalarChangeValue(task: Task, field: PatchScalarField): string | null {
 function taskChanges(
   before: Task,
   after: Task,
-  fields: readonly PatchScalarField[],
+  fields: readonly PatchReportField[],
 ): Record<string, { readonly old: string | null; readonly new: string | null }> {
   const changes: Record<string, { readonly old: string | null; readonly new: string | null }> = {};
   for (const field of fields) {
@@ -346,20 +389,29 @@ export async function patchTaskOperation(
   if (dueDate !== undefined) edit.dueDate = dueDate;
   const context = optionalString(args, "context");
   if (context !== undefined) edit.context = context;
+  const status = optionalString(args, "status");
+  if (status !== undefined) edit.status = status as TaskStatus;
+  const priority = optionalString(args, "priority");
+  if (priority !== undefined) edit.priority = priority as TaskPriority;
   if (Object.keys(edit).length === 0) {
     throw new ValidationError("Supply at least one field to change.");
   }
   let original: Task | undefined;
-  const saved = await store.updateTask(taskId, edit, (snapshot) => {
-    original = visibleTask(snapshot, taskId);
-  });
+  let saved: Task;
+  try {
+    saved = await store.updateTask(taskId, edit, (snapshot) => {
+      original = visibleTask(snapshot, taskId);
+    });
+  } catch (error) {
+    throw editRefusal(error);
+  }
   const before = original;
   if (before === undefined) {
     throw new Error("The queued task edit did not capture its pre-edit record.");
   }
   return {
     task: taskDetail(store.snapshot(), saved),
-    changes: taskChanges(before, saved, PATCH_SCALAR_FIELDS),
+    changes: taskChanges(before, saved, PATCH_REPORT_FIELDS),
   };
 }
 

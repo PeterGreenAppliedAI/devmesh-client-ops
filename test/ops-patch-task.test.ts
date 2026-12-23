@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { patchTaskOperation } from "../src/ops-writes.ts";
+import { patchTaskOperation as patchTaskOperation } from "../src/ops-writes.ts";
 import type { Snapshot, Store } from "../src/store.ts";
 import { startHarness, type McpHarness } from "./mcp-harness.ts";
 
@@ -30,7 +30,7 @@ function committed(started: McpHarness): string {
 }
 
 async function withStoreClock(
-  run: (started: McpHarness, clock: { at: (iso: string) => void }) => Promise<void>,
+  run: (started: McpHarness, clock: { at: (iso: string) => void; day: (month: number, day: number) => void }) => Promise<void>,
 ): Promise<void> {
   let now = new Date(2026, 11, 20, 12);
   const started = await startHarness({ storeNow: () => now });
@@ -38,6 +38,9 @@ async function withStoreClock(
   const clock = {
     at(iso: string): void {
       now = new Date(iso);
+    },
+    day(month: number, day: number): void {
+      now = new Date(2026, month - 1, day, 12);
     },
   };
   try {
@@ -210,6 +213,117 @@ describe("operations: patch_task directly", () => {
       assert.deepEqual(secondResult.changes, { title: { old: "First saved", new: "Second saved" } });
       const stored = started.store.snapshot().tasks.find((entry) => entry.id === "task-1");
       assert.equal(stored?.title, "Second saved");
+    });
+  });
+});
+
+describe("operations: patch_task scalar edits and refusals", () => {
+  it("applies a valid multi-field edit and reports every changed scalar", async () => {
+    await withStoreClock(async (started) => {
+      await seed(started.store);
+      const result = await patchTaskOperation(started.store, {
+        taskId: "task-1",
+        title: "  Revised title  ",
+        status: "in_progress",
+        priority: "low",
+        owner: "Ada",
+        dueDate: "2027-01-11",
+        context: "First line\nSecond line",
+      });
+      assert.deepEqual(result.changes, {
+        title: { old: "Prepare outline", new: "  Revised title  " },
+        status: { old: "waiting", new: "in_progress" },
+        priority: { old: "high", new: "low" },
+        owner: { old: "Mira", new: "Ada" },
+        dueDate: { old: "2026-12-24", new: "2027-01-11" },
+        context: { old: "Keep the appendix", new: "First line\nSecond line" },
+      });
+      const stored = started.store.snapshot().tasks.find((entry) => entry.id === "task-1");
+      assert.ok(stored !== undefined);
+      assert.equal(stored.title, "  Revised title  ", "supplied text is kept literally");
+      assert.equal(stored.status, "in_progress");
+      assert.equal(stored.priority, "low");
+      assert.equal(stored.owner, "Ada");
+      assert.equal(stored.dueDate, "2027-01-11");
+      assert.equal(stored.context, "First line\nSecond line");
+      assert.equal(stored.projectId, "project-1", "the project link stays as stored");
+    });
+  });
+
+  it("refuses blank titles, blank and invalid enums, malformed and impossible dates, keeping persisted state", async () => {
+    await withStoreClock(async (started) => {
+      await seed(started.store);
+      const snapshotBefore = JSON.stringify(started.store.snapshot());
+      const documentBefore = committed(started);
+      const activityBefore = started.store.snapshot().activity?.length ?? 0;
+      const cases: [Record<string, unknown>, RegExp][] = [
+        [{ taskId: "task-1", title: "   " }, /Title is required/],
+        [{ taskId: "task-1", status: "" }, /Choose a valid status/],
+        [{ taskId: "task-1", status: "finished" }, /Choose a valid status/],
+        [{ taskId: "task-1", priority: "" }, /Choose a valid priority/],
+        [{ taskId: "task-1", priority: "urgent" }, /Choose a valid priority/],
+        [{ taskId: "task-1", dueDate: "24-12-2026" }, /Enter a valid date for due date/],
+        [{ taskId: "task-1", dueDate: "2026-02-30" }, /Enter a valid date for due date/],
+        [
+          { taskId: "task-1", title: "Revised outline", dueDate: "2026-02-30" },
+          /Enter a valid date for due date/,
+        ],
+      ];
+      for (const [args, reason] of cases) {
+        await assert.rejects(patchTaskOperation(started.store, args), reason, JSON.stringify(args));
+        assert.equal(JSON.stringify(started.store.snapshot()), snapshotBefore, `${JSON.stringify(args)} keeps the snapshot`);
+        assert.equal(committed(started), documentBefore, `${JSON.stringify(args)} keeps the committed bytes`);
+        assert.equal(started.store.snapshot().activity?.length ?? 0, activityBefore, "no activity is recorded");
+      }
+    });
+  });
+
+  it("records completion, repeated completion, reopening and refinishing against saved records", async () => {
+    await withStoreClock(async (started, clock) => {
+      await seed(started.store);
+
+      clock.day(12, 21);
+      const completed = await patchTaskOperation(started.store, { taskId: "task-1", status: "done" });
+      assert.deepEqual(completed.changes, {
+        status: { old: "waiting", new: "done" },
+        finishedOn: { old: null, new: "2026-12-21" },
+      });
+      assert.equal(completed.task.finishedOn, "2026-12-21");
+      let stored = started.store.snapshot().tasks.find((entry) => entry.id === "task-1");
+      assert.equal(stored?.finishedOn, "2026-12-21");
+      const eventsAfterCompletion = started.store.snapshot().activity?.length ?? 0;
+
+      // A repeated completion is a same-value edit: no change pair, no activity.
+      const repeated = await patchTaskOperation(started.store, { taskId: "task-1", status: "done" });
+      assert.deepEqual(repeated.changes, {});
+      assert.equal(repeated.task.finishedOn, "2026-12-21");
+      assert.equal(started.store.snapshot().activity?.length ?? 0, eventsAfterCompletion);
+
+      // Reopening drops the completion day from the record and reports the removal.
+      clock.day(12, 22);
+      const reopened = await patchTaskOperation(started.store, { taskId: "task-1", status: "waiting" });
+      assert.deepEqual(reopened.changes, {
+        status: { old: "done", new: "waiting" },
+        finishedOn: { old: "2026-12-21", new: null },
+      });
+      assert.equal("finishedOn" in reopened.task, false);
+      stored = started.store.snapshot().tasks.find((entry) => entry.id === "task-1");
+      assert.equal(stored?.finishedOn, undefined);
+
+      // Refinishing stamps the new local day, not the earlier one.
+      clock.day(12, 23);
+      const refinished = await patchTaskOperation(started.store, { taskId: "task-1", status: "done" });
+      assert.deepEqual(refinished.changes, {
+        status: { old: "waiting", new: "done" },
+        finishedOn: { old: null, new: "2026-12-23" },
+      });
+      stored = started.store.snapshot().tasks.find((entry) => entry.id === "task-1");
+      assert.equal(stored?.finishedOn, "2026-12-23");
+      const activity = started.store.snapshot().activity ?? [];
+      const last = activity[activity.length - 1];
+      assert.equal(last?.action, "edit");
+      assert.equal(last?.targetKind, "task");
+      assert.equal(last?.targetId, "task-1");
     });
   });
 });
