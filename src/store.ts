@@ -3495,6 +3495,15 @@ class StoreImpl implements Store {
           throw new ValidationError("An invoiced time entry cannot be edited");
         }
         const changes: TimeEntryEditFields = validateTimeEntryEdit(edit);
+        // The shared limits are applied inside the serialized commit, against
+        // the record and settings that are actually being edited: a supplied
+        // duration is compared with the entry's own stored minutes and a
+        // supplied price with the historical basis that field carries, so one
+        // grandfather exception never authorizes a different excessive value.
+        // The explicit undefined checks keep zero and null meanings intact.
+        if (changes.minutes !== undefined) {
+          requireEntryMinutes(changes.minutes, current.minutes);
+        }
         // The inheritance command is separated from the ordinary edits before
         // anything is merged, because it rewrites the stored billing shape
         // rather than a single field.
@@ -3505,15 +3514,22 @@ class StoreImpl implements Store {
             throw new ValidationError("Only a manual time entry can inherit the engagement rate");
           }
           const engagement = findRecord(draft.engagements, current.engagementId, "engagement");
+          const resolved = this.inheritedRateFor(draft, engagement, current.clientId);
+          // A deliberate copy of the current agreement is a newly copied price:
+          // it faces the absolute ceiling unless it restores the inherited
+          // historical basis the record already held.
+          requireEntryRate(resolved, {}, current.inheritedRate);
           const { rate: _rate, ...retained } = current;
           updated = parseTimeEntry({
             ...retained,
             ...ordinary,
-            inheritedRate: this.inheritedRateFor(draft, engagement, current.clientId),
+            inheritedRate: resolved,
           });
         } else if (changes.rate !== undefined) {
           // An explicit rate, zero and null included, replaces any inherited
-          // billing basis instead of sitting beside it.
+          // billing basis instead of sitting beside it; only the entry's own
+          // previously stored explicit rate earns its unchanged exception.
+          requireEntryRate(changes.rate, draft.settings, current.rate);
           const { inheritedRate: _inheritedRate, ...retained } = current;
           updated = parseTimeEntry({ ...retained, ...ordinary, rate: changes.rate });
         } else {

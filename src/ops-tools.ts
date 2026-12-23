@@ -607,7 +607,7 @@ const OPERATIONS: readonly OpsOperation[] = [
   {
     name: "update_time_entry",
     description:
-      "Edit one visible unlocked time entry and return { timeEntry } with the committed record, its recalculated hours and amount and its named scope. Supply the exact stored timeEntryId from list_time_entries and at least one editable field: date (a real YYYY-MM-DD calendar day), minutes (a positive whole number), kind (meeting, build, prep, research or admin), type (billable, bd, learning or admin_time), description (single-line text, nonblank on a confirmed entry), rate (a numeric hourly-dollar override with at most two decimals; zero is kept) or state (draft or confirmed). Omitted fields keep their stored value; the entry's placement, source, copied rounding rule and invoice number can never be changed here, and calculated hours, amount and amount fields are refused as arguments. A missing or effectively archived entry answers 404 with Unknown time entry <timeEntryId>. An invoiced entry cannot be edited and an empty edit is refused, both with a readable 400.",
+      `Edit one visible unlocked time entry and return { timeEntry } with the committed record, its recalculated hours and amount and its named scope. Supply the exact stored timeEntryId from list_time_entries and at least one editable field: date (a real YYYY-MM-DD calendar day), minutes (a positive whole number from 1 to ${MAX_WORKED_MINUTES}, 24 hours maximum), kind (meeting, build, prep, research or admin), type (billable, bd, learning or admin_time), description (single-line text, nonblank on a confirmed entry), rate (a numeric hourly-dollar override with at most two decimals; zero is kept for unpaid work) or state (draft or confirmed). A supplied minutes must fall within 1 to ${MAX_WORKED_MINUTES} unless it repeats the entry's own stored historical value, and a supplied rate must be zero or within the workspace's configured lowest and highest hourly rates unless it repeats the historical rate the entry already carries, never above the absolute $${MAX_HOURLY_RATE}.00 ceiling; each limit is checked against that same previously saved field only, so a historical exception never authorizes a different excessive value, and an inherited price is bounded by the absolute ceiling alone. Omitted fields keep their stored value, so an omitted minutes and omitted pricing preserve the stored duration and billing basis exactly. The entry's placement, source, copied rounding rule and invoice number can never be changed here, and calculated hours, amount and amount fields are refused as arguments. A missing or effectively archived entry answers 404 with Unknown time entry <timeEntryId>. An invoiced entry cannot be edited and an empty edit is refused, both with a readable 400.`,
     inputSchema: {
       type: "object",
       properties: {
@@ -621,7 +621,7 @@ const OPERATIONS: readonly OpsOperation[] = [
         },
         minutes: {
           type: "number",
-          description: "Optional new worked minutes: a positive whole number.",
+          description: `Optional new worked minutes: a positive whole number from 1 to ${MAX_WORKED_MINUTES} (24 hours maximum), inclusive; an excessive or nonwhole value is refused with that range, and omitting minutes keeps the stored duration.`,
         },
         kind: {
           type: "string",
@@ -643,8 +643,7 @@ const OPERATIONS: readonly OpsOperation[] = [
         },
         rate: {
           type: "number",
-          description:
-            "Optional new numeric hourly rate in dollars with at most two decimals; zero is kept. Omit to keep the stored rate.",
+          description: `Optional new numeric hourly rate in dollars with at most two decimals: zero is kept for unpaid work and an explicit price must fall within the workspace's configured hourly-rate bounds when supplied, never above the absolute $${MAX_HOURLY_RATE}.00 ceiling, while a value equal to the rate this entry already carries is accepted unchanged. Omit rate to preserve the recorded pricing basis exactly, and note that omitting minutes and pricing leaves both stored values untouched.`,
         },
         state: {
           type: "string",

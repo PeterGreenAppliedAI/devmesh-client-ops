@@ -23,6 +23,7 @@ import type { Snapshot } from "./store.ts";
 import { formatTimeHours, timeAmount } from "./time-math.ts";
 import { placementOptions } from "./time-placement-options.ts";
 import {
+  keepsRecordedHistoricalRate,
   localDayOf,
   localTimeOf,
   TIME_ACTION_TARGETS,
@@ -554,6 +555,18 @@ interface SavedRatePricing {
   readonly currentRateSourceLabel: string;
   /** The historical effective rate the saved entry was priced by. */
   readonly historicalRate: number | null;
+  /**
+   * True when the record is an already inherited manual entry whose recorded
+   * basis exceeds the absolute ceiling: a blank rate beside other editor
+   * details keeps that basis, so the editors preview and describe it.
+   */
+  readonly keepsRecordedRate: boolean;
+  /**
+   * True when this submission's blank rate preserves the recorded historical
+   * basis, so the source inset and help describe that preserved price instead
+   * of the current agreement price.
+   */
+  readonly recordedGuidance: boolean;
 }
 
 /**
@@ -580,6 +593,8 @@ function savedRatePricing(input: EditorInput, entry: TimeEntryView): SavedRatePr
       currentRateSource: null,
       currentRateSourceLabel: "",
       historicalRate: snapshotEntry.rate,
+      keepsRecordedRate: false,
+      recordedGuidance: false,
     };
   }
   const inherited = snapshotEntry.rateInherited === true;
@@ -589,6 +604,12 @@ function savedRatePricing(input: EditorInput, entry: TimeEntryView): SavedRatePr
     (candidate) => candidate.id === entry.engagementId && candidate.clientId === entry.clientId,
   );
   const currentRate = engagement === undefined ? null : engagement.applicableRate;
+  const keepsRecordedRate = keepsRecordedHistoricalRate(snapshotEntry);
+  // A saved editor always submits its other controls beside the rate control,
+  // so the edit adapter preserves the recorded historical basis for any blank
+  // rate the editor can produce; the guidance and the preview follow that same
+  // basis rather than inferring it from the previously submitted rate.
+  const recordedGuidance = keepsRecordedRate;
   return {
     manual: true,
     unpricedManual: !inherited && explicit === null,
@@ -601,7 +622,51 @@ function savedRatePricing(input: EditorInput, entry: TimeEntryView): SavedRatePr
     currentRateSource: engagement?.rateSource ?? null,
     currentRateSourceLabel: engagement?.rateSourceLabel ?? "",
     historicalRate: snapshotEntry.rate,
+    keepsRecordedRate,
+    recordedGuidance,
   };
+}
+
+/**
+ * The rate a blank saved-manual submission from the editor resolves to: the
+ * recorded historical rate whenever the edit adapter keeps that basis — a
+ * blank control beside the editor's own other controls on an entry whose
+ * recorded basis exceeds the absolute ceiling — and the current applicable
+ * price otherwise.
+ */
+function savedBlankRate(
+  pricing: SavedRatePricing,
+): number | null {
+  if (!pricing.manual) return pricing.currentRate;
+  // The saved editors always carry their other editor controls, so a blank
+  // rate on a record whose historical basis the adapter preserves resolves to
+  // that recorded rate; every other manual blank rate resolves to the current
+  // applicable price.
+  if (pricing.keepsRecordedRate) return pricing.historicalRate;
+  return pricing.currentRate;
+}
+
+/**
+ * The `data-default-rate` attribute value and the preview rate of one saved
+ * renderer: the recorded historical price when the adapter preserves that
+ * basis, the current applicable price when a blank rate inherits it.
+ */
+function savedRateReadout(
+  entry: TimeEntryView,
+  pricing: SavedRatePricing,
+  values: Readonly<Record<string, string>>,
+): { readonly defaultRate: string; readonly effectiveRate: number | null } {
+  const blankRate = savedBlankRate(pricing);
+  const defaultRate = pricing.manual
+    ? (blankRate === null ? "" : String(blankRate))
+    : pricing.editableRate;
+  const submittedRate = values["rate"];
+  const effectiveRate = submittedRate === undefined
+    ? pricing.historicalRate
+    : pricing.manual
+      ? (submittedRate === "" ? blankRate : parsedRateText(submittedRate))
+      : parsedRateText(submittedRate);
+  return { defaultRate, effectiveRate };
 }
 
 /**
@@ -646,13 +711,22 @@ function renderRateField(input: EditorInput, pricing: SavedRatePricing): string 
   const control =
     `<input id="${escapeHtml(inputId)}" type="text" name="rate" value="${escapeHtml(rate)}" inputmode="decimal" placeholder=" " autocomplete="off" data-field="rate" data-rate-input aria-describedby="${escapeHtml(describedBy)}"${invalidAttr}>`;
   const priced = pricing.currentRate !== null && pricing.currentRateSource !== null;
-  const sourceTitle = priced
-    ? `${pricing.currentRateSource === "client" ? "Client rate" : "Engagement rate"} · ${escapeHtml(pricing.currentPriceLabel)} per hour`
-    : "No rate set";
-  const owner = priced ? escapeHtml(pricing.currentRateSourceLabel) : "";
-  const help = priced
-    ? "Leave blank to use the current rate when you save. A rate you enter applies only to this entry. Enter 0 for $0.00."
-    : "No current rate is set for this engagement, so a blank rate leaves this entry unpriced. A rate you enter applies only to this entry. Enter 0 for $0.00.";
+  const recorded = pricing.recordedGuidance && pricing.historicalRate !== null;
+  const sourceTitle = recorded
+    ? `Recorded rate · ${escapeHtml(priceLabel(pricing.historicalRate as number))} per hour`
+    : priced
+      ? `${pricing.currentRateSource === "client" ? "Client rate" : "Engagement rate"} · ${escapeHtml(pricing.currentPriceLabel)} per hour`
+      : "No rate set";
+  const owner = recorded
+    ? "Saved on this entry"
+    : priced
+      ? escapeHtml(pricing.currentRateSourceLabel)
+      : "";
+  const help = recorded
+    ? `Leave blank to keep this entry's recorded rate of ${priceLabel(pricing.historicalRate as number)} per hour when you save. A rate you enter applies only to this entry. Enter 0 for $0.00.`
+    : priced
+      ? "Leave blank to use the current rate when you save. A rate you enter applies only to this entry. Enter 0 for $0.00."
+      : "No current rate is set for this engagement, so a blank rate leaves this entry unpriced. A rate you enter applies only to this entry. Enter 0 for $0.00.";
   return (
     `<div class="te-field te-rate te-wide">` +
     `<div class="te-rate-block">` +
@@ -1302,6 +1376,11 @@ function savedRateAttributes(pricing: SavedRatePricing, values: Readonly<Record<
   return (
     dataAttr("data-rate-historical", pricing.historicalRate === null ? "" : String(pricing.historicalRate)) +
     dataAttr("data-rate-current", pricing.currentRate === null ? "" : String(pricing.currentRate)) +
+    // Marked where the editor is rendered: a blank rate from this editor keeps
+    // the recorded historical basis, so the preview, the guidance and the
+    // browser script read that one marker instead of inferring the adapter's
+    // decision from the previously submitted controls.
+    dataAttr("data-rate-preserves-recorded", pricing.recordedGuidance ? "true" : "false") +
     (values["rate"] === undefined ? "" : dataAttr("data-rate-submitted", "true"))
   );
 }
@@ -1318,14 +1397,8 @@ export function renderReviewEditForm(input: EditorInput): string {
   const prefix = input.prefix;
   const values = input.values ?? {};
   const pricing = savedRatePricing(input, entry);
-  const defaultRate = pricing.manual ? pricing.currentPriceText : pricing.editableRate;
+  const { defaultRate, effectiveRate } = savedRateReadout(entry, pricing, values);
   const minutes = parsedMinutesText(valueOf(values, "minutes", String(entry.minutes))) ?? entry.minutes;
-  const submittedRate = values["rate"];
-  const effectiveRate = submittedRate === undefined
-    ? pricing.historicalRate
-    : pricing.manual
-      ? (submittedRate === "" ? pricing.currentRate : parsedRateText(submittedRate))
-      : parsedRateText(submittedRate);
   const editable = renderEditableFieldsWithPricing(input, "review", pricing);
   const manualClass = pricing.manual ? " te-editor-manual" : "";
   const manualAttrs = pricing.manual ? dataAttr("data-saved-manual", "true") : "";
@@ -1362,14 +1435,8 @@ export function renderReviewDialog(input: EditorInput): string {
   const dialogId = fragment ? entry.id : `te-review-${prefix}`;
   const titleId = `${prefix}-review-title`;
   const pricing = savedRatePricing(input, entry);
-  const defaultRate = pricing.manual ? pricing.currentPriceText : pricing.editableRate;
+  const { defaultRate, effectiveRate } = savedRateReadout(entry, pricing, values);
   const minutes = parsedMinutesText(valueOf(values, "minutes", String(entry.minutes))) ?? entry.minutes;
-  const submittedRate = values["rate"];
-  const effectiveRate = submittedRate === undefined
-    ? pricing.historicalRate
-    : pricing.manual
-      ? (submittedRate === "" ? pricing.currentRate : parsedRateText(submittedRate))
-      : parsedRateText(submittedRate);
   const editable = renderEditableFieldsWithPricing(input, "dialog", pricing);
   const manualClass = pricing.manual ? " te-editor-manual" : "";
   const manualAttrs = pricing.manual ? dataAttr("data-saved-manual", "true") : "";
