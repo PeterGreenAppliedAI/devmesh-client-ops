@@ -102,6 +102,20 @@ async function seed(store: Store): Promise<void> {
   await store.createTask({ clientId: "client-1", engagementId: "engagement-1", title: "Draft the quarterly plan", dueDate: "2026-12-16" });
 }
 
+/** The D2 fractional week: 6, 15, 238, 242 and 480 confirmed minutes at rounding none. */
+async function fractionalSeed(store: Store): Promise<void> {
+  await store.createClient({ name: "Northwind Advisory" });
+  await store.createEngagement({ clientId: "client-1", name: "Spring Planning Review", hourlyRate: 100, roundingRule: "none" });
+  await store.updateTimeSettings({ weekly_target_hours: 25 });
+  for (let index = 0; index < 5; index += 1) {
+    const date = WEEK_DATES[index]!;
+    await store.createTimeEntry({
+      clientId: "client-1", engagementId: "engagement-1", date, minutes: D2_MINUTES[index]!,
+      kind: "prep", type: "billable", state: "confirmed", source: "manual", description: `Fractional work on ${date}`,
+    });
+  }
+}
+
 /** The D1 sample week: 4.5, 5, 3.5, 5.5 and 1.5 h plus two drafts and a 25 h target. */
 async function sampleSeed(store: Store): Promise<void> {
   await store.createClient({ name: "Northwind Advisory" });
@@ -134,6 +148,11 @@ const SAMPLE_HOURS = [4.5, 5, 3.5, 5.5, 1.5, 0, 0];
 const WEEK_DATES = [
   "2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-20",
 ];
+const WEEKDAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
+/** The D2 fractional week: 6, 15, 238, 242 and 480 confirmed minutes, rounded to none. */
+const D2_MINUTES = [6, 15, 238, 242, 480, 0, 0] as const;
+const D2_HOURS = D2_MINUTES.map((minutes) => minutes / 60);
+const D2_VALUES = ["0.1", "0.25", "3.97", "4.03", "8", "0", "0"] as const;
 const VIEWPORTS = [
   { width: 1366, theme: "light" },
   { width: 390, theme: "dark" },
@@ -166,6 +185,23 @@ interface DayReading {
   readonly barColour: string;
   readonly valueBottom: number;
   readonly labelTop: number;
+  readonly dayTop: number;
+  readonly dayBottom: number;
+  readonly dayHeight: number;
+  readonly hoursTop: number;
+  readonly hoursHeight: number;
+  readonly labelBottom: number;
+  readonly labelHeight: number;
+  readonly rowGap: number;
+}
+
+/**
+ * The drawing space of one day column, derived independently from the browser's
+ * fractional rectangles: the column's own height less both label heights and
+ * both gaps that separate them from the plotting area.
+ */
+function availableHeightOf(day: DayReading): number {
+  return day.dayHeight - day.hoursHeight - day.labelHeight - 2 * day.rowGap;
 }
 
 /** Read one registered weekly panel's surface, seven days and meter fill. */
@@ -184,6 +220,11 @@ async function readPanel(
       const label = day.querySelector("time");
       const plotBox = plot?.getBoundingClientRect();
       const barBox = bar?.getBoundingClientRect();
+      const dayBox = day.getBoundingClientRect();
+      const hoursBox = hours?.getBoundingClientRect();
+      const labelBox = label?.getBoundingClientRect();
+      const dayStyle = getComputedStyle(day);
+      const rowGap = Number.parseFloat(dayStyle.rowGap) || Number.parseFloat(dayStyle.gap) || 0;
       return {
         date: day.getAttribute("data-day") ?? "",
         value: hours?.textContent ?? "",
@@ -200,8 +241,16 @@ async function readPanel(
         barHeight: barBox?.height ?? 0,
         barWidth: barBox?.width ?? 0,
         barColour: bar === null ? "" : getComputedStyle(bar).backgroundColor,
-        valueBottom: hours?.getBoundingClientRect().bottom ?? 0,
-        labelTop: label?.getBoundingClientRect().top ?? 0,
+        valueBottom: hoursBox?.bottom ?? 0,
+        labelTop: labelBox?.top ?? 0,
+        dayTop: dayBox.top,
+        dayBottom: dayBox.bottom,
+        dayHeight: dayBox.height,
+        hoursTop: hoursBox?.top ?? 0,
+        hoursHeight: hoursBox?.height ?? 0,
+        labelBottom: labelBox?.bottom ?? 0,
+        labelHeight: labelBox?.height ?? 0,
+        rowGap,
       };
     }),
   );
@@ -569,6 +618,227 @@ describe("registered Home weekly summary", () => {
         });
       }
     }
+  });
+
+  it("D1: Home's sample week scales every day against the drawing space left after its labels and gaps", async () => {
+    const clock = { now: () => FRIDAY };
+    const { store, base } = await startApp(clock);
+    await sampleSeed(store);
+    await browserFixture.withPage({ origin: base, path: "/" }, { width: 1366, theme: "light" }, async (page) => {
+      const panel = page.locator('[data-week-panel="home"]');
+      assert.equal(await panel.isVisible(), true, "the Home weekly panel is drawn");
+      const reading = await readPanel(page, "home");
+      const { days } = reading;
+      assert.equal(days.length, 7, "seven day columns");
+      assert.deepEqual(days.map((day) => day.date), WEEK_DATES, "ordered Mon\u2013Sun dates");
+      assert.deepEqual(days.map((day) => day.value), ["4.5", "5", "3.5", "5.5", "1.5", "0", "0"], "the seven visible daily values");
+      assert.deepEqual(days.map((day) => day.weekday), WEEKDAY_NAMES, "the weekday labels keep their Monday-first order");
+      assert.deepEqual(days.map((day) => day.current), WEEK_DATES.map((date) => date === "2026-12-18"), "only Friday is current");
+
+      // All seven day columns share one row, one baseline and one height.
+      const first = days[0]!;
+      assert.ok(days.every((day) => Math.abs(day.dayTop - first.dayTop) <= 1), "the seven days share one top edge");
+      assert.ok(days.every((day) => Math.abs(day.dayHeight - first.dayHeight) <= 1), "the seven days share one column height");
+      const baseline = first.barBottom;
+      assert.ok(
+        days.every((day) => Math.abs(day.barBottom - baseline) <= 0.5),
+        `every bar and zero mark ends on one baseline (${days.map((day) => day.barBottom.toFixed(1)).join(", ")})`,
+      );
+
+      // The labels stay separate from the bars and fully visible.
+      for (const day of days) {
+        assert.ok(day.hoursHeight > 0, `${day.date}: the hour label has height`);
+        assert.ok(day.labelHeight > 0, `${day.date}: the weekday label has height`);
+        assert.ok(day.barTop >= day.valueBottom - 0.5, `${day.date}: the bar clears the hour label above it`);
+        assert.ok(day.barBottom <= day.labelTop + 0.5, `${day.date}: the bar ends above its weekday label`);
+        assert.ok(day.dayBottom >= day.labelBottom - 0.5, `${day.date}: the weekday label stays inside its column`);
+      }
+
+      // Thursday fills the drawing space independently derived from its column.
+      const thursday = days[3]!;
+      const available = availableHeightOf(thursday);
+      assert.ok(available > 8, `the drawing space is meaningful (${available.toFixed(2)}px)`);
+      assert.ok(
+        Math.abs(thursday.barHeight - available) <= 0.5,
+        `Thursday fills the drawing space (${thursday.barHeight.toFixed(2)}px against ${available.toFixed(2)}px)`,
+      );
+      const largest = Math.max(...SAMPLE_HOURS);
+      for (let index = 0; index < 5; index += 1) {
+        const day = days[index]!;
+        const expected = (available * SAMPLE_HOURS[index]!) / largest;
+        assert.ok(
+          Math.abs(day.barHeight - expected) <= 0.5,
+          `${day.date}: a ${SAMPLE_HOURS[index]} h bar is ${day.barHeight.toFixed(2)}px against ${available.toFixed(2)}px available (expected ${expected.toFixed(2)}px)`,
+        );
+      }
+      const order = [3, 1, 0, 2, 4];
+      for (let index = 1; index < order.length; index += 1) {
+        const taller = days[order[index - 1]!]!;
+        const shorter = days[order[index]!]!;
+        assert.ok(
+          taller.barHeight > shorter.barHeight,
+          `${taller.date} (${taller.barHeight.toFixed(2)}px) is taller than ${shorter.date} (${shorter.barHeight.toFixed(2)}px)`,
+        );
+      }
+
+      // The weekend shows two matching subdued 2 px zero marks.
+      const weekend = days.slice(5);
+      assert.ok(weekend.every((day) => day.zero), "the weekend is marked empty");
+      assert.ok(weekend.every((day) => Math.abs(day.barHeight - 2) <= 0.1), "the weekend marks are 2 px tall");
+      assert.ok(sameComputedColor(weekend[0]!.barColour, weekend[1]!.barColour), "the two weekend marks match");
+      for (const day of weekend) {
+        assert.ok(isPaintedColor(day.barColour), `${day.date}: the zero mark is painted`);
+        assert.ok(
+          computedContrast(day.barColour, reading.surface) < computedContrast(days[0]!.barColour, reading.surface),
+          `${day.date}: the zero mark reads quieter than Monday's bar`,
+        );
+      }
+    });
+  });
+
+  it("D2: at 390 px dark Time keeps its own rounded bars while the fractional week reads its new values", async () => {
+    const clock = { now: () => FRIDAY };
+    const { store, base } = await startApp(clock);
+    await fractionalSeed(store);
+    await browserFixture.withPage({ origin: base, path: "/time" }, { width: 390, theme: "dark" }, async (page) => {
+      const panel = page.locator('[data-week-panel="time"]');
+      assert.equal(await panel.isVisible(), true, "the Time weekly panel is drawn");
+      assert.equal(await panel.getByText("Confirmed hours", { exact: true }).isVisible(), true, "Time labels Confirmed hours");
+      const actionsBox = await renderedBox(page.locator("[data-ledger-actions]"), "the heading actions");
+      const panelBox = await renderedBox(panel, "the weekly panel");
+      const ledgerBox = await renderedBox(page.locator("[data-ledger]"), "the ledger");
+      assert.ok(actionsBox.bottom <= panelBox.top + 1, "the weekly panel follows the heading actions");
+      assert.ok(panelBox.bottom <= ledgerBox.top + 1, "the weekly panel precedes the ledger");
+      const figures = await figuresGroup(page, "time");
+      const chart = await chartGroup(page, "time");
+      const shortcuts = await reviewGroup(page, "time");
+      assert.ok(figures.bottom <= chart.top + 1, "the figures and meter sit above the seven-day row");
+      assert.ok(chart.bottom <= shortcuts.top + 1, "the three shortcuts sit below the chart");
+      assert.deepEqual(
+        await panel.locator("[data-week-link]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-week-link"))),
+        ["drafts", "unbilled", "invoice-preview"],
+        "Time keeps its three shortcuts and no Home actions",
+      );
+
+      const reading = await readPanel(page, "time");
+      const { days } = reading;
+      assert.equal(days.length, 7, "seven day columns");
+      assert.deepEqual(days.map((day) => day.date), WEEK_DATES, "ordered Mon\u2013Sun dates");
+      assert.deepEqual(days.map((day) => day.value), [...D2_VALUES], "the seven visible daily values");
+      assert.deepEqual(days.map((day) => day.weekday), WEEKDAY_NAMES, "the weekday labels keep their Monday-first order");
+      assert.deepEqual(days.map((day) => day.current), WEEK_DATES.map((date) => date === "2026-12-18"), "only Friday is current");
+      assert.deepEqual(days.map((day) => day.share), derivedShares(D2_HOURS), "Time keeps the rounded shares it drew before");
+
+      const baseline = days[0]!.barBottom;
+      assert.ok(
+        days.every((day) => Math.abs(day.barBottom - baseline) <= 0.5),
+        "every Time bar and zero mark ends on one baseline",
+      );
+      const plotting = Math.max(...days.filter((day) => !day.zero).map((day) => day.plotHeight));
+      assert.ok(plotting > 8, `the plotting area is meaningful (${plotting.toFixed(2)}px)`);
+      assert.deepEqual(
+        days.slice(0, 2).map((day) => day.barHeight),
+        [2, 2],
+        "Time keeps its 2 px minimum on Monday and Tuesday",
+      );
+      assert.ok(
+        Math.abs(days[2]!.barHeight - days[3]!.barHeight) <= 0.1,
+        `Wednesday (${days[2]!.barHeight.toFixed(2)}px) and Thursday (${days[3]!.barHeight.toFixed(2)}px) keep equal half-height bars`,
+      );
+      assert.ok(
+        Math.abs(days[3]!.barHeight - plotting / 2) <= 0.5,
+        `Thursday keeps half the drawing height (${days[3]!.barHeight.toFixed(2)}px against ${(plotting / 2).toFixed(2)}px)`,
+      );
+      assert.ok(
+        Math.abs(days[4]!.barHeight - plotting) <= 0.5,
+        `Friday fills the drawing height (${days[4]!.barHeight.toFixed(2)}px against ${plotting.toFixed(2)}px)`,
+      );
+      const weekend = days.slice(5);
+      assert.ok(weekend.every((day) => day.zero), "the weekend is marked empty");
+      assert.ok(weekend.every((day) => Math.abs(day.barHeight - 2) <= 0.1), "the weekend marks are 2 px tall");
+      assert.ok(sameComputedColor(weekend[0]!.barColour, weekend[1]!.barColour), "the two weekend marks match");
+      for (const day of weekend) {
+        assert.ok(
+          computedContrast(day.barColour, reading.surface) < computedContrast(days[0]!.barColour, reading.surface),
+          `${day.date}: the zero mark reads quieter than Monday's bar`,
+        );
+      }
+    });
+  });
+
+  it("D2: Home's fractional week draws every positive bar against Friday's drawing space", async () => {
+    const clock = { now: () => FRIDAY };
+    const { store, base } = await startApp(clock);
+    await fractionalSeed(store);
+    await browserFixture.withPage({ origin: base, path: "/" }, { width: 390, theme: "dark" }, async (page) => {
+      const panel = page.locator('[data-week-panel="home"]');
+      assert.equal(await panel.isVisible(), true, "the Home weekly panel is drawn");
+      const reading = await readPanel(page, "home");
+      const { days } = reading;
+      assert.equal(days.length, 7, "seven day columns");
+      assert.deepEqual(days.map((day) => day.date), WEEK_DATES, "ordered Mon\u2013Sun dates");
+      assert.deepEqual(days.map((day) => day.value), [...D2_VALUES], "the seven visible fractional values");
+      assert.deepEqual(days.map((day) => day.weekday), WEEKDAY_NAMES, "the weekday labels keep their Monday-first order");
+      assert.deepEqual(days.map((day) => day.current), WEEK_DATES.map((date) => date === "2026-12-18"), "only the current Friday is highlighted");
+      assert.deepEqual(days.map((day) => day.share), derivedShares(D2_HOURS), "the rounded shares stay available for compatibility");
+      assert.deepEqual(
+        await panel.locator("[data-week-link]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-week-link"))),
+        ["log-time", "open-time", "drafts", "unbilled", "invoice-preview"],
+        "Home keeps Log time, Open Time and its three shortcuts",
+      );
+
+      const baseline = days[0]!.barBottom;
+      assert.ok(
+        days.every((day) => Math.abs(day.barBottom - baseline) <= 0.1),
+        `every bar and zero mark ends on one baseline (${days.map((day) => day.barBottom.toFixed(2)).join(", ")})`,
+      );
+
+      // Friday's own drawing space, derived independently from its column.
+      const friday = days[4]!;
+      const available = availableHeightOf(friday);
+      assert.ok(available > 8, `the drawing space is meaningful (${available.toFixed(2)}px)`);
+      assert.ok(
+        Math.abs(friday.barHeight - available) <= 0.1,
+        `Friday fills the drawing space (${friday.barHeight.toFixed(2)}px against ${available.toFixed(2)}px)`,
+      );
+      for (let index = 0; index < 5; index += 1) {
+        const day = days[index]!;
+        const expected = (available * D2_MINUTES[index]!) / D2_MINUTES[4]!;
+        assert.ok(
+          Math.abs(day.barHeight - expected) <= 0.1,
+          `${day.date}: ${D2_MINUTES[index]} of ${D2_MINUTES[4]} minutes is ${day.barHeight.toFixed(3)}px against ${available.toFixed(3)}px available (expected ${expected.toFixed(3)}px)`,
+        );
+      }
+      for (let index = 1; index < 5; index += 1) {
+        const shorter = days[index - 1]!;
+        const taller = days[index]!;
+        assert.ok(
+          taller.barHeight > shorter.barHeight,
+          `${taller.date} (${taller.barHeight.toFixed(3)}px) rises above ${shorter.date} (${shorter.barHeight.toFixed(3)}px)`,
+        );
+      }
+
+      // The labels stay separate from the bars and fully visible.
+      for (const day of days) {
+        assert.ok(day.hoursHeight > 0, `${day.date}: the hour label has height`);
+        assert.ok(day.labelHeight > 0, `${day.date}: the weekday label has height`);
+        assert.ok(day.barTop >= day.valueBottom - 0.5, `${day.date}: the bar clears the hour label above it`);
+        assert.ok(day.barBottom <= day.labelTop + 0.5, `${day.date}: the bar ends above its weekday label`);
+        assert.ok(day.dayBottom >= day.labelBottom - 0.5, `${day.date}: the weekday label stays inside its column`);
+      }
+
+      // The weekend shows two matching subdued 2 px zero marks.
+      const weekend = days.slice(5);
+      assert.ok(weekend.every((day) => day.zero), "the weekend is marked empty");
+      assert.ok(weekend.every((day) => Math.abs(day.barHeight - 2) <= 0.1), "the weekend marks are 2 px tall");
+      assert.ok(sameComputedColor(weekend[0]!.barColour, weekend[1]!.barColour), "the two weekend marks match");
+      for (const day of weekend) {
+        assert.ok(
+          computedContrast(day.barColour, reading.surface) < computedContrast(days[0]!.barColour, reading.surface),
+          `${day.date}: the zero mark reads quieter than Monday's bar`,
+        );
+      }
+    });
   });
 
   it("D2/D3: the registered Home panel sits between the tiles and Task agenda and keeps its own shortcuts and headings", async () => {
