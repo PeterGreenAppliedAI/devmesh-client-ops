@@ -296,6 +296,65 @@ const OPERATIONS: readonly OpsOperation[] = [
     },
   },
   {
+    name: "patch_task",
+    description:
+      `Edit one visible task's permitted fields in a single partial update and return { task, changes }: the saved task record with its stored links and named scope, beside a change map holding only the fields that actually differ, each as { old, new } with null for an absent value and an empty {} when a supplied value already matched. Supply the exact stored taskId from list_open_tasks, get_engagement, get_project or create_task, and at least one of the seven editable properties title, status, priority, owner, dueDate, context and projectId; a request with taskId alone is refused with Supply at least one field to change. Omitted properties keep their stored values; there is no need to resend fields the user did not ask to change, but read the task first with list_open_tasks, get_engagement, get_project, search_records or list_task_notes and always include the full text the user wants kept whenever you supply context or an empty value would erase it, because a supplied context replaces the complete stored context rather than appending to it. Supplied text is stored literally, so surrounding whitespace and line breaks are kept: an empty owner or context clears that text, a blank dueDate removes the optional date, and a nonblank dueDate must be a real YYYY-MM-DD calendar day. status is one of ${TASK_STATUSES.join(", ")} (in_progress is shown as In progress) and priority is one of ${TASK_PRIORITIES.join(", ")}; any other value is refused with Choose a valid status or Choose a valid priority, a blank title with Title is required and an impossible or malformed date with Enter a valid date for due date. projectId selects the task's project within its stored engagement: omit it to leave the link untouched, pass the empty string to clear the link back to no project, or pass an existing visible project id of the task's own engaged hierarchy — a missing or effectively archived project answers No project with id "<projectId>" and another engagement's project is refused naming both ids. The task's client and engagement are immutable, so clientId, engagementId, clearProject, finishedOn, notes, archived and every other undeclared property are refused as unknown arguments. A missing or effectively archived task, including one hidden by an archived client, engagement or project, answers 404 with Unknown task <taskId>. Moving status into done stamps the server-owned completion date finishedOn with the commit's local calendar day and reports it in changes; leaving done removes it, and a same-value submission returns changes: {} and records no activity. The task's dated note log stays separate: this operation never edits or deletes notes, so use list_task_notes and add_task_note for them, and supply context only when the note text is not what the user asked to change. A refused edit leaves the snapshot, the committed document and the activity journal unchanged.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: {
+          type: "string",
+          description:
+            "The exact stored task id, as list_open_tasks, get_engagement, get_project, create_task or search_records returns it; it must be nonblank.",
+        },
+        title: {
+          type: "string",
+          description:
+            "Optional new title, stored literally with surrounding whitespace kept; a blank title is refused with Title is required. Omit to keep the stored title.",
+          allowBlank: true,
+        },
+        status: {
+          type: "string",
+          description:
+            `Optional new status: ${TASK_STATUSES.join(", ")} (in_progress is shown as In progress). Omit to keep the stored status; any other value is refused with Choose a valid status.`,
+          allowBlank: true,
+        },
+        priority: {
+          type: "string",
+          description:
+            `Optional new priority: ${TASK_PRIORITIES.join(", ")}. Omit to keep the stored priority; any other value is refused with Choose a valid priority.`,
+          allowBlank: true,
+        },
+        owner: {
+          type: "string",
+          description:
+            "Optional new owner, stored literally; pass the empty string to clear the owner. Omit to keep the stored owner.",
+          allowBlank: true,
+        },
+        dueDate: {
+          type: "string",
+          description:
+            "Optional new due date as a real YYYY-MM-DD calendar day; pass the empty string to remove the due date. Omit to keep the stored date; a malformed or impossible day is refused with Enter a valid date for due date.",
+          allowBlank: true,
+        },
+        context: {
+          type: "string",
+          description:
+            "Optional complete replacement for the task's stored context, kept literally with surrounding whitespace and line breaks; pass the empty string to clear it. Read the task first and resend the existing text you want kept, because a supplied context replaces the whole stored value. Omit to keep the stored context.",
+          allowBlank: true,
+        },
+        projectId: {
+          type: "string",
+          description:
+            "Optional project link within the task's stored engagement: omit to leave the link as stored, pass the empty string to clear it back to no project, or pass an existing visible project id of that engagement. A missing or hidden project answers No project with id \"<projectId>\" and another engagement's project is refused naming both ids.",
+          allowBlank: true,
+        },
+      },
+      required: ["taskId"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "set_work_item_state",
     description:
       "Change one visible work item's state and return { item } with the committed record, its stored links and its named scope. Supply the exact stored itemId from the lookups, search_records or create_work_item, and state: open or closed. Both moves are accepted, including reopening a closed item; the item's title, kind, placement and context stay as stored. A missing or effectively archived item answers 404 with Unknown work item <itemId>. A request may carry only itemId and state, so no other edit can ride along. An invalid state answers 400 with Choose a valid state, matching the record form.",

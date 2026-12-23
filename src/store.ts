@@ -2266,7 +2266,14 @@ export interface Store {
   createProject(input: ProjectCreate): Promise<Project>;
   updateProject(id: string, edit: ProjectEdit): Promise<Project>;
   createTask(input: TaskCreate): Promise<Task>;
-  updateTask(id: string, edit: TaskEdit): Promise<Task>;
+  /**
+   * Apply one partial task edit inside the serialized queue. The optional
+   * `beforeEdit` callback is internal: it receives a detached, frozen snapshot
+   * of the state the edit is about to replace, synchronously, inside the same
+   * queue turn and before the edit is applied, and a thrown refusal aborts the
+   * commit so nothing is persisted or published.
+   */
+  updateTask(id: string, edit: TaskEdit, beforeEdit?: (snapshot: Snapshot) => void): Promise<Task>;
   /**
    * Append one dated note to a task's log inside the serialized queue, stamped
    * from the one validated clock reading that stamps its edit event, validate
@@ -3045,9 +3052,16 @@ class StoreImpl implements Store {
     );
   }
 
-  updateTask(id: string, edit: TaskEdit): Promise<Task> {
+  updateTask(
+    id: string,
+    edit: TaskEdit,
+    beforeEdit?: (snapshot: Snapshot) => void,
+  ): Promise<Task> {
     return this.enqueue(() =>
       this.commit((draft: State) => {
+        // The optional internal callback runs synchronously once in this queue
+        // turn against a detached pre-edit snapshot; a throw aborts the commit.
+        beforeEdit?.(this.snapshot());
         const current = findRecord(draft.tasks, id, "task");
         const { clear, ...parents } = editedParents(draft, current, edit);
         const changes = supplied(edit, [

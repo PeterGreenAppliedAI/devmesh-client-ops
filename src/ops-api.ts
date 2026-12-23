@@ -35,6 +35,7 @@ import {
   createTaskOperation,
   createWorkItemOperation,
   setTaskStatusOperation,
+  patchTaskOperation,
   setWorkItemStateOperation,
   attachTranscriptOperation,
   addTaskNoteOperation,
@@ -387,12 +388,15 @@ function readEnvelope(bytes: Uint8Array): { readonly operation: string; readonly
  * to a readable `400`, and `get_running_timer`, whose store read receives the
  * one instant `clock()` returned for its elapsed calculation.
  *
- * The eighteen asynchronous writes are the one exception to the synchronous
+ * The nineteen asynchronous writes are the one exception to the synchronous
  * read shape: the three work creates and `create_time_entry` resolve placement
  * from one `store.snapshot()`, the three hierarchy creates check their single
  * direct parent against one snapshot without any placement inference, the two
  * status operations and `add_task_note` check the exact visible id against one
- * snapshot,
+ * snapshot, `patch_task` hands its allowlisted edit to the store's own locked
+ * partial task edit and captures the pre-edit record inside the same queue
+ * turn through the store's internal `beforeEdit` callback so it can report the
+ * saved record beside the fields that actually changed,
  * `update_time_entry` hands its edit straight to the store's own locked
  * partial update, `set_time_entries_invoice` and `clear_time_entry_invoice`
  * hand their validated ids and invoice number straight to the store's own
@@ -405,7 +409,10 @@ function readEnvelope(bytes: Uint8Array): { readonly operation: string; readonly
  * a `ValidationError`'s own readable reason (the two status reasons become the
  * form's own `Choose a valid status` and `Choose a valid state` prompts, the
  * two hierarchy status reasons become `Choose a valid status` and the three
- * hierarchy name reasons become `Name is required`), `404` with the resolver's
+ * hierarchy name reasons become `Name is required`; a `patch_task` refusal
+ * carries the task form's own `Title is required`, `Enter a valid date for due
+ * date`, `Choose a valid status` or `Choose a valid priority` wording and its
+ * project selection's own missing or cross-engagement reasons), `404` with the resolver's
  * or visibility check's unknown-target message or the generic `Not found.`,
  * and `500` with the fixed generic reason — while the failure still reaches
  * the JSON error mapping. Every other branch stays synchronous because its
@@ -484,6 +491,8 @@ export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array)
         return pendingWriteReply(createMeetingOperation(store, args));
       case "set_task_status":
         return pendingWriteReply(setTaskStatusOperation(store, args));
+      case "patch_task":
+        return pendingWriteReply(patchTaskOperation(store, args));
       case "set_work_item_state":
         return pendingWriteReply(setWorkItemStateOperation(store, args));
       case "attach_transcript":
