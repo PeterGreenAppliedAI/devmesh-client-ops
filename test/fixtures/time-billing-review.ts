@@ -174,8 +174,10 @@ export function completeSeedProblems(snapshot: Snapshot): readonly string[] {
     if (project.name !== REVIEW_IDS.projectName) problems.push(`project is named ${project.name}`);
   }
 
-  if (snapshot.settings?.invoice_prefix !== REVIEW_IDS.invoicePrefix) {
-    problems.push(`invoice prefix is ${JSON.stringify(snapshot.settings?.invoice_prefix ?? "")}`);
+  const prefix = snapshot.settings?.invoice_prefix ?? "";
+  if (prefix === "") problems.push("invoice_prefix missing");
+  else if (prefix !== REVIEW_IDS.invoicePrefix) {
+    problems.push(`invoice prefix is ${JSON.stringify(prefix)}`);
   }
   if ((snapshot.runningTimer ?? null) !== null) problems.push("the complete fixture's stopwatch is not idle");
 
@@ -252,8 +254,32 @@ export interface TimerSummary {
   readonly ledgerEntryIds: readonly string[];
 }
 
+/**
+ * The compact snapshot-derived invoice preview summary: the active invoice
+ * prefix and time-1's identity, date, state, billing type, minutes, effective
+ * rate and invoice assignment, with room for the observed post-request
+ * assignment and the observed preview POST count. One copy is taken before a
+ * preview and another after it, so a read-only preview compares equal.
+ */
+export interface InvoicePreviewSummary {
+  /** The configured workspace invoice prefix, "" when unset. */
+  readonly invoicePrefix: string;
+  /** The eligible entry's stored identity, period, state, type, assignment, minutes and rate. */
+  readonly entry: {
+    readonly id: string;
+    readonly date: string;
+    readonly state: string;
+    readonly type: string;
+    readonly invoiceNumber: string;
+    readonly minutes: number;
+    readonly rate: number | null;
+  } | null;
+  /** The observed preview POST count recorded beside the summary. */
+  previewPostCount: number;
+}
+
 /** The summary a recorded case keeps beside its committed-state problems. */
-export type SnapshotSummary = EngagementSummary | TimerSummary;
+export type SnapshotSummary = EngagementSummary | TimerSummary | InvoicePreviewSummary;
 
 /** Read the stored engagement summary straight from the committed snapshot. */
 export function summarizeEngagement(snapshot: Snapshot): EngagementSummary {
@@ -291,6 +317,26 @@ export function summarizeTimer(snapshot: Snapshot): TimerSummary {
           paused: timer.pausedAt !== undefined,
         },
     ledgerEntryIds: (snapshot.timeEntries ?? []).map((entry) => entry.id),
+  };
+}
+
+/** Read the invoice preview summary straight from the committed snapshot. */
+export function summarizeInvoicePreview(snapshot: Snapshot): InvoicePreviewSummary {
+  const entry = (snapshot.timeEntries ?? []).find((candidate) => candidate.id === REVIEW_IDS.entryId);
+  return {
+    invoicePrefix: snapshot.settings?.invoice_prefix ?? "",
+    entry: entry === undefined
+      ? null
+      : {
+          id: entry.id,
+          date: entry.date,
+          state: entry.state,
+          type: entry.type,
+          invoiceNumber: entry.invoiceNumber,
+          minutes: entry.minutes,
+          rate: entry.rate ?? null,
+        },
+    previewPostCount: 0,
   };
 }
 
@@ -602,6 +648,11 @@ export function evaluate(recorder: ReviewCase, expectations: CaseExpectations = 
     } else {
       if (response.status !== expectations.response.status) {
         problems.push(`expected status ${expectations.response.status}, observed ${response.status}`);
+        // An unexpected 400 keeps the refusal the person actually saw beside
+        // the status, so a journey failure names the application's own words.
+        if (response.status === 400) {
+          problems.push(`unexpected 400 refusal: ${JSON.stringify(recordedOrAbsent(recorder.visible))}`);
+        }
       }
       if (
         expectations.response.location !== undefined &&
