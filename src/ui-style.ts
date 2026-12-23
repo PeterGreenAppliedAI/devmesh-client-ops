@@ -237,6 +237,12 @@ const TIME_EDITOR_STYLES = [
  * every rule is scoped to the manual editor.
  */
 const MANUAL_RATE_STYLES = [
+  // The saved manual editor's own treatment, unchanged: the rate control, the
+  // source inset, the selection-aware visibility of the static reference labels
+  // and the neutral readout a scriptless edit shows until recalculated. These
+  // rules are scoped to the saved editor form, so the new-entry card's approved
+  // layout (below, scoped to form.te-editor-manual[data-mode="manual"]) is not
+  // affected by them.
   ".te-estimate-manual .te-calc{display:flex;flex-direction:column;min-width:0}",
   ".te-rate-block{display:flex;flex-direction:column;gap:var(--space-1);margin-top:var(--space-4);min-width:0}",
   ".te-rate-block .te-control{flex-wrap:nowrap}",
@@ -267,8 +273,56 @@ const MANUAL_RATE_STYLES = [
   ".te-estimate-manual .te-amount>div.te-amount-neutral{display:flex}",
   ".te-estimate-manual .te-amount>div.te-amount-live{display:none}",
   ".te-editor-manual[data-live=true] .te-estimate-manual .te-amount>div.te-amount-live,.te-estimate-manual[data-live=true] .te-amount>div.te-amount-live{display:flex}",
-  ".te-editor-manual[data-live=true] .te-estimate-manual .te-amount>div.te-amount-neutral,.te-estimate-manual[data-live=true] .te-amount>div.te-amount-neutral{display:none}",
+  ".te-editor-manual[data-live=true] .te-estimate-manual .te-amount>div.te-amount-neutral,.te-editor-manual[data-live=true] .te-amount>div.te-amount-neutral{display:none}",
   ".te-estimate-manual .te-amount-neutral strong{color:var(--muted)}",
+  // The approved Log time layout: the outer manual entry card, its wider
+  // paired-field panel and the narrower 340 px amount panel beside it. Every
+  // rule is scoped to the new-entry manual form so saved manual editors keep
+  // their own treatment, and every colour is a theme token.
+  'form.te-editor-manual[data-mode="manual"]{border:1px solid var(--divider);border-radius:var(--radius-panel);background:var(--surface);padding:var(--space-4)}',
+  'form.te-editor-manual[data-mode="manual"] .te-ledger{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:var(--space-6);align-items:start;min-width:0}',
+  'form.te-editor-manual[data-mode="manual"] .te-panel{border-radius:var(--radius-panel);border:1px solid var(--divider);min-width:0}',
+  'form.te-editor-manual[data-mode="manual"] .te-pane-title{border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-4);min-height:49px}',
+  'form.te-editor-manual[data-mode="manual"] .te-pane-title h2 .ico{width:20px;height:20px;color:var(--link)}',
+  'form.te-editor-manual[data-mode="manual"] .te-placement,form.te-editor-manual[data-mode="manual"] .te-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-6) var(--space-4);padding:var(--space-6) var(--space-4) var(--space-4)}',
+  'form.te-editor-manual[data-mode="manual"] .te-placement{margin-top:var(--space-0)}',
+  'form.te-editor-manual[data-mode="manual"] .te-prerequisite{margin:var(--space-0);font-size:var(--size-sm);font-weight:var(--weight-bold);padding:var(--space-2) var(--space-3);background:var(--warning-bg);color:var(--warning-text);border-radius:var(--radius-control)}',
+  'form.te-editor-manual[data-mode="manual"] .te-calc,form.te-editor-manual[data-mode="manual"] .te-amount{padding:var(--space-4)}',
+  'form.te-editor-manual[data-mode="manual"] .te-conversion{justify-content:space-between;padding:var(--space-3) var(--space-4) var(--space-2);color:var(--info-text);background:var(--info-bg);border-radius:var(--radius-control)}',
+  'form.te-editor-manual[data-mode="manual"] .te-conversion b{display:block;font-size:var(--size-md);line-height:1.5;letter-spacing:var(--tracking-heading)}',
+  'form.te-editor-manual[data-mode="manual"] .te-conversion .ico{width:18px;height:18px}',
+  'form.te-editor-manual[data-mode="manual"] .te-calc>.te-hint{margin-top:var(--space-2);color:var(--muted)}',
+  'form.te-editor-manual[data-mode="manual"] .te-rate-block{display:flex;flex-direction:column;gap:var(--space-1);margin-top:var(--space-6);min-width:0}',
+  'form.te-editor-manual[data-mode="manual"] .te-control-rate{position:relative;flex-wrap:nowrap}',
+  'form.te-editor-manual[data-mode="manual"] .te-currency{position:absolute;left:14px;pointer-events:none;color:var(--muted);font-size:var(--size-base)}',
+  'form.te-editor-manual[data-mode="manual"] .te-rate-block input{min-height:44px;width:100%;min-width:0;flex:1 1 auto;padding:var(--space-2) var(--space-3) var(--space-2) var(--space-8);font:inherit;font-size:var(--size-base);background:var(--surface);border:1px solid var(--control-border);border-radius:var(--radius-control);color:var(--text);font-variant-numeric:tabular-nums}',
+  'form.te-editor-manual[data-mode="manual"] .te-rate-block input[aria-invalid=true]{border-color:var(--danger-text)}',
+  'form.te-editor-manual[data-mode="manual"] .te-rate-source{display:flex;align-items:flex-start;gap:var(--space-2);margin:var(--space-4) 0 var(--space-3);padding:var(--space-3);border-radius:var(--radius-control);background:var(--info-bg);color:var(--info-text);font-size:var(--size-sm);line-height:var(--line-height);min-width:0}',
+  'form.te-editor-manual[data-mode="manual"] .te-rate-source .ico{width:16px;height:16px;flex:0 0 auto;margin-top:var(--space-1)}',
+  'form.te-editor-manual[data-mode="manual"] .te-source{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}',
+  'form.te-editor-manual[data-mode="manual"] .te-source .source-title{display:block;font-weight:var(--weight-bold)}',
+  'form.te-editor-manual[data-mode="manual"] .te-source .source-owner{display:block;font-size:var(--size-sm)}',
+  'form.te-editor-manual[data-mode="manual"] .te-ref,form.te-editor-manual[data-mode="manual"] .te-choose,form.te-editor-manual[data-mode="manual"] .te-other{display:none}',
+  'form.te-editor-manual[data-mode="manual"] .te-live-source{display:none}',
+  'form.te-editor-manual[data-mode="manual"][data-live=true] .te-source .te-ref,form.te-editor-manual[data-mode="manual"][data-live=true] .te-source .te-choose,form.te-editor-manual[data-mode="manual"][data-live=true] .te-source .te-other{display:none}',
+  'form.te-editor-manual[data-mode="manual"][data-live=true] .te-source .te-live-source{display:block}',
+  'form.te-editor-manual[data-mode="manual"] .te-rate-help{margin-top:var(--space-2);line-height:1.45}',
+  'form.te-editor-manual[data-mode="manual"] .te-amount{border-block:1px solid var(--divider);font-size:var(--size-sm);color:var(--muted);font-variant-numeric:tabular-nums}',
+  'form.te-editor-manual[data-mode="manual"] .te-amount>div{align-items:center;justify-content:space-between;gap:var(--space-3);min-width:0;width:100%}',
+  'form.te-editor-manual[data-mode="manual"] .te-amount>div.te-amount-neutral{display:flex}',
+  'form.te-editor-manual[data-mode="manual"] .te-amount>div.te-amount-live{display:none}',
+  'form.te-editor-manual[data-mode="manual"][data-live=true] .te-amount>div.te-amount-live{display:flex}',
+  'form.te-editor-manual[data-mode="manual"][data-live=true] .te-amount>div.te-amount-neutral{display:none}',
+  'form.te-editor-manual[data-mode="manual"] .te-amount strong{color:var(--text);font-size:var(--size-md);line-height:1.25}',
+  'form.te-editor-manual[data-mode="manual"] .te-amount strong[data-state=unpriced],form.te-editor-manual[data-mode="manual"] .te-amount-neutral strong{color:var(--muted)}',
+  'form.te-editor-manual[data-mode="manual"] .te-commit{padding:var(--space-6) var(--space-4) var(--space-4);flex-direction:column;align-items:stretch;gap:var(--space-0)}',
+  'form.te-editor-manual[data-mode="manual"] .te-commit :is(.action-primary,.action-secondary){width:100%;justify-content:center}',
+  'form.te-editor-manual[data-mode="manual"] .te-commit .action-secondary{margin:var(--space-4) 0 var(--space-3)}',
+  'form.te-editor-manual[data-mode="manual"] .te-commit .te-hint{margin:var(--space-0)}',
+  'form.te-editor-manual[data-mode="manual"] [data-field="description"]::placeholder{color:var(--muted)}',
+  '@media (max-width:1240px){form.te-editor-manual[data-mode="manual"] .te-ledger{grid-template-columns:minmax(0,1fr) 315px;gap:var(--space-4)}form.te-editor-manual[data-mode="manual"]{padding:var(--space-3)}}',
+  '@media (max-width:820px){form.te-editor-manual[data-mode="manual"] .te-ledger{grid-template-columns:minmax(0,1fr)}form.te-editor-manual[data-mode="manual"] .te-commit{padding-top:var(--space-4)}form.te-editor-manual[data-mode="manual"] .te-commit .action-secondary{margin-top:var(--space-3)}}',
+  '@media (max-width:620px){form.te-editor-manual[data-mode="manual"] .te-placement,form.te-editor-manual[data-mode="manual"] .te-fields{grid-template-columns:minmax(0,1fr);padding-inline:var(--space-3);gap:var(--space-4)}form.te-editor-manual[data-mode="manual"] .te-pane-title{padding:var(--space-3)}}',
 ];
 
 export const INVOICE_PANEL_STYLES = [

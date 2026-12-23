@@ -309,8 +309,8 @@ function renderPlacementMarkup(
     const engagementOptions = [
       `<option value=""${selection.engagementId === "" ? " selected" : ""}>Choose an engagement</option>`,
       ...options.engagements.map((engagement, index) => {
-        const rate = engagement.hourlyRate === null ? "" : String(engagement.hourlyRate);
-        return `<option value="${escapeHtml(engagement.id)}" class="te-opt-e${index}${engagement.id === selection.engagementId ? ` te-sel-e${index}` : ""}"${dataAttr("data-client", engagement.clientId)}${dataAttr("data-name", engagement.label)}${dataAttr("data-rate", rate)}${dataAttr("data-rule", engagement.roundingRule)}${engagement.id === selection.engagementId ? " selected" : ""}>${escapeHtml(engagement.label)}</option>`;
+        const rate = engagement.applicableRate === null ? "" : String(engagement.applicableRate);
+        return `<option value="${escapeHtml(engagement.id)}" class="te-opt-e${index}${engagement.id === selection.engagementId ? ` te-sel-e${index}` : ""}"${dataAttr("data-client", engagement.clientId)}${dataAttr("data-name", engagement.label)}${dataAttr("data-rate", rate)}${dataAttr("data-rate-source-kind", engagement.rateSource ?? "")}${dataAttr("data-rate-source-label", engagement.rateSourceLabel ?? "")}${dataAttr("data-rule", engagement.roundingRule)}${engagement.id === selection.engagementId ? " selected" : ""}>${escapeHtml(engagement.label)}</option>`;
       }),
     ].join("");
     const retainedProject =
@@ -765,7 +765,7 @@ export function renderManualAmountCard(
     ? "—"
     : unpriced
       ? "No hourly rate"
-      : `${hours} h × $${String(state.rateValue)}`;
+      : `${hours} h × ${priceLabel(state.rateValue)}`;
   const inputId = escapeHtml(controlId(prefix, "rate"));
   const sourceId = escapeHtml(controlId(prefix, "rate-source"));
   const helpId = escapeHtml(controlId(prefix, "rate-help"));
@@ -777,51 +777,75 @@ export function renderManualAmountCard(
   const errorMessage = matchedErrors.length === 0
     ? ""
     : `<p class="te-field-error" id="${escapeHtml(errorId)}" data-field-error="rate">${matchedErrors.map((error) => escapeHtml(error.display ?? error.message)).join(" ")}</p>`;
-  const invalidAttr = matchedErrors.length === 0
-    ? ""
-    : `${dataAttr("aria-invalid", "true")}`;
+  const invalidAttr = matchedErrors.length === 0 ? "" : dataAttr("aria-invalid", "true");
   const control =
     `<input id="${inputId}" type="text" name="rate" value="${escapeHtml(state.rateText)}" inputmode="decimal" placeholder=" " autocomplete="off" data-field="rate" data-rate-input aria-describedby="${describedBy}"${invalidAttr}>`;
+  const sourceTitle = (engagement: (typeof options.engagements)[number]): string => {
+    if (engagement.applicableRate === null) return "No rate set";
+    const kind = engagement.rateSource === "client" ? "Client rate" : "Engagement rate";
+    return `${kind} · ${priceLabel(engagement.applicableRate)} per hour`;
+  };
   const sourceSpans = options.engagements
-    .map((engagement, index) => {
-      if (engagement.hourlyRate === null) return "";
-      return (
+    .map(
+      (engagement, index) =>
         `<span class="te-ref te-ref-e${index}" data-rate-ref="${escapeHtml(engagement.id)}">` +
-        `<span class="te-reference">If blank, this entry inherits</span>` +
-        `<span class="te-inherit">Inherits</span> ` +
-        `<b>${escapeHtml(priceLabel(engagement.hourlyRate))}</b> from ${escapeHtml(engagement.label)}</span>`
-      );
-    })
+        `<span class="source-title">${escapeHtml(sourceTitle(engagement))}</span> ` +
+        `<span class="source-owner">${escapeHtml(engagement.rateSourceLabel ?? engagement.label)}</span></span>`,
+    )
     .join("");
   const generated: string[] = [];
+  const scope = `form.te-editor-manual[data-mode="manual"]:not([data-saved-manual]):not([data-live="true"])`;
+  const allEngagements = options.engagements.map((_, index) => `.te-opt-e${index}:checked`).join(",");
+  const noneChecked = options.engagements.length === 0 ? "" : `:not(:has(${allEngagements}))`;
+  for (const [index] of options.clients.entries()) {
+    const clientScope = `${scope}:has(.te-opt-c${index}:checked)${noneChecked}`;
+    generated.push(`${clientScope} .te-choose{display:inline}`);
+    generated.push(`${clientScope} .te-ref,${clientScope} .te-other{display:none}`);
+  }
+  // No selected client is the scriptless default: show the placement prompt
+  // until a client and engagement pair supplies its own source.
+  const noClient = options.clients.map((_, index) => `:not(:has(.te-opt-c${index}:checked))`).join("");
+  generated.push(`${scope}${noClient} .te-choose{display:inline}`);
+  generated.push(`${scope}${noClient} .te-ref,${scope}${noClient} .te-other{display:none}`);
   for (const [index, engagement] of options.engagements.entries()) {
-    if (engagement.hourlyRate === null) continue;
     const owner = clientIndex.get(engagement.clientId);
     if (owner === undefined) continue;
-    const matched = `.te-editor-manual:not([data-live="true"]):has(.te-opt-c${owner}:checked):has(.te-opt-e${index}:checked)`;
+    const matched = `${scope}:has(.te-opt-c${owner}:checked):has(.te-opt-e${index}:checked)`;
     generated.push(`${matched} .te-ref-e${index}{display:inline}`);
-    generated.push(`${matched} .te-norate{display:none}`);
+    generated.push(`${matched} .te-choose,${matched} .te-other,${matched} .te-ref:not(.te-ref-e${index}){display:none}`);
+    for (const [other] of options.clients.entries()) {
+      if (other === owner) continue;
+      const mismatched = `${scope}:has(.te-opt-c${other}:checked):has(.te-opt-e${index}:checked)`;
+      generated.push(`${mismatched} .te-other{display:inline}`);
+      generated.push(`${mismatched} .te-choose,${mismatched} .te-ref{display:none}`);
+    }
   }
   // A scriptless total stays trustworthy only while the rate box is empty and
   // the placement still matches what the server priced; anything else shows
   // the neutral readout until a recalculation happens.
   const guards = options.engagements.map((_, index) => `:not(:has(.te-opt-e${index}:checked))`).join("");
-  const keepBase = `.te-editor-manual:not([data-live="true"]):has([data-rate-input]:placeholder-shown)`;
+  const keepBase = `form.te-editor-manual[data-mode="manual"]:not([data-saved-manual]):not([data-live="true"]):has([data-rate-input]:placeholder-shown)`;
   let keep = "";
-  if (compatible !== undefined && compatible.hourlyRate !== null) {
-    const owner = clientIndex.get(compatible.clientId);
-    keep = `${keepBase}:has(.te-sel-c${owner}:checked):has(.te-sel-e${compatibleIndex}:checked)`;
-  } else if (selection.clientId !== "" && clientIndex.has(selection.clientId)) {
-    keep = `${keepBase}:has(.te-sel-c${clientIndex.get(selection.clientId)}:checked)${guards}`;
-  } else {
-    const clientGuards = options.clients.map((_, index) => `:not(:has(.te-opt-c${index}:checked))`).join("");
-    keep = `${keepBase}${clientGuards}${guards}`;
+  // Only a total the server rendered from an originally empty rate is an
+  // inherited preview; clearing a submitted override must keep the neutral row
+  // rather than expose a stale own-rate total as the inherited price.
+  if (state.rateText === "") {
+    if (compatible !== undefined && compatible.applicableRate !== null) {
+      const owner = clientIndex.get(compatible.clientId);
+      keep = `${keepBase}:has(.te-sel-c${owner}:checked):has(.te-sel-e${compatibleIndex}:checked)`;
+    } else if (selection.clientId !== "" && clientIndex.has(selection.clientId)) {
+      keep = `${keepBase}:has(.te-sel-c${clientIndex.get(selection.clientId)}:checked)${guards}`;
+    } else {
+      keep = `${keepBase}${noClient}${guards}`;
+    }
   }
-  generated.push(`${keep} .te-amount-live{display:flex}`);
-  generated.push(`${keep} .te-amount-neutral{display:none}`);
+  if (keep !== "") {
+    generated.push(`${keep} .te-amount-live{display:flex}`);
+    generated.push(`${keep} .te-amount-neutral{display:none}`);
+  }
   // The manual description placeholder is real text, so it takes the theme's
   // muted foreground instead of the browser's default grey.
-  generated.push(".te-editor-manual [data-field=\"description\"]::placeholder{color:var(--muted)}");
+  generated.push('.te-editor-manual [data-field="description"]::placeholder{color:var(--muted)}');
   const style = `<style>${generated.join("")}</style>`;
   return (
     `<aside class="te-estimate panel te-estimate-manual" aria-label="Entry amount">` +
@@ -835,20 +859,18 @@ export function renderManualAmountCard(
     `<p class="te-hint"><span data-preview-rule>${escapeHtml(ruleLabel)}</span></p>` +
     `<div class="te-rate-block">` +
     `<label class="te-label" for="${inputId}">Hourly rate ($) <span class="te-optional">(optional)</span></label>` +
-    `<div class="te-control">${control}</div>` +
+    `<div class="te-control te-control-rate"><span class="te-currency" aria-hidden="true">$</span>${control}</div>` +
     `${errorMessage}` +
     `<div class="te-rate-source" data-rate-source-inset>` +
     `${RATE_SOURCE_ICON}` +
     `<p class="te-source" id="${sourceId}" data-rate-source aria-live="polite">` +
     `${sourceSpans}` +
-    `<span class="te-norate te-ref">No engagement rate</span>` +
-    `<span class="te-live-source" data-rate-live></span>` +
+    `<span class="te-choose">Choose an engagement to see its rate.</span>` +
+    `<span class="te-other">Choose an engagement for this client.</span>` +
+    `<span class="te-live-source" data-rate-live><span class="source-title" data-rate-live-title></span> <span class="source-owner" data-rate-live-owner></span></span>` +
     `</p>` +
     `</div>` +
-    `<p class="te-hint te-rate-help" id="${helpId}" data-rate-help>` +
-    `<span class="te-inherit">Leave blank to use the engagement rate. A rate you enter applies only to this entry.</span>` +
-    `<span class="te-reference">Your rate stays with this entry when you change engagements. Clear the field to use the engagement rate.</span>` +
-    `</p>` +
+    `<p class="te-hint te-rate-help" id="${helpId}" data-rate-help>Leave blank to use this rate. A rate you enter applies only to this entry. Enter 0 for $0.00.</p>` +
     `</div>` +
     `</div>` +
     `<div class="te-amount">` +
@@ -856,7 +878,7 @@ export function renderManualAmountCard(
     `<span data-preview-multiplier>${escapeHtml(multiplier)}</span>` +
     `<strong data-preview-amount data-state="${unpriced ? "unpriced" : "priced"}">${escapeHtml(amountText)}</strong>` +
     `</div>` +
-    `<div class="te-amount-neutral">` +
+    `<div class="te-amount-neutral" data-amount-neutral>` +
     `<span>Check entry details</span><strong data-state="unpriced">—</strong>` +
     `</div>` +
     `</div>` +
@@ -1087,7 +1109,7 @@ export function renderManualEditor(input: EditorInput): string {
   const prepared: EditorInput =
     mergedErrors.length === errors.length ? input : { ...input, errors: mergedErrors };
   const rule: RoundingRule = compatible?.roundingRule ?? DEFAULT_ROUNDING_RULE;
-  const fallbackRate = compatible === undefined || compatible.hourlyRate === null ? null : compatible.hourlyRate;
+  const fallbackRate = compatible === undefined || compatible.applicableRate === null ? null : compatible.applicableRate;
   const defaultRate = fallbackRate === null ? "" : String(fallbackRate);
   const submittedRateText = values["rate"] ?? "";
   const overrideRate = submittedRateText === "" ? null : parsedRateText(submittedRateText);
