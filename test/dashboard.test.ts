@@ -22,8 +22,9 @@ import {
   homeRowsOf,
   homeGridLayout,
   homeAgendaLayout,
+  homeAgendaOf,
 } from "./home-groups.ts";
-import { browserStyles, type BrowserFixture } from "./browser-styles.ts";
+import { browserStyles, renderedBox, LAYOUT_EPSILON, type BrowserFixture } from "./browser-styles.ts";
 
 /** The file-scoped lazy Chromium fixture this file shares across its cases. */
 const browserFixture: BrowserFixture = browserStyles();
@@ -1511,6 +1512,10 @@ describe("dashboard composition: one panel page", () => {
       assert.equal(activityGrid.rows, 1, "the agenda and the feed share one row");
       assert.equal(activityGrid.sideBySide, true, "the companion sits beside the agenda, not under it");
       assert.ok(activityGrid.trackWidths[0]! > activityGrid.trackWidths[1]! + 0.5, "the agenda keeps the wider of the two tracks");
+      assert.ok(
+        activityGrid.boxes[0]!.width > activityGrid.boxes[1]!.width + LAYOUT_EPSILON,
+        `the rendered agenda is wider than the feed: ${activityGrid.boxes[0]!.width} vs ${activityGrid.boxes[1]!.width}`,
+      );
       assert.ok(activityGrid.boxes[1]!.left >= activityGrid.boxes[0]!.right - 0.5, "the feed is placed to the right of the agenda");
       assert.equal(activityGrid.boxes[0]!.height <= activityGrid.boxes[1]!.height || activityGrid.boxes[1]!.height > 0, true, "both panels render");
       // The sentence sits inside the agenda, between its bars and before its starts.
@@ -1520,6 +1525,36 @@ describe("dashboard composition: one panel page", () => {
       assert.equal(agendaGrid.agenda.sentenceBetweenBars, true, "the sentence lies between the agenda's two bars");
       assert.equal(agendaGrid.agenda.sentenceBeforeActions, true, "the sentence precedes the agenda's creation actions");
       assert.equal(agendaGrid.agenda.bodyInsetInside, true, "the empty sentence holds the inset inside the bars");
+
+      // D1: the agenda's actual section narrowed 20 px below its companion while
+      // its wrapper still occupies the wider track is reported as not side by side.
+      const d1 = await browserFixture.withPage({ html: activityHome }, { width: 1366, theme: "light" }, async (view) => {
+        const companion = await renderedBox(view.locator('main .home-grid [data-panel="activity"]'), "the activity panel");
+        const agenda = homeAgendaOf(view);
+        await agenda.evaluate((element, width) => {
+          (element as HTMLElement).style.width = `${width}px`;
+        }, companion.width - 20);
+        const measuredAgenda = await renderedBox(agenda, "the narrowed agenda panel");
+        const wrapper = await renderedBox(view.locator("main .home-grid > .home-work"), "the agenda wrapper");
+        const grid = await homeGridLayout(view, { width: 1366, theme: "light" });
+        return { companion, measuredAgenda, wrapper, grid };
+      });
+      assert.ok(
+        Math.abs(d1.measuredAgenda.width - (d1.companion.width - 20)) <= LAYOUT_EPSILON,
+        `D1: the agenda renders 20 px narrower, got ${d1.measuredAgenda.width} beside ${d1.companion.width}`,
+      );
+      assert.ok(
+        Math.abs(d1.grid.boxes[0]!.width - d1.measuredAgenda.width) <= LAYOUT_EPSILON &&
+          Math.abs(d1.grid.boxes[1]!.width - d1.companion.width) <= LAYOUT_EPSILON,
+        "D1: the reported boxes are the actual section widths",
+      );
+      assert.ok(Math.abs(d1.grid.boxes[1]!.top - d1.grid.boxes[0]!.top) <= LAYOUT_EPSILON, "D1: the narrowed agenda stays top aligned");
+      assert.ok(d1.wrapper.width > d1.companion.width + LAYOUT_EPSILON, "D1: the enclosing agenda wrapper keeps the wider track");
+      assert.equal(d1.grid.tracks, 2, "D1: the grid keeps its two tracks");
+      assert.ok(d1.grid.trackWidths[0]! > d1.grid.trackWidths[1]! + LAYOUT_EPSILON, "D1: the wrapper track stays wider");
+      assert.deepEqual(d1.grid.columns, [1, 2], "D1: the panels keep columns one and two");
+      assert.equal(d1.grid.rows, 1, "D1: the panels still share one row");
+      assert.equal(d1.grid.sideBySide, false, "D1: a narrower agenda is not side by side with its companion");
 
       // An engagements-only workspace: the feed is empty, so only the overview
       // is drawn, again after the one sentence.
@@ -1552,8 +1587,48 @@ describe("dashboard composition: one panel page", () => {
       assert.equal(engagementGrid.grid.rows, 1, "the agenda and the overview share one row");
       assert.equal(engagementGrid.grid.sideBySide, true, "the companion sits beside the agenda, not under it");
       assert.ok(engagementGrid.grid.trackWidths[0]! > engagementGrid.grid.trackWidths[1]! + 0.5, "the agenda keeps the wider of the two tracks");
+      assert.ok(
+        engagementGrid.grid.boxes[0]!.width > engagementGrid.grid.boxes[1]!.width + LAYOUT_EPSILON,
+        `the rendered agenda is wider than the overview: ${engagementGrid.grid.boxes[0]!.width} vs ${engagementGrid.grid.boxes[1]!.width}`,
+      );
       assert.equal(engagementGrid.agenda.sentenceBeforeActions, true, "the sentence still precedes the agenda's creation actions");
       assert.equal(engagementGrid.agenda.sentenceBetweenBars, true, "the sentence still lies between the agenda's two bars");
+
+      // D2: the agenda narrowed 20 px below Engagements in progress and moved
+      // 12 px below that panel's bottom is reported as wrapped, not side by side.
+      const d2 = await browserFixture.withPage({ html: engagementHome }, { width: 1366, theme: "light" }, async (view) => {
+        const companion = await renderedBox(view.locator('main .home-grid [data-panel="engagements"]'), "the engagements panel");
+        const agenda = homeAgendaOf(view);
+        await agenda.evaluate((element, width) => {
+          (element as HTMLElement).style.width = `${width}px`;
+        }, companion.width - 20);
+        const narrowed = await renderedBox(agenda, "the narrowed agenda panel");
+        await agenda.evaluate((element, offset) => {
+          (element as HTMLElement).style.transform = `translateY(${offset}px)`;
+        }, companion.bottom + 12 - narrowed.top);
+        const measuredAgenda = await renderedBox(agenda, "the moved agenda panel");
+        const wrapper = await renderedBox(view.locator("main .home-grid > .home-work"), "the agenda wrapper");
+        const grid = await homeGridLayout(view, { width: 1366, theme: "light" });
+        return { companion, measuredAgenda, wrapper, grid };
+      });
+      assert.ok(
+        Math.abs(d2.measuredAgenda.width - (d2.companion.width - 20)) <= LAYOUT_EPSILON,
+        `D2: the agenda renders 20 px narrower, got ${d2.measuredAgenda.width} beside ${d2.companion.width}`,
+      );
+      assert.ok(
+        Math.abs(d2.measuredAgenda.top - (d2.companion.bottom + 12)) <= LAYOUT_EPSILON,
+        `D2: the agenda renders 12 px below the overview, got ${d2.measuredAgenda.top} against ${d2.companion.bottom}`,
+      );
+      assert.ok(
+        Math.abs(d2.grid.boxes[0]!.width - d2.measuredAgenda.width) <= LAYOUT_EPSILON &&
+          Math.abs(d2.grid.boxes[1]!.width - d2.companion.width) <= LAYOUT_EPSILON,
+        "D2: the reported boxes are the actual section widths",
+      );
+      assert.equal(d2.grid.tracks, 2, "D2: the grid keeps its two tracks");
+      assert.ok(d2.wrapper.width > d2.companion.width + LAYOUT_EPSILON, "D2: the enclosing agenda wrapper keeps the wider track");
+      assert.deepEqual(d2.grid.columns, [1, 2], "D2: the panels keep columns one and two");
+      assert.equal(d2.grid.rows, 2, "D2: the moved agenda forms its own row");
+      assert.equal(d2.grid.sideBySide, false, "D2: a lower agenda is not side by side with its companion");
     });
   });
 });
