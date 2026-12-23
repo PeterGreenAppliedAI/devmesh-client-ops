@@ -365,10 +365,10 @@ function renderPlacementMarkup(
     retainedEngagement,
     ...options.engagements.map((engagement, index) => {
       const disabled = selection.clientId !== "" && engagement.clientId !== selection.clientId;
-      const rate = engagement.hourlyRate === null ? "" : String(engagement.hourlyRate);
+      const rate = engagement.applicableRate === null ? "" : String(engagement.applicableRate);
       const marksAttr = marks ? ` class="te-opt-e${index}${engagement.id === selection.engagementId ? ` te-sel-e${index}` : ""}"` : "";
       return (
-        `<option value="${escapeHtml(engagement.id)}"${marksAttr}${dataAttr("data-client", engagement.clientId)}${dataAttr("data-name", engagement.label)}${dataAttr("data-rate", rate)}${dataAttr("data-rule", engagement.roundingRule)}${engagement.id === selection.engagementId ? " selected" : ""}${disabled ? " disabled hidden" : ""}>${escapeHtml(engagement.label)}</option>`
+        `<option value="${escapeHtml(engagement.id)}"${marksAttr}${dataAttr("data-client", engagement.clientId)}${dataAttr("data-name", engagement.label)}${dataAttr("data-rate", rate)}${dataAttr("data-rate-source-kind", engagement.rateSource ?? "")}${dataAttr("data-rule", engagement.roundingRule)}${engagement.id === selection.engagementId ? " selected" : ""}${disabled ? " disabled hidden" : ""}>${escapeHtml(engagement.label)}</option>`
       );
     }),
   ].join("");
@@ -405,13 +405,54 @@ function renderPlacementMarkup(
       prerequisite = `Choose an engagement for ${chosenClient?.name ?? selection.clientId}.`;
     }
   }
+  const timerEngagement =
+    selection.clientId === ""
+      ? undefined
+      : visibleEngagements.find((engagement) => engagement.id === selection.engagementId);
   return (
     `<div class="te-placement">` +
     labelled(prefix, "clientId", "Client", clientControl, errors, "te-field te-wide") +
     labelled(prefix, "engagementId", "Engagement", engagementControl, errors, "te-field te-placement-field", true) +
     labelled(prefix, "projectId", "Project", projectControl, errors, "te-field te-placement-field", true) +
     `<p class="te-prerequisite" data-placement-prerequisite${prerequisite === "" ? " hidden" : ""}>${escapeHtml(prerequisite)}</p>` +
+    timerRateInset(timerEngagement, prerequisite) +
     `</div>`
+  );
+}
+
+/**
+ * The read-only timer rate explanation: the resolved source and price of the
+ * compatible selected engagement, `No rate set` for a compatible unpriced one,
+ * or plain placement guidance when the selection is unresolved and no
+ * prerequisite already explains it. Unnamed and never submitted; the store
+ * still resolves the price at stop or replacement.
+ */
+function timerRateInset(
+  engagement: { readonly applicableRate: number | null; readonly rateSource: "engagement" | "client" | null } | undefined,
+  prerequisite: string,
+): string {
+  let kind = "";
+  let price = "";
+  let tail = "";
+  if (engagement === undefined) {
+    kind = prerequisite === "" ? "Choose an engagement to see its rate." : "";
+  } else if (engagement.applicableRate === null || engagement.rateSource === null) {
+    kind = "No rate set";
+  } else {
+    kind = engagement.rateSource === "client" ? "Client rate" : "Engagement rate";
+    price = priceLabel(engagement.applicableRate);
+    tail = " per hour";
+  }
+  const state = price === "" ? (kind === "No rate set" ? "unpriced" : "unresolved") : "priced";
+  return (
+    `<p class="timer-source" aria-live="polite"${dataAttr("data-timer-rate", state)}>` +
+    RATE_SOURCE_ICON +
+    `<span class="timer-source-text">` +
+    `<span data-timer-rate-kind>${escapeHtml(kind)}</span> ` +
+    `<b data-timer-rate-price>${escapeHtml(price)}</b>` +
+    `<span data-timer-rate-tail>${escapeHtml(tail)}</span>` +
+    `</span>` +
+    `</p>`
   );
 }
 

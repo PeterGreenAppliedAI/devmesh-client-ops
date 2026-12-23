@@ -775,3 +775,63 @@ describe("weekly panel reflow", () => {
     }
   });
 });
+
+describe("timer rate inset", () => {
+  async function birch(): Promise<Store> {
+    const store = await freshStore();
+    await store.createClient({ name: "Birch Studio", hourlyRate: 120 });
+    await store.createEngagement({ clientId: "client-1", name: "Survey", roundingRule: "none" });
+    await store.createEngagement({ clientId: "client-1", name: "Build", hourlyRate: 80, roundingRule: "none" });
+    return store;
+  }
+
+  it("D1 server-renders the client rate, follows an engagement change, and treats zero, unpriced and unresolved distinctly", async () => {
+    const store = await birch();
+    await store.createClient({ name: "Plain Co" });
+    await store.createEngagement({ clientId: "client-2", name: "Free Work", hourlyRate: 0, roundingRule: "none" });
+    const live = store.snapshot();
+    const survey = renderStartTimerDialog({ snapshot: live, now: NOW, prefix: "srv" }, { engagementId: "engagement-1" });
+    assert.ok(survey.includes("Client rate"), "preselected Survey explains the client rate on the server");
+    assert.ok(survey.includes("$120.00"));
+    assert.ok(survey.includes(" per hour"));
+    const build = renderStartTimerDialog({ snapshot: live, now: NOW, prefix: "srvb" }, { engagementId: "engagement-2" });
+    assert.ok(build.includes("Engagement rate") && build.includes("$80.00"));
+    const zero = renderStartTimerDialog({ snapshot: live, now: NOW, prefix: "srvz" }, { engagementId: "engagement-3" });
+    assert.ok(zero.includes("Engagement rate") && zero.includes("$0.00"), "a zero rate is a price, not unpriced");
+    await store.createClient({ name: "No Rate Co" });
+    await store.createEngagement({ clientId: "client-3", name: "Unpriced" });
+    const unpriced = renderStartTimerDialog({ snapshot: store.snapshot(), now: NOW, prefix: "srvo" }, { engagementId: "engagement-4" });
+    assert.ok(unpriced.includes("No rate set"), "an unpriced compatible engagement says No rate set");
+    const unresolved = renderStartTimerDialog({ snapshot: store.snapshot(), now: NOW, prefix: "srva" }, { clientId: "client-1" });
+    assert.match(unresolved, /data-timer-rate="unresolved"/u, "an ambiguous client clears the price");
+    assert.equal(unresolved.includes("$120.00"), false, "no stale price is rendered for an ambiguous client");
+
+    const rendered = renderPage(
+      "Time",
+      `${startTimerTrigger("inset")}${renderStartTimerDialog({ snapshot: store.snapshot(), now: NOW, prefix: "inset" })}`,
+      layout(store.snapshot()),
+    );
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openPage(page, rendered);
+      await page.locator('[data-start-timer-trigger="inset"]').click();
+      const dialog = page.locator("#inset-start");
+      const rate = dialog.locator("[data-timer-rate]");
+      await dialog.locator('[data-placement-select="client"]').selectOption("client-1");
+      const unresolvedText = (await rate.innerText()).replace(/\s+/gu, " ").trim();
+      assert.equal(unresolvedText, "", "an unresolved ambiguous choice clears the price rather than repeating the prompt");
+      assert.equal(await dialog.locator("[data-placement-prerequisite]").innerText(), "Choose an engagement for Birch Studio.");
+      await dialog.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
+      assert.match((await rate.innerText()).replace(/\s+/gu, " ").trim(), /^Client rate \$120\.00 per hour$/u, "survey inherits the client rate");
+      await dialog.locator('[data-placement-select="engagement"]').selectOption("engagement-2");
+      assert.match((await rate.innerText()).replace(/\s+/gu, " ").trim(), /^Engagement rate \$80\.00 per hour$/u, "build prices itself");
+      await dialog.locator('[data-placement-select="client"]').selectOption("client-3");
+      await dialog.locator('[data-placement-select="engagement"]').selectOption("engagement-4");
+      assert.match((await rate.innerText()).replace(/\s+/gu, " ").trim(), /^No rate set$/u, "unpriced compatible engagement");
+      await dialog.locator('[data-placement-select="client"]').selectOption("client-2");
+      await dialog.locator('[data-placement-select="engagement"]').selectOption("engagement-3");
+      assert.match((await rate.innerText()).replace(/\s+/gu, " ").trim(), /^Engagement rate \$0\.00 per hour$/u, "zero stays numeric");
+      const fields = await dialog.locator("form").evaluate((form) => Array.from(new FormData(form as HTMLFormElement).keys()).sort());
+      assert.deepEqual(fields, ["clientId", "engagementId", "kind", "note", "projectId", "startedAt"], "the inset submits no rate");
+    });
+  });
+});

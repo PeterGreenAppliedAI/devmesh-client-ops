@@ -267,4 +267,49 @@ describe("hierarchy timer D3: client and project Start timer forms", () => {
     );
     assert.ok(!projectPage.body.includes("data-start-timer-dialog"), "no project timer dialog is served");
   });
+
+  it("D2: starting Survey from the client form at the inherited rate, raising the client to 130 and stopping at 10:00 prices the draft at 130 and renders $130.00 on the review page", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await store.createClient({ name: "Birch Studio", hourlyRate: 120 });
+    const survey = await store.createEngagement({ clientId: "client-1", name: "Survey", roundingRule: "none" });
+    await store.createEngagement({ clientId: "client-1", name: "Build", hourlyRate: 80, roundingRule: "none" });
+
+    const clientPage = await send(base, { path: "/clients/client-1" });
+    assert.equal(clientPage.status, 200);
+    const clientForm = timerForm(clientPage.body, "the client page");
+    assert.ok(clientPage.body.includes("Client rate"), "the server-rendered dialog explains the inherited source");
+    assert.ok(
+      clientPage.body.includes("data-rate-source-kind=\"client\""),
+      "the Survey option carries the client rate source kind before browser initialization",
+    );
+
+    const start = await send(base, {
+      method: "POST",
+      path: clientForm.action,
+      form: { ...clientForm.values, engagementId: survey.id, note: "Survey", startedAt: "" },
+    });
+    assert.equal(start.status, 303, "the Survey form redirects after starting");
+    const running = store.snapshot().runningTimer!;
+    assert.equal(running.engagementId, survey.id);
+    assert.equal(running.startedAt, "2026-12-18T09:00:00.000Z", "started at the controlled 09:00");
+
+    await store.updateClient("client-1", { hourlyRate: 130 });
+    clock.at(10, 0);
+    const stopped = await send(base, {
+      method: "POST",
+      path: "/time/timer/stop",
+      form: { startedAt: running.startedAt, description: "Survey" },
+    });
+    assert.equal(stopped.status, 303, "the stop redirects");
+    assert.equal(stopped.headers.location, "/time/time-1", "the stop opens the committed entry's page");
+    const draft = (store.snapshot().timeEntries ?? []).find((entry) => entry.source === "timer")!;
+    assert.equal(draft.state, "draft");
+    assert.equal(draft.minutes, 60, "one hour at the controlled stop");
+    assert.equal(draft.rate, 130, "the stop resolves the current client rate, not the dialog's opening price");
+    assert.equal(draft.amount, 130, "the draft amount is the merged 130 rate for one hour");
+    const review = await send(base, { path: "/time/time-1" });
+    assert.equal(review.status, 200, "the draft has a reviewable page");
+    assert.ok(review.body.includes("$130.00"), "the review page shows the authoritative amount");
+  });
 });
