@@ -284,6 +284,17 @@ const MANUAL_RATE_STYLES = [
   'form.te-editor-manual[data-mode="manual"] .te-conversion b{display:block;font-size:var(--size-md);line-height:1.5;letter-spacing:var(--tracking-heading)}',
   'form.te-editor-manual[data-mode="manual"] .te-conversion .ico{width:18px;height:18px}',
   'form.te-editor-manual[data-mode="manual"] .te-calc>.te-hint{margin-top:var(--space-2);color:var(--muted)}',
+  // A scriptless correction keeps the server's submitted figures together in
+  // one quiet inset, visually apart from the editable rate control and the
+  // current source below it. Live initialization takes the calculation over and
+  // removes the historical grouping.
+  'form.te-editor-manual[data-mode="manual"] .te-submitted{margin:var(--space-3) var(--space-0) var(--space-0);padding:var(--space-3);border:1px solid var(--divider);border-radius:var(--radius-control);background:var(--soft);font-size:var(--size-sm);min-width:0}',
+  'form.te-editor-manual[data-mode="manual"] .te-submitted-title{margin:var(--space-0);font-weight:var(--weight-bold);color:var(--text)}',
+  'form.te-editor-manual[data-mode="manual"] .te-submitted-note{margin:var(--space-1) var(--space-0) var(--space-2);color:var(--muted)}',
+  'form.te-editor-manual[data-mode="manual"] .te-submitted-figures{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:var(--space-1) var(--space-3);margin:var(--space-0);min-width:0}',
+  'form.te-editor-manual[data-mode="manual"] .te-submitted-figures>dt{color:var(--muted);font-weight:var(--weight-semibold);min-width:0;overflow-wrap:anywhere}',
+  'form.te-editor-manual[data-mode="manual"] .te-submitted-figures>dd{margin:var(--space-0);color:var(--text);font-variant-numeric:tabular-nums;min-width:0;overflow-wrap:anywhere}',
+  'form.te-editor-manual[data-mode="manual"][data-live="true"] .te-submitted{display:none}',
   'form.te-editor-manual[data-mode="manual"] .te-rate-block{display:flex;flex-direction:column;gap:var(--space-1);margin-top:var(--space-6);min-width:0}',
   'form.te-editor-manual[data-mode="manual"] .te-control-rate{position:relative;flex-wrap:nowrap}',
   'form.te-editor-manual[data-mode="manual"] .te-currency{position:absolute;left:14px;pointer-events:none;color:var(--muted);font-size:var(--size-base)}',

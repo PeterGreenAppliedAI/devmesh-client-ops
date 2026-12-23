@@ -452,6 +452,69 @@ async function readEditor(page: BrowserPage): Promise<BrowserEditorState> {
   });
 }
 
+/**
+ * The scriptless amount card as a person sees it: row visibility is read
+ * before any text is read, so a hidden figure never counts as evidence.
+ */
+async function readScriptlessCard(page: BrowserPage): Promise<{
+  readonly liveVisible: boolean;
+  readonly neutralVisible: boolean;
+  readonly neutralText: string;
+  readonly multiplier: string;
+  readonly amount: string;
+  readonly submittedVisible: boolean;
+  readonly submittedText: string;
+  readonly submittedMinutes: string;
+  readonly submittedHours: string;
+  readonly submittedRule: string;
+  readonly submittedMultiplier: string;
+  readonly submittedAmount: string;
+  readonly sourceVisible: boolean;
+  readonly source: string;
+  readonly rate: string;
+}> {
+  const visible = async (selector: string): Promise<boolean> => {
+    const locator = page.locator(selector).first();
+    return (await locator.count()) > 0 && (await locator.isVisible());
+  };
+  const textOf = async (selector: string): Promise<string> => {
+    const locator = page.locator(selector).first();
+    if ((await locator.count()) === 0) return "";
+    return (await locator.innerText()).replace(/\s+/g, " ").trim();
+  };
+  const liveVisible = await visible("[data-preview-row]");
+  const neutralVisible = await visible("[data-amount-neutral]");
+  const submittedVisible = await visible("[data-submitted-calc]");
+  const sourceVisible = await visible("[data-rate-source]");
+  const liveMultiplier = await textOf("[data-preview-row] [data-preview-multiplier]");
+  const liveAmount = await textOf("[data-preview-row] [data-preview-amount]");
+  const neutralText = neutralVisible ? await textOf("[data-amount-neutral]") : "";
+  const submitted = async (selector: string): Promise<string> =>
+    submittedVisible ? await textOf(selector) : "";
+  return {
+    liveVisible,
+    neutralVisible,
+    neutralText,
+    multiplier: liveVisible ? liveMultiplier : "",
+    amount: liveVisible ? liveAmount : "",
+    submittedVisible,
+    submittedText: submittedVisible ? await textOf("[data-submitted-calc]") : "",
+    submittedMinutes: await submitted("[data-submitted-minutes]"),
+    submittedHours: await submitted("[data-submitted-hours]"),
+    submittedRule: await submitted("[data-submitted-rule]"),
+    submittedMultiplier: await submitted("[data-submitted-multiplier]"),
+    submittedAmount: await submitted("[data-submitted-amount]"),
+    sourceVisible,
+    source: sourceVisible ? await textOf("[data-rate-source]") : "",
+    rate: await page.locator("[data-rate-input]").first().inputValue(),
+  };
+}
+
+/** Open one rendered response in the scriptless browser fixture with the shared sheet. */
+async function openScriptless(body: string, page: BrowserPage): Promise<void> {
+  await page.setContent(body.replace("</head>", `<style>${UI_STYLE}</style></head>`));
+}
+
 /** Serialize the open editor exactly as a browser submits it, choosing its action button. */
 async function serializeEditor(
   page: BrowserPage,
@@ -1405,6 +1468,281 @@ describe("manual rate separation", () => {
       assert.match(noClient.source, /Choose an engagement to see its rate\./u, "a scriptless form with no client shows the placement prompt");
       assert.equal(noClient.source.includes("per hour"), false, "no inherited source is exposed without a client");
     });
+  });
+
+  it("D2/D3: a scriptless correction keeps the last submitted calculation and an unpriced pair shows its own row", async () => {
+    const { store, base } = await startApp({
+      seed: async (seeded) => {
+        await seedPricingSite(seeded);
+        await seeded.createEngagement({ clientId: "client-1", name: "Empty", roundingRule: "none" });
+      },
+    });
+    const ledger = () => store.snapshot().timeEntries ?? [];
+    const fresh = await send(base, { path: "/new/time-entry" });
+    assert.equal(fresh.status, 200, "the Log time page is served");
+
+    // A fresh scriptless form keeps its placement prompt and lacks the historical label.
+    const freshState = await withScriptlessPage(async (page) => {
+      await openScriptless(fresh.body, page);
+      await page.locator('[data-placement-select="client"]').first().selectOption("client-1");
+      await page.locator('[data-placement-select="engagement"]').first().selectOption("engagement-3");
+      const card = await readScriptlessCard(page);
+      return { card };
+    });
+    assert.equal(freshState.card.submittedVisible, false, "a fresh scriptless form carries no historical label");
+    assert.equal(freshState.card.sourceVisible, true, "the unpriced engagement's own source is visible without a script");
+    assert.equal(freshState.card.source, "No rate set Empty", "the source inset names No rate set and the engagement");
+
+    // D2: Spring at $100 with an $80 override and a cleared Date.
+    const spring = {
+      clientId: "client-1",
+      engagementId: "engagement-2",
+      date: "",
+      minutes: "30",
+      rate: "80",
+      kind: "research",
+      type: "billable",
+      description: "Planning",
+      action: "confirm",
+    };
+    const springRefused = await send(base, { method: "POST", path: "/new/time-entry", form: spring });
+    assert.equal(springRefused.status, 400, "a cleared Date is refused");
+    assert.equal(ledger().length, 0, "the refusal writes nothing");
+    const springPage = new Page(springRefused.body);
+    assert.equal(
+      namedControl(springPage, editorScope(springPage, "manual"), "date").reason,
+      "time entry.date must be a YYYY-MM-DD date",
+      "the Date error is associated with its control",
+    );
+    assert.equal(namedControl(springPage, editorScope(springPage, "manual"), "rate").value, "80", "the typed override survives");
+
+    const springState = await withScriptlessPage(async (page) => {
+      await openScriptless(springRefused.body, page);
+      const card = await readScriptlessCard(page);
+      const controls = await serializeEditor(page, "confirm");
+      return { card, controls };
+    });
+    assert.equal(springState.card.rate, "80", "the typed override is shown");
+    assert.equal(springState.card.liveVisible, true, "a valid submitted override shows its calculated row");
+    assert.equal(springState.card.neutralVisible, false, "the neutral row stays hidden beside the calculated row");
+    assert.equal(springState.card.submittedVisible, true, "the historical grouping is shown for a refusal");
+    assert.equal(
+      springState.card.submittedText.startsWith("Last submitted calculation"),
+      true,
+      "the grouping is titled Last submitted calculation",
+    );
+    assert.match(springState.card.submittedText, /Changes are calculated when you submit\./u, "the explanation is shown");
+    assert.equal(springState.card.submittedMinutes, "30 min", "the submitted minutes are labeled");
+    assert.equal(springState.card.submittedHours, "0.50 h", "the submitted rounded hours are labeled");
+    assert.equal(springState.card.submittedRule, "Exact minutes", "the submitted rounding rule is labeled");
+    assert.equal(springState.card.submittedMultiplier, "0.50 h × $80.00", "the submitted multiplier is labeled");
+    assert.equal(springState.card.submittedAmount, "$40.00", "the submitted total is labeled");
+    assert.equal(springState.card.multiplier, "0.50 h × $80.00", "the calculated row shows the submitted multiplier");
+    assert.equal(springState.card.amount, "$40.00", "the calculated row shows the submitted total");
+    assert.deepEqual(springState.controls.controls, {
+      clientId: "client-1",
+      engagementId: "engagement-2",
+      projectId: "",
+      date: "",
+      minutes: "30",
+      rate: "80",
+      kind: "research",
+      type: "billable",
+      description: "Planning",
+      action: "confirm",
+    }, "the browser's own controls are resubmitted unchanged");
+
+    // Changing a nonempty override keeps the submitted figures.
+    const changed = await withScriptlessPage(async (page) => {
+      await openScriptless(springRefused.body, page);
+      await page.locator("[data-rate-input]").first().fill("90");
+      return await readScriptlessCard(page);
+    });
+    assert.equal(changed.liveVisible, true, "a changed nonempty override keeps the calculated row");
+    assert.equal(changed.submittedVisible, true, "a changed nonempty override keeps the historical label visible");
+    assert.equal(changed.submittedAmount, "$40.00", "the labeled figures stay the submitted ones");
+    assert.equal(changed.amount, "$40.00", "without JavaScript the row keeps the submitted result until resubmission");
+
+    // Clearing the override withdraws the amount immediately and keeps the neutral row.
+    const cleared = await withScriptlessPage(async (page) => {
+      await openScriptless(springRefused.body, page);
+      await page.locator("[data-rate-input]").first().fill("");
+      return await readScriptlessCard(page);
+    });
+    assert.equal(cleared.liveVisible, false, "clearing the override withdraws the calculated row");
+    assert.equal(cleared.neutralVisible, true, "the neutral row stands in for the withdrawn total");
+    assert.equal(cleared.neutralText, "Check entry details —", "the neutral row reads its own wording");
+    assert.equal(cleared.submittedVisible, true, "the historical grouping stays visible");
+    assert.equal(cleared.sourceVisible, true, "the current source stays visible");
+    assert.equal(cleared.source, "Engagement rate · $100.00 per hour Spring", "the source names the current engagement price");
+
+    // Changing the placement withdraws the submitted amount.
+    const moved = await withScriptlessPage(async (page) => {
+      await openScriptless(springRefused.body, page);
+      await page.locator('[data-placement-select="engagement"]').first().selectOption("engagement-1");
+      return await readScriptlessCard(page);
+    });
+    assert.equal(moved.liveVisible, false, "changing the priced placement withdraws the submitted amount");
+    assert.equal(moved.neutralVisible, true, "the neutral row stands in after a placement change");
+
+    // Typing over an inherited rate withdraws its amount.
+    const inheritedOnly = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: {
+        clientId: "client-1",
+        engagementId: "engagement-2",
+        date: "",
+        minutes: "30",
+        rate: "",
+        kind: "research",
+        type: "billable",
+        description: "Planning",
+        action: "confirm",
+      },
+    });
+    assert.equal(inheritedOnly.status, 400, "the Date refusal is kept with an empty rate");
+    const inheritedState = await withScriptlessPage(async (page) => {
+      await openScriptless(inheritedOnly.body, page);
+      const initial = await readScriptlessCard(page);
+      await page.locator("[data-rate-input]").first().fill("70");
+      return { initial, typed: await readScriptlessCard(page) };
+    });
+    assert.equal(inheritedState.initial.liveVisible, true, "an empty rate keeps its inherited preview");
+    assert.equal(inheritedState.initial.amount, "$50.00", "the inherited preview prices the half hour");
+    assert.equal(inheritedState.initial.submittedVisible, true, "the historical label is still shown for the refusal");
+    assert.equal(inheritedState.typed.liveVisible, false, "typing over an inherited rate withdraws the previous amount");
+    assert.equal(inheritedState.typed.neutralVisible, true, "the neutral row stands in once an inherited rate is typed over");
+    assert.equal(inheritedState.typed.submittedAmount, "$50.00", "the labeled figure stays the submitted inherited result");
+
+    // D2: clearing the rate, selecting Empty and resubmitting with Date still empty.
+    const resubmitted = await withScriptlessPage(async (page) => {
+      await openScriptless(springRefused.body, page);
+      await page.locator("[data-rate-input]").first().fill("");
+      await page.locator('[data-placement-select="engagement"]').first().selectOption("engagement-3");
+      return await serializeEditor(page, "confirm");
+    });
+    assert.equal(resubmitted.controls.rate, "", "the cleared rate is submitted as empty");
+    assert.equal(resubmitted.controls.engagementId, "engagement-3", "Empty is the selected engagement");
+    assert.equal(resubmitted.controls.date, "", "the Date is still empty");
+    const unpriced = await send(base, { method: "POST", path: resubmitted.action, form: resubmitted.controls });
+    assert.equal(unpriced.status, 400, "the Date refusal repeats for the unpriced pair");
+    assert.equal(ledger().length, 0, "no refused attempt writes an entry");
+    const unpricedPage = new Page(unpriced.body);
+    const unpricedScope = editorScope(unpricedPage, "manual");
+    assert.equal(placementChoice(unpricedPage, unpricedScope, "engagement").label, "Empty", "Empty stays selected");
+    assert.equal(namedControl(unpricedPage, unpricedScope, "rate").value, "", "the cleared rate stays empty");
+    const unpricedState = await withScriptlessPage(async (page) => {
+      await openScriptless(unpriced.body, page);
+      return await readScriptlessCard(page);
+    });
+    assert.equal(unpricedState.sourceVisible, true, "an unpriced pair shows its own source");
+    assert.equal(unpricedState.source, "No rate set Empty", "the source reads No rate set beside Empty");
+    assert.equal(unpricedState.liveVisible, true, "a compatible unpriced pair shows its calculated row");
+    assert.equal(unpricedState.neutralVisible, false, "the neutral row stays hidden for a valid unpriced result");
+    assert.equal(unpricedState.multiplier, "No hourly rate", "the amount row reads No hourly rate");
+    assert.equal(unpricedState.amount, "No rate set", "the amount row reads No rate set");
+    assert.equal(unpricedState.submittedVisible, true, "the historical grouping is shown for the unpriced refusal");
+    assert.equal(unpricedState.submittedAmount, "No rate set", "the labeled total reads No rate set");
+
+    // D3: Annual at $200 with quarter-hour rounding, an $80 override and a cleared Date.
+    const annual = {
+      clientId: "client-1",
+      engagementId: "engagement-1",
+      date: "",
+      minutes: "30",
+      rate: "80",
+      kind: "research",
+      type: "billable",
+      description: "Planning",
+      action: "confirm",
+    };
+    const annualRefused = await send(base, { method: "POST", path: "/new/time-entry", form: annual });
+    assert.equal(annualRefused.status, 400, "a cleared Date is refused for Annual");
+    assert.equal(ledger().length, 0, "the refusal writes nothing");
+    const annualPage = new Page(annualRefused.body);
+    assert.equal(
+      namedControl(annualPage, editorScope(annualPage, "manual"), "date").reason,
+      "time entry.date must be a YYYY-MM-DD date",
+      "Annual's Date error is associated with its control",
+    );
+
+    const annualState = await withScriptlessPage(async (page) => {
+      await openScriptless(annualRefused.body, page);
+      const initial = await readScriptlessCard(page);
+      await page.locator("[data-rate-input]").first().fill("");
+      const cleared = await readScriptlessCard(page);
+      return { initial, cleared };
+    });
+    assert.equal(annualState.initial.liveVisible, true, "the submitted override shows its calculated row");
+    assert.equal(annualState.initial.amount, "$40.00", "the submitted override prices the half hour");
+    assert.equal(annualState.initial.submittedVisible, true, "the historical grouping is shown");
+    assert.equal(annualState.initial.submittedMinutes, "30 min", "the submitted minutes are labeled");
+    assert.equal(annualState.initial.submittedHours, "0.5 h", "the submitted rounded hours are labeled");
+    assert.equal(annualState.initial.submittedRule, "Nearest quarter hour", "the submitted rounding rule is labeled");
+    assert.equal(annualState.initial.submittedMultiplier, "0.5 h × $80.00", "the submitted multiplier is labeled");
+    assert.equal(annualState.initial.submittedAmount, "$40.00", "the submitted total is labeled");
+    assert.equal(annualState.cleared.liveVisible, false, "clearing the override withdraws the calculated row");
+    assert.equal(annualState.cleared.neutralVisible, true, "the neutral row replaces the withdrawn amount immediately");
+    assert.equal(annualState.cleared.neutralText, "Check entry details —", "only the neutral wording remains in the amount row");
+    assert.equal(
+      annualState.cleared.source,
+      "Engagement rate · $200.00 per hour Annual",
+      "the Annual source stays visible beside the neutral row",
+    );
+
+    // Resubmitting the browser's own controls with Date still empty shows the inherited figures.
+    const retried = await withScriptlessPage(async (page) => {
+      await openScriptless(annualRefused.body, page);
+      await page.locator("[data-rate-input]").first().fill("");
+      return await serializeEditor(page, "confirm");
+    });
+    assert.equal(retried.controls.rate, "", "the cleared rate is submitted empty");
+    assert.equal(retried.controls.date, "", "the Date is still empty");
+    const retryRefused = await send(base, { method: "POST", path: retried.action, form: retried.controls });
+    assert.equal(retryRefused.status, 400, "the Date refusal repeats with an inherited rate");
+    assert.equal(ledger().length, 0, "the refusal writes nothing");
+
+    const next = await withScriptlessPage(async (page) => {
+      await openScriptless(retryRefused.body, page);
+      const initial = await readScriptlessCard(page);
+      await page.locator('[data-field="minutes"]').first().fill("60");
+      const edited = await readScriptlessCard(page);
+      await page.locator('[data-field="date"]').first().fill("2026-12-18");
+      const confirming = await serializeEditor(page, "confirm");
+      return { initial, edited, confirming };
+    });
+    assert.equal(next.initial.submittedVisible, true, "the inherited refusal shows the submitted calculation");
+    assert.equal(next.initial.submittedText.startsWith("Last submitted calculation"), true, "the inherited refusal is labeled");
+    assert.match(next.initial.submittedText, /Changes are calculated when you submit\./u, "the explanation is shown");
+    assert.equal(next.initial.submittedMinutes, "30 min", "the inherited refusal keeps 30 min");
+    assert.equal(next.initial.submittedHours, "0.5 h", "the inherited refusal keeps 0.5 h");
+    assert.equal(next.initial.submittedRule, "Nearest quarter hour", "the inherited refusal names the rule");
+    assert.equal(next.initial.submittedMultiplier, "0.5 h × $200.00", "the inherited refusal keeps the multiplier");
+    assert.equal(next.initial.submittedAmount, "$100.00", "the inherited refusal keeps the $100.00 total");
+    assert.equal(next.edited.submittedVisible, true, "editing Minutes keeps the labeled figures visible");
+    assert.equal(next.edited.submittedMinutes, "30 min", "the labeled minutes stay the submitted 30 min");
+    assert.equal(next.edited.submittedHours, "0.5 h", "the labeled hours stay the submitted 0.5 h");
+    assert.equal(next.edited.submittedMultiplier, "0.5 h × $200.00", "the labeled multiplier stays submitted");
+    assert.equal(next.edited.submittedAmount, "$100.00", "the labeled total stays submitted");
+    assert.equal(next.confirming.controls.minutes, "60", "the edited minutes are submitted");
+    assert.equal(next.confirming.controls.rate, "", "the empty rate is submitted");
+    assert.equal(next.confirming.controls.date, "2026-12-18", "the restored Date is submitted");
+    assert.equal("amount" in next.confirming.controls, false, "no calculated amount is submitted");
+    assert.equal("hours" in next.confirming.controls, false, "no calculated hours are submitted");
+
+    const saved = await send(base, { method: "POST", path: next.confirming.action, form: next.confirming.controls });
+    assert.equal(saved.status, 303, "the restored Date saves the inherited entry");
+    assert.equal(saved.headers.location, "/time", "the save redirects to the ledger");
+    const entries = ledger();
+    assert.equal(entries.length, 1, "exactly one entry is saved");
+    const entry = entries[0]!;
+    assert.equal(entry.engagementId, "engagement-1");
+    assert.equal(entry.minutes, 60, "the edited minutes are stored");
+    assert.equal(entry.rateInherited, true, "the entry inherits its price");
+    assert.equal(entry.rate, 200, "the inherited price is Annual's $200");
+    assert.equal(entry.amount, 200, "an hour at $200 is $200.00");
+    assert.equal(entry.state, "confirmed", "the entry is confirmed");
   });
 
   it("D1/D2: the live card withholds estimates for newly entered excessive values while keeping the digits", async () => {

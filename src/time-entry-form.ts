@@ -1151,43 +1151,83 @@ export function renderManualAmountCard(
       generated.push(`${mismatched} .te-choose,${mismatched} .te-ref{display:none}`);
     }
   }
-  // A scriptless total stays trustworthy only while the rate box is empty and
-  // the placement still matches what the server priced; anything else shows
-  // the neutral readout until a recalculation happens.
+  // A scriptless total stays trustworthy only while the rate box and placement
+  // still match what the server priced; anything else shows the neutral readout
+  // until a recalculation happens. An originally empty rate keeps its server
+  // result (priced or unpriced) only while the compatible client and engagement
+  // selection remains checked and the rate box stays empty. An originally
+  // nonempty valid override keeps its submitted result only while that same
+  // original compatible placement remains checked and the box stays nonempty,
+  // so clearing it withdraws the charge immediately. Invalid-rate and
+  // invalid-duration submissions emit no calculated guard and keep the neutral
+  // row.
   const guards = options.engagements.map((_, index) => `:not(:has(.te-opt-e${index}:checked))`).join("");
   const keepBase = `form.te-editor-manual[data-mode="manual"]:not([data-saved-manual]):not([data-live="true"]):has([data-rate-input]:placeholder-shown)`;
-  let keep = "";
-  // Only a total the server rendered from an originally empty rate is an
-  // inherited preview; clearing a submitted override must keep the neutral row
-  // rather than expose a stale own-rate total as the inherited price.
+  const liveGuards: string[] = [];
   if (state.rateText === "") {
-    if (compatible !== undefined && compatible.applicableRate !== null) {
+    if (compatible !== undefined) {
       const owner = clientIndex.get(compatible.clientId);
-      keep = `${keepBase}:has(.te-sel-c${owner}:checked):has(.te-sel-e${compatibleIndex}:checked)`;
+      liveGuards.push(`${keepBase}:has(.te-sel-c${owner}:checked):has(.te-sel-e${compatibleIndex}:checked)`);
     } else if (selection.clientId !== "" && clientIndex.has(selection.clientId)) {
-      keep = `${keepBase}:has(.te-sel-c${clientIndex.get(selection.clientId)}:checked)${guards}`;
+      liveGuards.push(`${keepBase}:has(.te-sel-c${clientIndex.get(selection.clientId)}:checked)${guards}`);
     } else {
-      keep = `${keepBase}${noClient}${guards}`;
+      liveGuards.push(`${keepBase}${noClient}${guards}`);
+    }
+  } else if (decision.state === "priced" && compatible !== undefined) {
+    const owner = clientIndex.get(compatible.clientId);
+    if (owner !== undefined) {
+      liveGuards.push(
+        `${scope}:has(.te-sel-c${owner}:checked):has(.te-sel-e${compatibleIndex}:checked):has([data-rate-input]:not(:placeholder-shown))`,
+      );
     }
   }
-  if (keep !== "") {
+  // The submitted block's duration, rounding rule and explanation always stay
+  // readable, but its multiplier and total are a calculation, so they follow the
+  // same placement and rate guards as the amount row: clearing an override hides
+  // them together with the stale total instead of leaving it on screen.
+  generated.push(
+    ".te-submitted-figures dd[data-submitted-multiplier]," +
+      ".te-submitted-figures dd[data-submitted-amount]{display:none}",
+  );
+  for (const keep of liveGuards) {
     generated.push(`${keep} .te-amount-live{display:flex}`);
     generated.push(`${keep} .te-amount-neutral{display:none}`);
+    generated.push(
+      `${keep} .te-submitted-figures dd[data-submitted-multiplier],` +
+        `${keep} .te-submitted-figures dd[data-submitted-amount]{display:block}`,
+    );
   }
   // The manual description placeholder is real text, so it takes the theme's
   // muted foreground instead of the browser's default grey.
   generated.push('.te-editor-manual [data-field="description"]::placeholder{color:var(--muted)}');
   const style = `<style>${generated.join("")}</style>`;
+  const submittedId = controlId(prefix, "submitted");
+  const submittedDescribedBy = input.values === undefined ? "" : dataAttr("aria-describedby", submittedId);
+  const submitted =
+    input.values === undefined
+      ? ""
+      : `<div class="te-submitted" id="${escapeHtml(submittedId)}" data-submitted-calc>` +
+        `<p class="te-submitted-title">Last submitted calculation</p>` +
+        `<p class="te-hint te-submitted-note">Changes are calculated when you submit.</p>` +
+        `<dl class="te-submitted-figures">` +
+        `<dt>Actual time</dt><dd data-submitted-minutes>${escapeHtml(previewMinutesText(minutes))}</dd>` +
+        `<dt>Rounded</dt><dd data-submitted-hours>${escapeHtml(previewHoursText(decision))}</dd>` +
+        `<dt>Rounding rule</dt><dd data-submitted-rule>${escapeHtml(ruleLabel)}</dd>` +
+        `<dt>Calculation</dt><dd data-submitted-multiplier>${escapeHtml(multiplier)}</dd>` +
+        `<dt>Total</dt><dd data-submitted-amount>${escapeHtml(amountText)}</dd>` +
+        `</dl>` +
+        `</div>`;
   return (
     `<aside class="te-estimate panel te-estimate-manual" aria-label="Entry amount">` +
     `<div class="te-pane-title"><h2>${icon("memo")}<span>Entry amount</span></h2></div>` +
     `<div class="te-calc">` +
-    `<div class="te-conversion">` +
+    `<div class="te-conversion"${submittedDescribedBy}>` +
     `<div><span>Actual time</span><b data-preview-minutes>${escapeHtml(previewMinutesText(minutes))}</b></div>` +
     icon("arrow") +
     `<div><span>Rounded</span><b data-preview-hours>${escapeHtml(previewHoursText(decision))}</b></div>` +
     `</div>` +
-    `<p class="te-hint"><span data-preview-rule>${escapeHtml(ruleLabel)}</span></p>` +
+    `<p class="te-hint"${submittedDescribedBy}><span data-preview-rule>${escapeHtml(ruleLabel)}</span></p>` +
+    submitted +
     `<div class="te-rate-block">` +
     `<label class="te-label" for="${inputId}">Hourly rate ($) <span class="te-optional">(optional)</span></label>` +
     `<div class="te-control te-control-rate"><span class="te-currency" aria-hidden="true">$</span>${control}</div>` +
@@ -1205,11 +1245,11 @@ export function renderManualAmountCard(
     `</div>` +
     `</div>` +
     `<div class="te-amount">` +
-    `<div class="te-amount-live" data-preview-row aria-live="polite">` +
+    `<div class="te-amount-live" data-preview-row aria-live="polite"${submittedDescribedBy}>` +
     `<span data-preview-multiplier>${escapeHtml(multiplier)}</span>` +
     `<strong data-preview-amount data-state="${decision.state === "priced" ? "priced" : decision.state === "unpriced" ? "unpriced" : "invalid"}">${escapeHtml(amountText)}</strong>` +
     `</div>` +
-    `<div class="te-amount-neutral" data-amount-neutral>` +
+    `<div class="te-amount-neutral" data-amount-neutral${submittedDescribedBy}>` +
     `<span>Check entry details</span><strong data-state="unpriced">—</strong>` +
     `</div>` +
     `</div>` +
