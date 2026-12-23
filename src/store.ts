@@ -3535,10 +3535,10 @@ class StoreImpl implements Store {
         if (changes.minutes !== undefined) {
           requireEntryMinutes(changes.minutes, current.minutes);
         }
-        // The inheritance command is separated from the ordinary edits before
-        // anything is merged, because it rewrites the stored billing shape
-        // rather than a single field.
-        const { inheritRate: _inheritRate, ...ordinary } = changes;
+        // The inheritance command and the price are separated from the ordinary
+        // edits before anything is merged, because they decide the stored billing
+        // shape rather than a single field.
+        const { inheritRate: _inheritRate, rate: submittedRate, ...ordinary } = changes;
         let updated: TimeEntry;
         if (changes.inheritRate === true) {
           if (current.source !== "manual") {
@@ -3556,13 +3556,23 @@ class StoreImpl implements Store {
             ...ordinary,
             inheritedRate: resolved,
           });
-        } else if (changes.rate !== undefined) {
-          // An explicit rate, zero and null included, replaces any inherited
-          // billing basis instead of sitting beside it; only the entry's own
-          // previously stored explicit rate earns its unchanged exception.
-          requireEntryRate(changes.rate, draft.settings, current.rate);
-          const { inheritedRate: _inheritedRate, ...retained } = current;
-          updated = parseTimeEntry({ ...retained, ...ordinary, rate: changes.rate });
+        } else if (submittedRate !== undefined) {
+          // The entry's own recorded price is resolved from whichever billing
+          // field the record carries, exactly as the projection selects the
+          // effective rate: a repeated number is the unchanged-value exception
+          // and leaves the stored basis intact, while a different number — zero
+          // and null included — is a price change that replaces any inherited
+          // basis with the new explicit rate instead of sitting beside it.
+          const previous = current.rate === undefined ? (current.inheritedRate ?? null) : current.rate;
+          requireEntryRate(submittedRate, draft.settings, previous);
+          if (typeof submittedRate === "number" && submittedRate === previous) {
+            // A numeric repetition applies only the other supplied edits, so an
+            // inherited basis stays inherited and an explicit rate stays explicit.
+            updated = parseTimeEntry({ ...current, ...ordinary });
+          } else {
+            const { inheritedRate: _inheritedRate, ...retained } = current;
+            updated = parseTimeEntry({ ...retained, ...ordinary, rate: submittedRate });
+          }
         } else {
           updated = parseTimeEntry({ ...current, ...ordinary });
         }

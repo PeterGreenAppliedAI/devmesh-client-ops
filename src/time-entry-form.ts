@@ -22,6 +22,7 @@ import { resolvePlacement } from "./ops-placement.ts";
 import type { Snapshot } from "./store.ts";
 import { formatTimeHours, timeAmount } from "./time-math.ts";
 import {
+  MAX_HOURLY_RATE,
   minuteIntervals,
   rateIntervals,
   type LimitInterval,
@@ -636,10 +637,13 @@ function savedRatePricing(input: EditorInput, entry: TimeEntryView): SavedRatePr
   const currentRate = engagement === undefined ? null : engagement.applicableRate;
   const keepsRecordedRate = keepsRecordedHistoricalRate(snapshotEntry);
   // A saved editor always submits its other controls beside the rate control,
-  // so the edit adapter preserves the recorded historical basis for any blank
-  // rate the editor can produce; the guidance and the preview follow that same
-  // basis rather than inferring it from the previously submitted rate.
-  const recordedGuidance = keepsRecordedRate;
+  // so the edit adapter preserves the recorded basis for any blank rate the
+  // editor can produce. The source inset describes that recorded price only
+  // when the historical number exceeds the absolute ceiling, because an
+  // ordinary inherited entry keeps naming the current agreement price while
+  // the help states that blank keeps the recorded one.
+  const recordedGuidance =
+    keepsRecordedRate && snapshotEntry.rate !== null && snapshotEntry.rate > MAX_HOURLY_RATE;
   return {
     manual: true,
     unpricedManual: !inherited && explicit === null,
@@ -704,6 +708,12 @@ function savedRateReadout(
 ): SavedRateReadout {
   const explicitLimits = rateIntervals(settings, pricing.committedExplicit);
   const inheritedLimits = rateIntervals({}, pricing.committedInherited);
+  // The typed-price intervals carry the entry's own committed historical price
+  // as their unchanged-value exception: a repeated recorded number stays valid
+  // whatever basis (explicit or inherited) it lives in, while a different
+  // number faces the workspace bounds and the zero exception. The explicit
+  // spelling comparison and the blank fallback keep their own provenance.
+  const typedLimits = rateIntervals(settings, pricing.historicalRate);
   const spelling = pricing.committedExplicit === null ? "" : String(pricing.committedExplicit);
   const blankRate = savedBlankRate(pricing);
   const defaultRate = pricing.manual
@@ -726,7 +736,7 @@ function savedRateReadout(
       return { defaultRate, effectiveRate: pricing.committedExplicit, rateInvalid: false, rateIntervals: explicitLimits };
     }
     const parsed = parsedRateText(submittedRate);
-    return { defaultRate, effectiveRate: parsed, rateInvalid: parsed === null, rateIntervals: explicitLimits };
+    return { defaultRate, effectiveRate: parsed, rateInvalid: parsed === null, rateIntervals: typedLimits };
   }
   if (submittedRate === "") {
     return { defaultRate, effectiveRate: blankRate, rateInvalid: false, rateIntervals: inheritedLimits };
@@ -735,7 +745,7 @@ function savedRateReadout(
     return { defaultRate, effectiveRate: pricing.committedExplicit, rateInvalid: false, rateIntervals: explicitLimits };
   }
   const parsed = parsedRateText(submittedRate);
-  return { defaultRate, effectiveRate: parsed, rateInvalid: parsed === null, rateIntervals: explicitLimits };
+  return { defaultRate, effectiveRate: parsed, rateInvalid: parsed === null, rateIntervals: typedLimits };
 }
 
 /**
@@ -781,6 +791,7 @@ function renderRateField(input: EditorInput, pricing: SavedRatePricing): string 
     `<input id="${escapeHtml(inputId)}" type="text" name="rate" value="${escapeHtml(rate)}" inputmode="decimal" placeholder=" " autocomplete="off" data-field="rate" data-rate-input aria-describedby="${escapeHtml(describedBy)}"${invalidAttr}>`;
   const priced = pricing.currentRate !== null && pricing.currentRateSource !== null;
   const recorded = pricing.recordedGuidance && pricing.historicalRate !== null;
+  const keptRate = pricing.keepsRecordedRate && pricing.historicalRate !== null;
   const sourceTitle = recorded
     ? `Recorded rate · ${escapeHtml(priceLabel(pricing.historicalRate as number))} per hour`
     : priced
@@ -793,7 +804,11 @@ function renderRateField(input: EditorInput, pricing: SavedRatePricing): string 
       : "";
   const help = recorded
     ? `Leave blank to keep this entry's recorded rate of ${priceLabel(pricing.historicalRate as number)} per hour when you save. A rate you enter applies only to this entry. Enter 0 for $0.00.`
-    : priced
+    : keptRate
+      ? `Leave blank to keep this entry's recorded rate of ${priceLabel(pricing.historicalRate as number)} per hour when you save. The current rate shown above is only a reference. A rate you enter applies only to this entry. Enter 0 for $0.00.`
+      : pricing.keepsRecordedRate
+        ? "Leave blank to keep this entry unpriced when you save. The current rate shown above is only a reference. A rate you enter applies only to this entry. Enter 0 for $0.00."
+        : priced
       ? "Leave blank to use the current rate when you save. A rate you enter applies only to this entry. Enter 0 for $0.00."
       : "No current rate is set for this engagement, so a blank rate leaves this entry unpriced. A rate you enter applies only to this entry. Enter 0 for $0.00.";
   return (
@@ -926,7 +941,12 @@ function savedEditorLimits(input: EditorInput, entry: TimeEntryView, pricing: Sa
   const committed = committedEntry(input, entry);
   return {
     minutes: minuteIntervals(committed.minutes),
-    rates: rateIntervals(settings, pricing.committedExplicit),
+    // The typed-price intervals carry the same committed historical exception
+    // the preview readout uses, so both saved renderers serialize one
+    // unchanged-value rule for TIME_EDITOR_SCRIPT; the inherited blank-rate
+    // intervals, the explicit spelling and the minute intervals keep their own
+    // distinct provenance, and a fresh editor adds no historical exception.
+    rates: rateIntervals(settings, pricing.historicalRate),
     inherited: rateIntervals({}, pricing.committedInherited),
     spelling: pricing.committedExplicit === null ? "" : String(pricing.committedExplicit),
   };
@@ -1593,7 +1613,7 @@ function savedRateAttributes(pricing: SavedRatePricing, values: Readonly<Record<
     // the recorded historical basis, so the preview, the guidance and the
     // browser script read that one marker instead of inferring the adapter's
     // decision from the previously submitted controls.
-    dataAttr("data-rate-preserves-recorded", pricing.recordedGuidance ? "true" : "false") +
+    dataAttr("data-rate-preserves-recorded", pricing.keepsRecordedRate ? "true" : "false") +
     dataAttr("data-rate-historical-inherited", pricing.historicalInherited ? "true" : "false") +
     (values["rate"] === undefined ? "" : dataAttr("data-rate-submitted", "true"))
   );
