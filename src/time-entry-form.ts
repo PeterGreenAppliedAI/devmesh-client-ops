@@ -932,7 +932,12 @@ function savedEditorLimits(input: EditorInput, entry: TimeEntryView, pricing: Sa
   const committed = committedEntry(input, entry);
   return {
     minutes: minuteIntervals(committed.minutes),
-    rates: rateIntervals(settings, pricing.committedExplicit),
+    // The typed-price intervals carry the same committed historical exception
+    // the preview readout uses, so both saved renderers serialize one
+    // unchanged-value rule for TIME_EDITOR_SCRIPT; the inherited blank-rate
+    // intervals, the explicit spelling and the minute intervals keep their own
+    // distinct provenance, and a fresh editor adds no historical exception.
+    rates: rateIntervals(settings, pricing.historicalRate),
     inherited: rateIntervals({}, pricing.committedInherited),
     spelling: pricing.committedExplicit === null ? "" : String(pricing.committedExplicit),
   };

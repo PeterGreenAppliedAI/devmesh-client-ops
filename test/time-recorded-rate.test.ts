@@ -16,6 +16,9 @@ import { registerRoutes } from "../src/index.ts";
 import { startServer, type StartedServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { renderReviewDialog, renderReviewEditForm } from "../src/time-entry-form.ts";
+import { UI_STYLE } from "../src/ui-style.ts";
+import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
+import { withDetachedPage } from "./browser-styles.ts";
 import { Page, attrOf, visibleText, type PageElement } from "./page-reader.ts";
 
 /** The one editor root of a rendered fragment. */
@@ -38,6 +41,7 @@ function rateValueOf(page: Page): string {
   assert.ok(control !== undefined, "the editor shows a rate control");
   return attrOf(control, "value");
 }
+
 
 const roots: string[] = [];
 const stores: Store[] = [];
@@ -337,6 +341,103 @@ describe("repeating and changing a time entry's recorded price", () => {
       assert.equal(previewAmountOf(changed), "\u2014", "a changed out-of-band price withholds the preview amount");
       assert.equal(rateValueOf(changed), "40.01", "the renderer retains the submitted text");
     }
+  });
+
+  it("refuses a changed typed price with 400 and 40.01 retained, then accepts the 50.00 correction through the real server", async () => {
+    const { store, dir } = await recordedFixture();
+    const server = await startServer({ store, port: 0, routes: registerRoutes(store) });
+    servers.push(server);
+    const origin = server.origin;
+    const refusal = "Enter an hourly rate from $50.00 to $150.00, or $0.00 for unpaid work.";
+    const before = readFileSync(storePath(dir), "utf8");
+    const snapshotBefore = JSON.stringify(store.snapshot());
+
+    const outcome = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await browser.goto(`${origin}/time/time-1`, { waitUntil: "load" });
+      const editor = browser.locator('form[data-time-editor][data-mode="review"]').first();
+      const rate = editor.locator('[data-field="rate"]');
+      await rate.fill("40.00");
+      assert.equal(await editor.locator("[data-preview-amount]").innerText(), "$40.00", "the repeated recorded price previews");
+      await rate.fill("40.01");
+      await editor.locator('[data-field="description"]').fill("Agreed price");
+      assert.equal(await editor.locator("[data-preview-amount]").innerText(), "\u2014", "a changed out-of-band price withholds the amount");
+      assert.equal(await rate.inputValue(), "40.01", "typed digits stay in the field");
+
+      const refusedResponse = browser.waitForResponse(
+        (response) => new URL(response.url()).pathname === "/time/time-1" && response.request().method() === "POST",
+      );
+      await editor.locator('button[type="submit"]').click();
+      const refused = await refusedResponse;
+      const refusedStatus = refused.status();
+      await browser.waitForLoadState("load");
+
+      const refusedEditor = browser.locator('form[data-time-editor][data-mode="review"]').first();
+      const retainedRate = await refusedEditor.locator('[data-field="rate"]').inputValue();
+      const retainedDescription = await refusedEditor.locator('[data-field="description"]').inputValue();
+      const refusedAmount = await refusedEditor.locator("[data-preview-amount]").innerText();
+      const rateError = await refusedEditor.locator('[data-field-error="rate"]').innerText();
+      const bytesAfterRefusal = readFileSync(storePath(dir), "utf8");
+      const snapshotAfterRefusal = JSON.stringify(store.snapshot());
+
+      // Retry from that correction with an in-band price.
+      await refusedEditor.locator('[data-field="rate"]').fill("50.00");
+      const retryResponse = browser.waitForResponse(
+        (response) => new URL(response.url()).pathname === "/time/time-1" && response.request().method() === "POST",
+      );
+      await refusedEditor.locator('button[type="submit"]').click();
+      const retry = await retryResponse;
+      await browser.waitForLoadState("load").catch(() => undefined);
+      return {
+        refusedStatus,
+        retainedRate,
+        retainedDescription,
+        refusedAmount,
+        rateError,
+        bytesAfterRefusal,
+        snapshotAfterRefusal,
+        retryStatus: retry.status(),
+        retryBody: await retry.text().catch(() => ""),
+        retryLocation: retry.headers()["location"] ?? "",
+      };
+    });
+
+    assert.equal(outcome.refusedStatus, 400, "a changed out-of-band number is refused with 400");
+    assert.equal(outcome.rateError, refusal, "the shared rate message is associated with Rate");
+    assert.equal(outcome.retainedRate, "40.01", "the refused rate text survives the refusal");
+    assert.equal(outcome.retainedDescription, "Agreed price", "the refused description survives the refusal");
+    assert.equal(outcome.refusedAmount, "\u2014", "the refused correction shows a dash for Amount");
+    assert.equal(outcome.bytesAfterRefusal, before, "the refusal writes no byte");
+    assert.equal(outcome.snapshotAfterRefusal, snapshotBefore, "the refusal leaves the snapshot unchanged");
+
+    assert.equal(outcome.retryStatus, 303, "the corrected price is accepted");
+    assert.equal(outcome.retryLocation, "/time", "the correction returns to Time");
+    assert.equal(savedEntry(dir)["rate"], 50, "the sole stored pricing field is the explicit rate");
+    assert.equal(hasField(savedEntry(dir), "inheritedRate"), false, "the inherited basis is replaced");
+    assert.equal(savedEntry(dir)["description"], "Agreed price");
+    // The compact editor on /time offers the same historical typed-price exception.
+    const compact = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await browser.goto(`${origin}/time`, { waitUntil: "load" });
+      const trigger = browser.locator("[data-unbilled-edit='time-1']");
+      const target = await trigger.getAttribute("popovertarget");
+      await trigger.click();
+      const dialog = browser.locator(`#${target}`);
+      const dialogRate = dialog.locator('[data-field="rate"]');
+      await dialogRate.fill("50.00");
+      const matching = await dialog.locator("[data-preview-amount]").innerText();
+      await dialogRate.fill("150.01");
+      const changed = await dialog.locator("[data-preview-amount]").innerText();
+      return { matching, changed };
+    });
+    assert.equal(compact.matching, "$50.00", "the compact editor prices its recorded explicit $50.00");
+    assert.equal(compact.changed, "\u2014", "the compact editor withholds a changed out-of-band price");
+    await store.close();
+    const reopened = await openStore(dir);
+    stores.push(reopened);
+    const reopenedEntry = (reopened.snapshot().timeEntries ?? [])[0]!;
+    assert.equal(reopenedEntry.rate, 50);
+    assert.equal(reopenedEntry.amount, 50);
+    assert.equal(reopenedEntry.description, "Agreed price");
+    assert.equal(reopenedEntry.rateInherited, undefined);
   });
 
   it("accepts a rate-only repetition of the recorded inherited number", async () => {
