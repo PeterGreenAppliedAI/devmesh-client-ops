@@ -11,13 +11,86 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { patchTaskOperation as patchTaskOperation } from "../src/ops-writes.ts";
+import { runOperation, type OpsReply } from "../src/ops-api.ts";
+import { findOperation } from "../src/ops-tools.ts";
+import { patchTaskOperation } from "../src/ops-writes.ts";
 import type { Snapshot, Store } from "../src/store.ts";
 import { startHarness, type McpHarness } from "./mcp-harness.ts";
 
 type Json = Record<string, unknown>;
+
+/** The raw HTTP reply of one loopback POST /api/ops request. */
+interface RawReply {
+  readonly status: number;
+  readonly body: string;
+}
+
+function postJson(origin: string, payload: unknown): Promise<RawReply> {
+  const url = new URL(origin);
+  const body = JSON.stringify(payload);
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      {
+        hostname: url.hostname,
+        port: Number(url.port),
+        method: "POST",
+        path: "/api/ops",
+        headers: {
+          host: url.host,
+          "content-type": "application/json",
+          origin,
+          "content-length": String(Buffer.byteLength(body)),
+        },
+        agent: false,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
+        res.on("error", reject);
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+function bytes(operation: string, args: Record<string, unknown>): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify({ operation, arguments: args }));
+}
+
+function settle(reply: OpsReply): Promise<OpsReply> {
+  return Promise.resolve(reply as OpsReply & PromiseLike<OpsReply>);
+}
+
+/** The one text block of an SDK tool result. */
+function singleText(result: unknown): string {
+  const content = (result as { readonly content?: readonly { readonly type?: string; readonly text?: string }[] }).content;
+  assert.ok(Array.isArray(content), "the reply carries a content array");
+  assert.equal(content.length, 1, "the reply carries exactly one content block");
+  const block = content[0];
+  assert.equal(block.type, "text", "the single content block is text");
+  return block.text ?? "";
+}
+
+async function callJson(harness: McpHarness, name: string, args: Record<string, unknown>): Promise<Json> {
+  const outcome = await harness.client.callTool({ name, arguments: args });
+  assert.notEqual(outcome.isError, true, `${name} succeeds`);
+  return obj(JSON.parse(singleText(outcome)));
+}
+
+async function callError(harness: McpHarness, name: string, args: Record<string, unknown>): Promise<string> {
+  const outcome = await harness.client.callTool({ name, arguments: args });
+  assert.equal(outcome.isError, true, `${name} is refused`);
+  return singleText(outcome);
+}
+
+function obj(value: unknown): Json {
+  return value as Json;
+}
 
 const opened: McpHarness[] = [];
 after(async () => {
@@ -380,6 +453,271 @@ describe("operations: patch_task project selection", () => {
         assert.equal(JSON.stringify(started.store.snapshot()), snapshotBefore, `${JSON.stringify(args)} keeps the snapshot`);
         assert.equal(committed(started), documentBefore, `${JSON.stringify(args)} keeps the committed bytes`);
         assert.equal(started.store.snapshot().activity?.length ?? 0, activityBefore, "no activity is recorded");
+      }
+    });
+  });
+});
+
+/** Seed North / Build / Launch with one open visible task named task-1. */
+async function seedOpen(store: Store, title = "Prepare outline", dueDate = "2026-12-24"): Promise<void> {
+  await store.createClient({ name: "North" });
+  await store.createEngagement({ clientId: "client-1", name: "Build" });
+  await store.createEngagement({ clientId: "client-1", name: "Support" });
+  await store.createProject({ engagementId: "engagement-1", name: "Launch" });
+  await store.createProject({ engagementId: "engagement-2", name: "Renewals" });
+  await store.createProject({ engagementId: "engagement-1", name: "Paused" });
+  await store.createTask({
+    clientId: "client-1",
+    engagementId: "engagement-1",
+    projectId: "project-1",
+    title,
+    dueDate,
+  });
+}
+
+function taskRecord(started: McpHarness, id = "task-1"): Json {
+  const task = started.store.snapshot().tasks.find((entry) => entry.id === id);
+  assert.ok(task !== undefined, `the snapshot holds ${id}`);
+  return task as unknown as Json;
+}
+
+describe("operations: patch_task discovery and MCP D1, D2 and D3", () => {
+  it("advertises patch_task with an eight-property closed schema and the replacement instructions", async () => {
+    await withStoreClock(async (started) => {
+      const listed = await started.client.listTools();
+      const tool = listed.tools.find((entry) => entry.name === "patch_task");
+      assert.ok(tool !== undefined, "the catalogue advertises patch_task");
+      type Schema = {
+        readonly type: string;
+        readonly properties: Record<string, { readonly type: string; readonly description: string }>;
+        readonly required: readonly string[];
+        readonly additionalProperties: boolean;
+      };
+      const schema = tool.inputSchema as unknown as Schema;
+      assert.deepEqual(Object.keys(schema.properties), [
+        "taskId",
+        "title",
+        "status",
+        "priority",
+        "owner",
+        "dueDate",
+        "context",
+        "projectId",
+      ]);
+      assert.deepEqual([...schema.required], ["taskId"]);
+      assert.equal(schema.additionalProperties, false);
+      for (const key of Object.keys(schema.properties)) {
+        assert.equal(schema.properties[key].type, "string", `${key} is a string`);
+      }
+      const text = JSON.stringify(tool);
+      for (const word of [
+        "list_open_tasks",
+        "get_engagement",
+        "get_project",
+        "create_task",
+        "open, in_progress, waiting, done",
+        "low, normal, high",
+        "Supply at least one field to change.",
+        "Title is required",
+        "Enter a valid date for due date",
+        "Choose a valid status",
+        "Choose a valid priority",
+        "replaces the complete stored context",
+        "read the task first",
+        "changes",
+        "finishedOn",
+        "Unknown task",
+        "No project with id",
+      ]) {
+        assert.ok(text.includes(word), `discovery names ${word}`);
+      }
+    });
+  });
+
+  it("D1: returns the saved task with its named scope and only the changed date, keeping the stored note", async () => {
+    await withStoreClock(async (started) => {
+      await seed(started.store);
+      await started.store.addTaskNote("task-1", "Outline approved");
+      const original = taskRecord(started);
+      const outcome = await started.client.callTool({
+        name: "patch_task",
+        arguments: { taskId: "task-1", dueDate: "2026-12-28" },
+      });
+      assert.notEqual(outcome.isError, true);
+      const result = obj(JSON.parse(singleText(outcome)));
+      assert.deepEqual(result["changes"], { dueDate: { old: "2026-12-24", new: "2026-12-28" } });
+      const task = obj(result["task"]);
+      assert.equal(task["id"], "task-1");
+      assert.equal(task["title"], "Prepare outline");
+      assert.equal(task["status"], "waiting");
+      assert.equal(task["priority"], "high");
+      assert.equal(task["owner"], "Mira");
+      assert.equal(task["context"], "Keep the appendix");
+      assert.equal(task["dueDate"], "2026-12-28");
+      assert.deepEqual(task["scope"], {
+        client: { id: "client-1", name: "North" },
+        engagement: { id: "engagement-1", name: "Build" },
+        project: { id: "project-1", name: "Launch" },
+      });
+      const stored = taskRecord(started);
+      const expected: Json = { ...original, dueDate: "2026-12-28" };
+      assert.deepEqual(stored, expected, "only the due date is replaced");
+      assert.deepEqual(stored["notes"], [{ text: "Outline approved", at: "2026-12-20T12:00:00.000Z" }]);
+    });
+  });
+
+  it("D2: refuses an impossible date beside a valid title and keeps the stored record, bytes and activity", async () => {
+    await withStoreClock(async (started) => {
+      await seedOpen(started.store);
+      const snapshotBefore = JSON.stringify(started.store.snapshot());
+      const documentBefore = committed(started);
+      const activityBefore = started.store.snapshot().activity?.length ?? 0;
+      const refusal = await callError(started, "patch_task", {
+        taskId: "task-1",
+        title: "Revised outline",
+        dueDate: "2026-02-30",
+      });
+      assert.equal(refusal, "Enter a valid date for due date");
+      const stored = taskRecord(started);
+      assert.equal(stored["title"], "Prepare outline");
+      assert.equal(stored["dueDate"], "2026-12-24");
+      assert.equal(JSON.stringify(started.store.snapshot()), snapshotBefore);
+      assert.equal(committed(started), documentBefore);
+      assert.equal(started.store.snapshot().activity?.length ?? 0, activityBefore);
+    });
+  });
+
+  it("D3: refuses the undeclared archival field, then an empty edit, leaving the open task untouched", async () => {
+    await withStoreClock(async (started) => {
+      await seedOpen(started.store);
+      const snapshotBefore = JSON.stringify(started.store.snapshot());
+      const documentBefore = committed(started);
+      const activityBefore = started.store.snapshot().activity?.length ?? 0;
+      const forbidden = await callError(started, "patch_task", {
+        taskId: "task-1",
+        status: "done",
+        archived: true,
+      });
+      assert.equal(forbidden, "Unknown argument: archived.");
+      const empty = await callError(started, "patch_task", { taskId: "task-1" });
+      assert.equal(empty, "Supply at least one field to change.");
+      const stored = taskRecord(started);
+      assert.equal(stored["status"], "open");
+      assert.equal(stored["finishedOn"], undefined);
+      assert.equal(JSON.stringify(started.store.snapshot()), snapshotBefore);
+      assert.equal(committed(started), documentBefore);
+      assert.equal(started.store.snapshot().activity?.length ?? 0, activityBefore);
+    });
+  });
+});
+
+describe("operations: patch_task through POST /api/ops", () => {
+  it("answers 200 for a successful edit and 400 or 404 for every refusal envelope", async () => {
+    await withStoreClock(async (started) => {
+      await seedOpen(started.store);
+      await started.store.setArchived("project", "project-3", true);
+      const success = await postJson(started.origin, {
+        operation: "patch_task",
+        arguments: { taskId: "task-1", title: "Revised outline" },
+      });
+      assert.equal(success.status, 200, success.body);
+      const payload = obj(JSON.parse(success.body));
+      const result = obj(payload["result"]);
+      assert.deepEqual(result["changes"], { title: { old: "Prepare outline", new: "Revised outline" } });
+      assert.equal(obj(result["task"])["title"], "Revised outline");
+
+      const snapshotBefore = JSON.stringify(started.store.snapshot());
+      const documentBefore = committed(started);
+      const activityBefore = started.store.snapshot().activity?.length ?? 0;
+      const refusals: [Record<string, unknown>, number, string][] = [
+        [{}, 400, "Missing argument: taskId."],
+        [{ taskId: "" }, 400, "Argument taskId must not be blank."],
+        [{ taskId: "   " }, 400, "Argument taskId must not be blank."],
+        [{ taskId: 7 }, 400, "Argument taskId must be a string."],
+        [{ taskId: "task-1", title: 5 }, 400, "Argument title must be a string."],
+        [{ taskId: "task-1", archived: true }, 400, "Unknown argument: archived."],
+        [{ taskId: "task-1", clientId: "client-2" }, 400, "Unknown argument: clientId."],
+        [{ taskId: "task-1", engagementId: "engagement-2" }, 400, "Unknown argument: engagementId."],
+        [{ taskId: "task-1", clearProject: true }, 400, "Unknown argument: clearProject."],
+        [{ taskId: "task-1", finishedOn: "2026-12-18" }, 400, "Unknown argument: finishedOn."],
+        [{ taskId: "task-1", notes: [] }, 400, "Unknown argument: notes."],
+        [{ taskId: "task-1" }, 400, "Supply at least one field to change."],
+        [{ taskId: "task-1", title: "  " }, 400, "Title is required"],
+        [{ taskId: "task-1", status: "nope" }, 400, "Choose a valid status"],
+        [{ taskId: "task-1", priority: "urgent" }, 400, "Choose a valid priority"],
+        [{ taskId: "task-1", dueDate: "2026-13-01" }, 400, "Enter a valid date for due date"],
+        [{ taskId: "task-1", projectId: "project-99" }, 400, 'No project with id "project-99"'],
+        [{ taskId: "task-1", projectId: "   " }, 400, "Project must be a nonblank project id"],
+        [{ taskId: "task-1", projectId: "project-3" }, 400, 'No project with id "project-3"'],
+        [{ taskId: "task-1", projectId: "project-2" }, 400, 'Project "project-2" does not belong to Engagement "engagement-1"'],
+        [{ taskId: "task-9", title: "Nowhere" }, 404, "Unknown task task-9."],
+      ];
+      for (const [args, status, error] of refusals) {
+        const reply = await postJson(started.origin, { operation: "patch_task", arguments: args });
+        assert.equal(reply.status, status, `${JSON.stringify(args)} status`);
+        assert.deepEqual(JSON.parse(reply.body), { error }, `${JSON.stringify(args)} body`);
+        assert.equal(JSON.stringify(started.store.snapshot()), snapshotBefore, `${JSON.stringify(args)} keeps the snapshot`);
+        assert.equal(committed(started), documentBefore, `${JSON.stringify(args)} keeps the bytes`);
+        assert.equal(started.store.snapshot().activity?.length ?? 0, activityBefore, "no activity is recorded");
+      }
+
+      // A hidden task is the same 404 as a missing one; its archived sibling stays invisible.
+      await started.store.setArchived("task", "task-1", true);
+      const hiddenBefore = JSON.stringify(started.store.snapshot());
+      const hidden = await postJson(started.origin, {
+        operation: "patch_task",
+        arguments: { taskId: "task-1", title: "Hidden" },
+      });
+      assert.equal(hidden.status, 404);
+      assert.deepEqual(JSON.parse(hidden.body), { error: "Unknown task task-1." });
+      assert.equal(JSON.stringify(started.store.snapshot()), hiddenBefore);
+    });
+  });
+
+  it("guards the pending reply and maps a failing store to a generic 500 through runOperation", async () => {
+    await withStoreClock(async (started) => {
+      await seedOpen(started.store);
+      const store = started.store;
+      const pending = runOperation(store, () => new Date(2026, 11, 21, 12), bytes("patch_task", {
+        taskId: "task-1",
+        status: "done",
+      }));
+      assert.throws(() => pending.status, "the status is guarded until the write settles");
+      assert.throws(() => pending.body, "the body is guarded until the write settles");
+      const settled = await settle(pending);
+      assert.equal(settled.status, 200);
+      const payload = obj(obj(JSON.parse(settled.body))["result"]);
+      // The completion day is the store's own commit clock (2026-12-20 here).
+      assert.deepEqual(payload["changes"], {
+        status: { old: "open", new: "done" },
+        finishedOn: { old: null, new: "2026-12-20" },
+      });
+
+      const failingStore = new Proxy(store, {
+        get(target, prop, receiver) {
+          if (prop === "updateTask") {
+            return () => Promise.reject(new Error("boom at /tmp/secret"));
+          }
+          const value = Reflect.get(target, prop, receiver) as unknown;
+          return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+        },
+      }) as Store;
+      const failed = await settle(
+        runOperation(failingStore, () => new Date(2026, 11, 21, 12), bytes("patch_task", { taskId: "task-1", title: "T" })),
+      );
+      assert.equal(failed.status, 500);
+      assert.deepEqual(JSON.parse(failed.body), { error: "An unexpected error occurred." });
+      assert.equal(failed.body.includes("/tmp/secret"), false);
+
+      // The catalogue's production schema keeps allowBlank on all seven editable properties.
+      const declared = findOperation("patch_task");
+      assert.ok(declared !== undefined);
+      for (const key of ["title", "status", "priority", "owner", "dueDate", "context", "projectId"]) {
+        const property = declared.inputSchema.properties[key];
+        const scalar = property as { readonly type: string; readonly allowBlank?: boolean; readonly choices?: readonly string[] };
+        assert.equal(scalar.type, "string", `${key} is a string property`);
+        assert.equal(scalar.allowBlank, true, `${key} allows a blank value`);
+        assert.equal(scalar.choices, undefined, `${key} leaves choices to the store`);
       }
     });
   });

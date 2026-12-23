@@ -170,10 +170,10 @@ function lastEvent(started: McpHarness): Json {
 }
 
 describe("operations: task notes discovery", () => {
-  it("advertises 30 tools including both note operations with closed schemas and descriptions", async () => {
+  it("advertises 31 tools including both note operations with closed schemas and descriptions", async () => {
     await withStoreClock(async (started) => {
       const listed = await started.client.listTools();
-      assert.equal(listed.tools.length, 30, "the catalogue advertises 30 tools");
+      assert.equal(listed.tools.length, 31, "the catalogue advertises 31 tools");
       const byName = new Map(listed.tools.map((tool) => [tool.name, tool]));
       type Property = { readonly type: string; readonly description: string };
       type Schema = {
