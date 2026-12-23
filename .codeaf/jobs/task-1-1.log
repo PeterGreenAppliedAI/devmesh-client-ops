@@ -76,3 +76,24 @@ EXIT:0
   run `npm fund` for details
 
 found 0 vulnerabilities
+      ---
+      duration_ms: 82.615789
+      type: 'test'
+      ...
+    1..2
+ok 553 - workspace ownership close lifecycle
+  ---
+  duration_ms: 133.7466
+  type: 'suite'
+  ...
+1..553
+# tests 2027
+# suites 499
+# pass 2027
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 179109.411806
+Tests 2027 passed (2027)
+0
