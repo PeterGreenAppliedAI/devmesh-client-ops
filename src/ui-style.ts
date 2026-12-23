@@ -1807,6 +1807,11 @@ export const UI_STYLE = [
   // and the margin below separates it from both the tiles above and the grid
   // beneath it.
   "[data-week-panel=home]{margin:var(--space-0) var(--space-0) var(--space-4);padding:var(--space-0);min-width:0}",
+  // Home scales each positive day against the drawing space left after its hour
+  // and weekday labels and their gaps, so the shared 2 px floor that flattened
+  // short fractional entries is removed there only. Time keeps that floor and
+  // every other shared weekly-panel rule.
+  "[data-week-panel=home] .tw-day:not([data-zero=true]) .tw-bar{min-height:0}",
   // The phone arrangement: the heading and its date range on the left with the
   // two actions beside them, the metric value beside its billable line with the
   // meter across the full width, seven readable bars and stacked shortcuts.

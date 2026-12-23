@@ -141,13 +141,18 @@ export function renderWeeklyPanel(
         `</div>`;
   const days = week.days
     .map((day, index) => {
-      const share = largest <= 0 ? 0 : Math.round((day.hours / largest) * 100);
+      // The rounded share stays the compatibility attribute both modes emit; Home
+      // draws the unrounded ratio against the day's drawing space so fractional
+      // hours keep their relative heights, while Time keeps the rounded percentage.
+      const ratio = largest > 0 ? Math.max(0, day.hours) / largest : 0;
+      const share = largest <= 0 ? 0 : Math.round(ratio * 100);
+      const drawn = mode === "home" ? ratio * 100 : share;
       const current = day.date === today ? ` aria-current="date"` : "";
       const tone = day.hours <= 0 ? ` data-zero="true"` : "";
       return (
         `<li class="tw-day"${dataAttr("data-day", day.date)}${current}${tone}>` +
         `<span class="tw-day-hours" data-day-hours>${escapeHtml(invoiceHours(day.hours))}</span>` +
-        `<span class="tw-plot" data-day-plot aria-hidden="true"><span class="tw-bar" data-day-bar data-day-share="${share}" style="height:${share}%"></span></span>` +
+        `<span class="tw-plot" data-day-plot aria-hidden="true"><span class="tw-bar" data-day-bar data-day-share="${share}" style="height:${drawn}%"></span></span>` +
         `<time datetime="${escapeHtml(day.date)}">${escapeHtml(weekdayOf(day.date) || String(index + 1))}</time>` +
         `</li>`
       );
