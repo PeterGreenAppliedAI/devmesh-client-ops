@@ -131,7 +131,7 @@ const OPERATIONS: readonly OpsOperation[] = [
   {
     name: "get_client",
     description:
-      "Get one client's stored profile with its visible engagements and their projects. Supply the client id from list_clients.",
+      "Get one client's stored profile with its visible engagements and their projects. Supply the id from list_clients. The client carries its own stored hourlyRate in dollars, a number including zero or null when the client has no stored price, and each visible engagement carries three pricing fields: hourlyRate is that engagement's own stored dollar amount, a number including zero or null when it has none; applicableRate is the dollar amount a new entry under that engagement would take; and rateSource names which record supplied applicableRate. An engagement's own stored rate takes precedence, including an explicit zero and a rate equal to the client's, and it reports rateSource \"engagement\"; with no own rate the owning client's stored rate applies and rateSource is \"client\"; when neither record carries a stored rate the applicable rate and the source are both null. The engagement's own hourlyRate stays distinct from the inherited applicableRate, so an unpriced engagement under a priced client reads hourlyRate null with applicableRate equal to the client's rate and rateSource \"client\".",
     inputSchema: {
       type: "object",
       properties: {
@@ -144,7 +144,7 @@ const OPERATIONS: readonly OpsOperation[] = [
   {
     name: "get_engagement",
     description:
-      "Get one engagement's stored profile with its visible projects and its tasks, work items and meetings. Supply the engagement id from get_client.",
+      "Get one engagement's stored profile with its visible projects and its tasks, work items and meetings. Supply the id from get_client. The engagement carries three pricing fields in dollars: hourlyRate is its own stored dollar amount, a number including zero or null when it has no stored price; applicableRate is the amount a new entry under it would take; and rateSource names which record supplied applicableRate. The engagement's own stored rate takes precedence, including an explicit zero and a rate equal to its owning client's, and it reports rateSource \"engagement\"; with no own rate the owning client's stored rate applies and rateSource is \"client\"; when neither carries a stored rate the applicable rate and the source are both null. The stored hourlyRate and the derived applicableRate are reported separately, so an unpriced engagement under a priced client reads hourlyRate null with applicableRate equal to the client's rate and rateSource \"client\".",
     inputSchema: {
       type: "object",
       properties: {

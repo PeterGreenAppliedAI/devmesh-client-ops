@@ -561,7 +561,7 @@ describe("operations: lookups by exact stored id", () => {
     assert.equal(southBuild["applicableRate"], 32, "and inherits South's stored rate");
     assert.equal(southBuild["rateSource"], "client", "naming the client as the source");
 
-    const readEngagement = async (): Promise<Json> => ({
+    const readEngagement = async (): Promise<{ readonly nested: Json; readonly direct: Json }> => ({
       nested: one(obj(await callJson(started, "get_client", { clientId: "client-1" }))["engagements"], "engagement-1"),
       direct: obj(obj(await callJson(started, "get_engagement", { engagementId: "engagement-1" }))["engagement"]),
     });
