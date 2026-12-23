@@ -249,53 +249,73 @@ describe("time ledger", () => {
     });
   });
 
-  it("D3: opens two 30-minute Annual manual drafts with inherited and explicit-200 editors and saves the first draft override", async () => {
+  it("D3: opens Survey and Build draft dialogs with their own sources, previews a zero override in Survey and saves or clears through the real entry action", async () => {
     const { store } = await freshStore();
-    await store.createClient({ name: "Northwind Advisory" });
-    await store.createEngagement({ clientId: "client-1", name: "Annual Advisory Retainer", hourlyRate: 200, roundingRule: "half_hour" });
+    await store.createClient({ name: "Birch Studio", hourlyRate: 130 });
+    await store.createClient({ name: "Harbor Lane" });
+    await store.createEngagement({ clientId: "client-1", name: "Survey" });
+    await store.createEngagement({ clientId: "client-2", name: "Build", hourlyRate: 80, roundingRule: "quarter_hour" });
     await store.createTimeEntry({
       clientId: "client-1", engagementId: "engagement-1", date: "2026-12-17", minutes: 30, kind: "prep",
-      type: "billable", description: "Inherited draft", state: "draft", source: "manual",
+      type: "billable", description: "Inherited survey", state: "draft", source: "manual",
     });
-    const explicit = await store.createTimeEntry({
-      clientId: "client-1", engagementId: "engagement-1", date: "2026-12-18", minutes: 30, kind: "prep",
-      type: "billable", description: "Explicit draft", state: "draft", source: "manual", rate: 200,
+    await store.createTimeEntry({
+      clientId: "client-2", engagementId: "engagement-2", date: "2026-12-17", minutes: 30, kind: "build",
+      type: "billable", description: "Inherited build", state: "draft", source: "manual",
     });
-    assert.equal(store.snapshot().timeEntries?.find((entry) => entry.id === "time-1")?.rateInherited, true);
-    assert.equal(store.snapshot().timeEntries?.find((entry) => entry.id === explicit.id)?.rateInherited, undefined);
+    await store.createTimeEntry({
+      clientId: "client-1", engagementId: "engagement-1", date: "2026-12-18", minutes: 60, kind: "prep",
+      type: "billable", description: "Confirmed survey override", state: "confirmed", source: "manual", rate: 65,
+    });
     const page = rendered(store.snapshot());
     const seen = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
       await openPage(browser, page);
-      const inheritedTrigger = browser.locator("[data-draft-review='time-1']");
-      const explicitTrigger = browser.locator("[data-draft-review='time-2']");
-      const inheritedTarget = await inheritedTrigger.getAttribute("popovertarget");
-      const explicitTarget = await explicitTrigger.getAttribute("popovertarget");
-      assert.notEqual(inheritedTarget, explicitTarget, "each draft opens its own compact editor");
-      const first = browser.locator(`#${inheritedTarget}`);
-      const second = browser.locator(`#${explicitTarget}`);
-      await inheritedTrigger.click();
-      assert.equal(await first.isVisible(), true, "the inherited dialog opens");
-      const firstRate = first.locator('[data-field="rate"]');
-      assert.equal(await firstRate.inputValue(), "", "the inherited draft opens with an empty rate");
-      assert.match(await first.locator("[data-rate-source]").innerText(), /Inherits \$200\.00 from Annual Advisory Retainer/u);
-      assert.equal(await first.locator("[data-preview-amount]").innerText(), "$100.00", "the inherited preview uses the engagement price");
-      await firstRate.fill("80");
-      assert.equal(await first.locator("[data-preview-amount]").innerText(), "$40.00", "the override previews in the first dialog");
-      assert.equal(await second.locator('[data-field="rate"]').inputValue(), "200", "the second dialog keeps its explicit 200");
+      const surveyTrigger = browser.locator("[data-draft-review='time-1']");
+      const buildTrigger = browser.locator("[data-draft-review='time-2']");
+      const surveyTarget = await surveyTrigger.getAttribute("popovertarget");
+      const buildTarget = await buildTrigger.getAttribute("popovertarget");
+      assert.notEqual(surveyTarget, buildTarget, "each draft opens its own compact editor");
+      const survey = browser.locator(`#${surveyTarget}`);
+      const build = browser.locator(`#${buildTarget}`);
+
+      await surveyTrigger.click();
+      assert.equal(await survey.isVisible(), true, "the Survey dialog opens");
+      const surveyRate = survey.locator('[data-field="rate"]');
+      assert.equal(await surveyRate.inputValue(), "", "the inherited Survey draft opens with a blank rate");
+      assert.equal(
+        (await survey.locator("[data-rate-source-title]").innerText()).trim(),
+        "Client rate · $130.00 per hour",
+        "the Survey source names the client rate kind and price",
+      );
+      assert.equal(
+        (await survey.locator("[data-rate-source-owner]").innerText()).trim(),
+        "Birch Studio",
+        "the Survey source names the client that owns the price",
+      );
+      assert.equal(await survey.locator("[data-preview-amount]").innerText(), "$65.00", "the inherited preview uses the client price");
+      await surveyRate.fill("0");
+      assert.equal(await survey.locator("[data-preview-amount]").innerText(), "$0.00", "zero previews a monetary zero");
+      assert.equal(await survey.locator("[data-preview-amount]").getAttribute("data-state"), "priced");
+      await surveyRate.fill("80");
+      assert.equal(await survey.locator("[data-preview-amount]").innerText(), "$40.00", "the override previews in the Survey dialog");
       await browser.keyboard.press("Escape");
 
-      await explicitTrigger.click();
-      assert.equal(await second.isVisible(), true, "the explicit dialog opens");
-      assert.equal(await second.locator('[data-field="rate"]').inputValue(), "200", "the explicit override stays 200");
-      assert.match(await second.locator("[data-rate-source]").innerText(), /If blank, this entry inherits \$200\.00 from Annual Advisory Retainer/u);
-      assert.equal(await second.locator("[data-preview-amount]").innerText(), "$100.00");
-      await second.locator('[data-field="rate"]').fill("90");
-      assert.equal(await second.locator("[data-preview-amount]").innerText(), "$45.00", "the second dialog previews independently");
-      assert.equal(await first.locator('[data-field="rate"]').inputValue(), "80", "the first dialog keeps its own value");
+      await buildTrigger.click();
+      assert.equal(await build.isVisible(), true, "the Build dialog opens");
+      assert.equal(await build.locator('[data-field="rate"]').inputValue(), "", "the Build draft opens blank");
+      assert.equal(
+        (await build.locator("[data-rate-source-title]").innerText()).trim(),
+        "Engagement rate · $80.00 per hour",
+        "the Build source names its own engagement price",
+      );
+      assert.equal((await build.locator("[data-rate-source-owner]").innerText()).trim(), "Build");
+      assert.equal(await build.locator("[data-preview-amount]").innerText(), "$40.00", "the Build preview uses its own price");
+      assert.equal(await surveyRate.inputValue(), "80", "the Survey dialog keeps its own value");
       await browser.keyboard.press("Escape");
 
-      await inheritedTrigger.click();
-      const controls = await first.locator("form").first().evaluate((node) => {
+      // Save the Survey draft override through its own dialog action.
+      await surveyTrigger.click();
+      const controls = await survey.locator("form").first().evaluate((node) => {
         const formElement = node as HTMLFormElement;
         const submitter = formElement.querySelector('button[name="state"][value="draft"]') as HTMLButtonElement;
         const data = new FormData(formElement, submitter);
@@ -303,6 +323,7 @@ describe("time ledger", () => {
         for (const [name, value] of data.entries()) if (typeof value === "string") fields[name] = value;
         return { action: formElement.getAttribute("action") ?? "", fields };
       });
+      await browser.keyboard.press("Escape");
       return controls;
     });
     assert.equal(seen.action, "/time/time-1");
@@ -320,15 +341,59 @@ describe("time ledger", () => {
       form: seen.fields,
       file: null,
     });
-    const stored = store.snapshot().timeEntries ?? [];
-    const firstSaved = stored.find((entry) => entry.id === "time-1")!;
-    const secondStored = stored.find((entry) => entry.id === "time-2")!;
-    assert.equal(firstSaved.rate, 80, "saving the first draft stores its $80 override");
+    const firstSaved = (store.snapshot().timeEntries ?? []).find((entry) => entry.id === "time-1")!;
+    assert.equal(firstSaved.rate, 80, "saving the Survey draft stores its $80 override");
     assert.equal(firstSaved.rateInherited, undefined);
     assert.equal(firstSaved.state, "draft");
-    assert.equal(firstSaved.description, "Inherited draft");
-    assert.equal(secondStored.rate, 200, "the second draft is untouched");
-    assert.equal(secondStored.rateInherited, undefined);
+    assert.equal(firstSaved.description, "Inherited survey");
+    const secondStored = (store.snapshot().timeEntries ?? []).find((entry) => entry.id === "time-2")!;
+    assert.equal(secondStored.rate, 80, "the Build draft keeps its inherited basis");
+    assert.equal(secondStored.rateInherited, true);
+
+    // The confirmed Survey override clears to inherit Birch Studio's 130.
+    const thirdBefore = JSON.stringify((store.snapshot().timeEntries ?? []).find((entry) => entry.id === "time-3"));
+    const cleared = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openPage(browser, page);
+      const trigger = browser.locator("[data-unbilled-edit='time-3']");
+      const target = await trigger.getAttribute("popovertarget");
+      const dialog = browser.locator(`#${target}`);
+      await trigger.click();
+      assert.equal(await dialog.isVisible(), true, "the confirmed Survey override opens its edit dialog");
+      const rate = dialog.locator('[data-field="rate"]');
+      assert.equal(await rate.inputValue(), "65", "the explicit override opens literally");
+      assert.equal(await dialog.locator("[data-preview-amount]").innerText(), "$65.00", "the opening amount is the historical charge");
+      assert.equal(
+        (await dialog.locator("[data-rate-source-title]").innerText()).trim(),
+        "Client rate · $130.00 per hour",
+        "the source names the current client fallback while the charge stays historical",
+      );
+      await rate.fill("");
+      assert.equal(await dialog.locator("[data-preview-amount]").innerText(), "$130.00", "clearing the rate previews the current client price for the hour");
+      return await dialog.locator("form").first().evaluate((node) => {
+        const formElement = node as HTMLFormElement;
+        const submitter = formElement.querySelector('button[name="state"][value="confirmed"]') as HTMLButtonElement;
+        const data = new FormData(formElement, submitter);
+        const fields: Record<string, string> = {};
+        for (const [name, value] of data.entries()) if (typeof value === "string") fields[name] = value;
+        return { action: formElement.getAttribute("action") ?? "", fields };
+      });
+    });
+    assert.equal(cleared.action, "/time/time-3");
+    assert.equal(cleared.fields.rate, "", "the cleared rate is submitted blank");
+    assert.equal(cleared.fields.state, "confirmed");
+    const clearedRoute = table.route(table.match(cleared.action)!, "POST")!;
+    await clearedRoute.render({
+      method: "POST",
+      path: cleared.action,
+      origin: "http://127.0.0.1:3000",
+      form: cleared.fields,
+      file: null,
+    });
+    const third = (store.snapshot().timeEntries ?? []).find((entry) => entry.id === "time-3")!;
+    assert.equal(third.rateInherited, true, "the cleared override now inherits");
+    assert.equal(third.amount, 130, "the cleared entry projects the inherited hour charge");
+    assert.equal(third.rate, 130, "the projected rate is the client price");
+    assert.notEqual(JSON.stringify((store.snapshot().timeEntries ?? []).find((entry) => entry.id === "time-2")), "");
   });
 
   it("opens a stopped timer draft by its canonical fragment and reveals only that editor", async () => {

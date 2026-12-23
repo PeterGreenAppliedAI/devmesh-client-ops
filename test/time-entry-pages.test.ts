@@ -2407,7 +2407,8 @@ describe("the dedicated Time entry pages", () => {
     const hasAttr = (element: PageElement, name: string) => element.attrs.some((e) => e.name === name);
     const source = page.descendants(scope).find((element) => hasAttr(element, "data-rate-source"));
     assert.ok(source !== undefined, "the source inset is shown");
-    assert.match(visibleText(source), /Inherits \$200\.00 from Annual Advisory Retainer/u);
+    assert.match(visibleText(source), /Engagement rate · \$200\.00 per hour/u);
+    assert.match(visibleText(source), /Annual Advisory Retainer/u);
     const amount = page.descendants(scope).find((element) => hasAttr(element, "data-preview-amount"));
     assert.ok(amount !== undefined, "the amount readout is shown");
     assert.equal(visibleText(amount), "$100.00", "the historical charge stays visible on opening");
@@ -2417,7 +2418,8 @@ describe("the dedicated Time entry pages", () => {
       assert.equal(await browser.setContent(opened.body).then(() => true), true);
       const form = browser.locator('form[data-time-editor][data-mode="review"][data-saved-manual="true"]').first();
       assert.equal(await form.locator('[data-field="rate"]').inputValue(), "", "the rate stays empty");
-      assert.match(await form.locator("[data-rate-source]").innerText(), /Inherits \$200\.00 from Annual Advisory Retainer/u);
+      assert.match(await form.locator("[data-rate-source]").innerText(), /Engagement rate · \$200\.00 per hour/u);
+      assert.match(await form.locator("[data-rate-source]").innerText(), /Annual Advisory Retainer/u);
       assert.equal(await form.locator("[data-preview-amount]").innerText(), "$100.00");
       await form.locator('[data-field="description"]').fill("Annual description");
       const controls = await form.evaluate((node) => {
@@ -2526,9 +2528,139 @@ describe("the dedicated Time entry pages", () => {
     const again = editorScope(page, "review");
     assert.equal(attrOf(page.descendants(again).find((e) => attrOf(e, "data-field") === "rate"), "value"), "");
     const source = page.descendants(again).find((element) => element.attrs.some((e) => e.name === "data-rate-source"));
-    assert.match(visibleText(source), /Inherits \$100\.00 from Spring Planning Review/u);
+    assert.match(visibleText(source), /Engagement rate · \$100\.00 per hour/u);
+    assert.match(visibleText(source), /Spring Planning Review/u);
     const amount = page.descendants(again).find((element) => element.attrs.some((e) => e.name === "data-preview-amount"));
     assert.equal(visibleText(amount), "$50.00", "the reopened entry shows the inherited $50 charge");
+  });
+
+  it("D1/D2: opens an inherited Birch Studio Survey entry at its $120 historical charge after the client rises to 130, keeps omitted rates, and stores a cleared override as inherited 130", async () => {
+    const app = await startApp({
+      seed: async (store) => {
+        await store.createClient({ name: "Birch Studio", hourlyRate: 120 });
+        await store.createEngagement({ clientId: "client-1", name: "Survey" });
+        await store.createTimeEntry({
+          clientId: "client-1",
+          engagementId: "engagement-1",
+          date: "2026-12-18",
+          minutes: 60,
+          kind: "research",
+          type: "billable",
+          description: "Survey analysis",
+          state: "confirmed",
+          source: "manual",
+        });
+        await store.createTimeEntry({
+          clientId: "client-1",
+          engagementId: "engagement-1",
+          date: "2026-12-18",
+          minutes: 60,
+          kind: "research",
+          type: "billable",
+          description: "Survey follow-up",
+          state: "confirmed",
+          source: "manual",
+          rate: 65,
+        });
+      },
+    });
+    await app.store.updateClient("client-1", { hourlyRate: 130 });
+    const opened = await send(app.base, { path: "/time/time-1" });
+    assert.equal(opened.status, 200);
+    const page = new Page(opened.body);
+    const scope = editorScope(page, "review");
+    const rate = page.descendants(scope).find((element) => attrOf(element, "data-field") === "rate");
+    assert.equal(attrOf(rate, "value"), "", "an inherited manual entry opens with a blank rate box");
+    const hasAttr = (element: PageElement, name: string) => element.attrs.some((e) => e.name === name);
+    const source = page.descendants(scope).find((element) => hasAttr(element, "data-rate-source"));
+    assert.ok(source !== undefined, "the source inset is shown");
+    assert.match(visibleText(source), /Client rate · \$130\.00 per hour/u, "the current client price is named");
+    assert.match(visibleText(source), /Birch Studio/u, "the owner of the current price is named");
+    const amount = page.descendants(scope).find((element) => hasAttr(element, "data-preview-amount"));
+    assert.equal(visibleText(amount), "$120.00", "the historical charge stays visible on opening");
+
+    // Scriptless submission that omits the rate keeps the stored pricing.
+    const omitted = await withScriptlessPage(async (browser) => {
+      await browser.setContent(opened.body);
+      const form = browser.locator('form[data-time-editor][data-mode="review"][data-saved-manual="true"]').first();
+      await form.locator('[data-field="description"]').fill("Survey analysis edited");
+      return await form.evaluate((node) => {
+        const formElement = node as HTMLFormElement;
+        const data = new FormData(formElement, formElement.querySelector('button[type="submit"]') as HTMLButtonElement);
+        data.delete("rate");
+        const fields: Record<string, string> = {};
+        for (const [name, value] of data.entries()) if (typeof value === "string") fields[name] = value;
+        return { action: formElement.getAttribute("action") ?? "", fields };
+      });
+    });
+    assert.equal(omitted.fields.rate, undefined, "the omitted rate control is absent");
+    const omittedSave = await send(app.base, { method: "POST", path: omitted.action, form: omitted.fields });
+    assert.equal(omittedSave.status, 303);
+    const rawAfterOmitted = JSON.parse(readFileSync(join(app.directory, "workspace.json"), "utf8")) as {
+      timeEntries: { id: string; description: string; rate?: unknown; inheritedRate?: unknown }[];
+    };
+    const durableInherited = rawAfterOmitted.timeEntries.find((entry) => entry.id === "time-1")!;
+    assert.equal(durableInherited.description, "Survey analysis edited");
+    assert.equal("rate" in durableInherited, false, "an omitted rate leaves the inherited record without an explicit rate");
+    assert.equal(durableInherited.inheritedRate, 120, "the stored historical basis stays at 120");
+
+    // Reloading still shows the $120 historical amount.
+    const reloaded = new Page((await send(app.base, { path: "/time/time-1" })).body);
+    const reloadedAmount = reloaded.descendants(editorScope(reloaded, "review")).find((element) => hasAttr(element, "data-preview-amount"));
+    assert.equal(visibleText(reloadedAmount), "$120.00", "the reloaded page keeps the historical charge");
+
+    // The explicit 65 opens literally and previews its own charge.
+    const explicitOpened = await send(app.base, { path: "/time/time-2" });
+    const explicit = new Page(explicitOpened.body);
+    const explicitScope = editorScope(explicit, "review");
+    assert.equal(attrOf(explicit.descendants(explicitScope).find((element) => attrOf(element, "data-field") === "rate"), "value"), "65");
+    assert.equal(
+      visibleText(explicit.descendants(explicitScope).find((element) => hasAttr(element, "data-preview-amount"))),
+      "$65.00",
+    );
+    assert.match(visibleText(explicit.descendants(explicitScope).find((element) => hasAttr(element, "data-rate-source"))), /Client rate · \$130\.00 per hour/u);
+
+    // Clearing the rate in an invalid retry keeps the submitted blank and previews the current client price.
+    const invalid = await send(app.base, {
+      method: "POST",
+      path: "/time/time-2",
+      form: { id: "time-2", rate: "abc", minutes: "60", description: "Survey follow-up" },
+    });
+    assert.equal(invalid.status, 400, "invalid rate text is refused");
+    const refusedPage = new Page(invalid.body);
+    const refusedScope = editorScope(refusedPage, "review");
+    assert.equal(
+      attrOf(refusedPage.descendants(refusedScope).find((element) => attrOf(element, "data-field") === "rate"), "value"),
+      "abc",
+      "the invalid text is preserved",
+    );
+    const refusedSource = refusedPage.descendants(refusedScope).find((element) => hasAttr(element, "data-rate-source"));
+    assert.ok(refusedSource !== undefined);
+    assert.match(visibleText(refusedSource), /Client rate · \$130\.00 per hour/u);
+    const refusedAmount = refusedPage.descendants(refusedScope).find((element) => hasAttr(element, "data-preview-amount"))!;
+    assert.equal(visibleText(refusedAmount), "No rate set", "invalid rate text leaves an unpriced readout rather than a stale amount");
+    assert.notEqual(attrOf(refusedAmount, "data-state"), "priced", "the readout is not a priced amount");
+
+    const cleared = await send(app.base, {
+      method: "POST",
+      path: "/time/time-2",
+      form: { id: "time-2", rate: "", minutes: "60", description: "Survey follow-up", state: "confirmed" },
+    });
+    assert.equal(cleared.status, 303);
+    assert.equal(cleared.headers.location, "/time");
+    const raw = JSON.parse(readFileSync(join(app.directory, "workspace.json"), "utf8")) as {
+      timeEntries: { id: string; rate?: unknown; inheritedRate?: unknown }[];
+    };
+    const durable = raw.timeEntries.find((entry) => entry.id === "time-2")!;
+    assert.equal("rate" in durable, false, "the explicit rate is removed");
+    assert.equal(durable.inheritedRate, 130, "the inherited basis is the current client price of 130");
+    const projected = storedEntry(app.store, "time-2")!;
+    assert.equal(projected.rate, 130, "the projected entry prices at 130");
+    assert.equal(projected.amount, 130);
+    assert.equal(projected.rateInherited, true);
+
+    await app.server.close();
+    await app.store.close();
   });
 
   it("refuses an invalid rate in the saved-entry editor and saves the corrected rate", async () => {

@@ -79,6 +79,17 @@ function namedError(page: Page, scope: PageElement, name: string): string {
     .map((element) => visibleText(element));
   return messages.join(" ");
 }
+/** The visible current source title of one saved manual editor root. */
+function sourceTitle(page: Page, scope: PageElement): string {
+  const title = page.descendants(scope).find((element) => element.attrs.some((entry) => entry.name === "data-rate-source-title"));
+  return title === undefined ? "" : visibleText(title).trim();
+}
+
+/** The visible current source owner of one saved manual editor root. */
+function sourceOwner(page: Page, scope: PageElement): string {
+  const owner = page.descendants(scope).find((element) => element.attrs.some((entry) => entry.name === "data-rate-source-owner"));
+  return owner === undefined ? "" : visibleText(owner).trim();
+}
 const roots: string[] = [];
 const stores: Store[] = [];
 after(async () => {
@@ -467,10 +478,125 @@ describe("time-entry editor fragments", () => {
       hours: 1,
       amount: 0,
     };
-    const zero = renderReviewEditForm({ snapshot, now: NOW, entry: zeroEntry, prefix: "z" });
-    assert.match(zero, /\$0\.00/u, "a zero rate shows a monetary zero");
-    const unpriced = renderReviewEditForm({ snapshot, now: NOW, entry: { ...zeroEntry, rate: null }, prefix: "u" });
-    assert.match(unpriced, /No rate set/u, "a null rate shows an explicit unpriced state");
+    const zero = new Page(renderReviewEditForm({ snapshot, now: NOW, entry: zeroEntry, prefix: "z" }));
+    const zeroScope = zero.withAttr("data-time-editor")[0]!;
+    const zeroRate = zero.descendants(zeroScope).find((element) => attrOf(element, "data-field") === "rate");
+    assert.equal(attrOf(zeroRate, "value"), "0", "a zero rate opens literally");
+    const zeroAmount = zero.descendants(zeroScope).find((element) => element.attrs.some((entry) => entry.name === "data-preview-amount"));
+    assert.equal(visibleText(zeroAmount!), "$0.00", "a zero rate shows a monetary zero");
+    assert.equal(
+      sourceTitle(zero, zeroScope),
+      "Engagement rate · $100.00 per hour",
+      "a zero override still names the current fallback it would inherit if cleared",
+    );
+    const unpriced = new Page(renderReviewEditForm({ snapshot, now: NOW, entry: { ...zeroEntry, rate: null }, prefix: "u" }));
+    const unpricedScope = unpriced.withAttr("data-time-editor")[0]!;
+    assert.equal(
+      visibleText(unpriced.descendants(unpricedScope).find((element) => element.attrs.some((entry) => entry.name === "data-preview-amount"))!),
+      "No rate set",
+      "a null rate shows an explicit unpriced state",
+    );
+    assert.equal(
+      sourceTitle(unpriced, unpricedScope),
+      "Engagement rate · $100.00 per hour",
+      "an explicitly unpriced manual entry still names the current price a blank submission would inherit",
+    );
+  });
+
+  it("shows the current source title, owner, rate box and historical amount in the browser for zero, unpriced and overridden saved manual entries", async () => {
+    const snapshot = await seeded();
+    const baseEntry = {
+      id: "time-9",
+      date: "2026-12-18",
+      clientId: "client-1",
+      engagementId: "engagement-1",
+      minutes: 60,
+      kind: "research" as const,
+      type: "billable" as const,
+      roundingRule: "quarter_hour" as const,
+      description: "Saved work",
+      invoiceNumber: "",
+      state: "confirmed" as const,
+      source: "manual" as const,
+      hours: 1,
+      amount: 0,
+    };
+    const zeroRendered = renderPage(
+      "Edit time entry",
+      renderReviewEditForm({ snapshot, now: NOW, prefix: "z", entry: { ...baseEntry, rate: 0 } }),
+      layout(snapshot),
+    );
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openEditor(page, zeroRendered);
+      const root = page.locator('[data-time-editor][data-mode="review"][data-saved-manual="true"]').first();
+      assert.equal(await root.locator('[data-field="rate"]').inputValue(), "0", "a zero override opens literally");
+      assert.equal(
+        (await root.locator("[data-rate-source-title]").innerText()).trim(),
+        "Engagement rate · $100.00 per hour",
+        "the current fallback is named while the entry keeps its zero override",
+      );
+      assert.equal((await root.locator("[data-rate-source-owner]").innerText()).trim(), "Spring Planning Review");
+      assert.equal(await root.locator("[data-preview-amount]").innerText(), "$0.00", "the opening amount is the historical zero");
+      await root.locator('[data-field="rate"]').fill("");
+      assert.equal(await root.locator("[data-preview-amount]").innerText(), "$100.00", "clearing previews the current engagement price");
+    });
+
+    const unpricedSnapshot = await seeded();
+    await stores[0]!.updateEngagement("engagement-2", { hourlyRate: null });
+    await stores[0]!.updateClient("client-2", { hourlyRate: null });
+    const unpriced = stores[0]!.snapshot();
+    const unpricedRendered = renderPage(
+      "Edit time entry",
+      renderReviewEditForm({
+        snapshot: unpriced,
+        now: NOW,
+        prefix: "u",
+        entry: { ...baseEntry, clientId: "client-2", engagementId: "engagement-2", rate: 80 },
+      }),
+      layout(unpriced),
+    );
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openEditor(page, unpricedRendered);
+      const root = page.locator('[data-time-editor][data-mode="review"][data-saved-manual="true"]').first();
+      assert.equal((await root.locator("[data-rate-source-title]").innerText()).trim(), "No rate set", "an unpriced fallback says so");
+      assert.equal((await root.locator("[data-rate-source-owner]").innerText()).trim(), "", "an unpriced fallback names no owner");
+      assert.match(await root.locator("[data-rate-help]").innerText(), /leaves this entry unpriced/u);
+      assert.equal(await root.locator("[data-preview-amount]").innerText(), "$80.00", "the saved override still prices the entry");
+    });
+
+    // An engagement override that differs from the historical basis and rule:
+    // historical 120 half-hour on a blank inherited record, current engagement 200 quarter-hour.
+    await stores[0]!.updateEngagement("engagement-1", { hourlyRate: 200, roundingRule: "quarter_hour" });
+    const overridden = stores[0]!.snapshot();
+    const engagementRendered = renderPage(
+      "Edit time entry",
+      renderReviewEditForm({
+        snapshot: overridden,
+        now: NOW,
+        prefix: "e",
+        entry: { ...baseEntry, rate: null, roundingRule: "half_hour" as const },
+      }),
+      layout(overridden),
+    );
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openEditor(page, engagementRendered);
+      const root = page.locator('[data-time-editor][data-mode="review"][data-saved-manual="true"]').first();
+      assert.equal(
+        (await root.locator("[data-rate-source-title]").innerText()).trim(),
+        "Engagement rate · $200.00 per hour",
+        "the current engagement price is named",
+      );
+      assert.equal((await root.locator("[data-rate-source-owner]").innerText()).trim(), "Spring Planning Review");
+      assert.equal(await root.locator('[data-field="rate"]').inputValue(), "", "an unset historical rate opens blank");
+      assert.equal(await root.locator("[data-preview-amount]").innerText(), "No rate set", "an unset historical basis shows an unpriced readout");
+      await root.locator('[data-field="rate"]').fill("130");
+      assert.equal(
+        await root.locator("[data-preview-amount]").innerText(),
+        "$130.00",
+        "a typed rate prices the hour and the saved rounding rule stays in force",
+      );
+      assert.equal((await root.locator("[data-preview-hours]").innerText()).trim(), "1 h");
+    });
   });
 
   it("selects the editor script alone or alongside the timer bar, never on ordinary or locked-only layouts", async () => {
