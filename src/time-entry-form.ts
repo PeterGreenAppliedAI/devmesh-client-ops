@@ -1181,9 +1181,21 @@ export function renderManualAmountCard(
       );
     }
   }
+  // The submitted block's duration, rounding rule and explanation always stay
+  // readable, but its multiplier and total are a calculation, so they follow the
+  // same placement and rate guards as the amount row: clearing an override hides
+  // them together with the stale total instead of leaving it on screen.
+  generated.push(
+    ".te-submitted-figures dd[data-submitted-multiplier]," +
+      ".te-submitted-figures dd[data-submitted-amount]{display:none}",
+  );
   for (const keep of liveGuards) {
     generated.push(`${keep} .te-amount-live{display:flex}`);
     generated.push(`${keep} .te-amount-neutral{display:none}`);
+    generated.push(
+      `${keep} .te-submitted-figures dd[data-submitted-multiplier],` +
+        `${keep} .te-submitted-figures dd[data-submitted-amount]{display:block}`,
+    );
   }
   // The manual description placeholder is real text, so it takes the theme's
   // muted foreground instead of the browser's default grey.
