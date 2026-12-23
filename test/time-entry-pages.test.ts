@@ -4,7 +4,7 @@
  * real temporary store and one shared mutable clock.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1072,7 +1072,7 @@ describe("manual rate separation", () => {
     });
   });
 
-  it("D1/D2: the live card keeps exact hour hundredths and a finite large dollar amount", async () => {
+  it("D1/D2: the live card withholds estimates for newly entered excessive values while keeping the digits", async () => {
     const { base } = await startApp({ seed: seedPricingSite });
     const fresh = await send(base, { path: "/new/time-entry" });
     assert.equal(fresh.status, 200);
@@ -1081,13 +1081,66 @@ describe("manual rate separation", () => {
       const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
       await form.locator('[data-placement-select="engagement"]').selectOption("engagement-2");
       await form.locator('[data-field="minutes"]').fill("9007199254740991");
-      const boundaryHours = (await readAmountCard(browser)).hours;
+      assert.equal(await form.locator('[data-field="minutes"]').inputValue(), "9007199254740991", "the entered digits stay in Minutes");
+      let card = await readAmountCard(browser);
+      assert.equal(card.hours, "—", "an excessive newly entered duration withholds the rounded hours");
+      assert.equal(card.amount, "—", "an excessive newly entered duration withholds the amount");
       await form.locator('[data-field="minutes"]').fill("60");
+      assert.equal(await form.locator('[data-field="minutes"]').inputValue(), "60", "the corrected minutes stay in the field");
       await form.locator("[data-rate-input]").fill("1" + "0".repeat(307));
       await form.locator("[data-rate-input]").dispatchEvent("input");
-      const boundaryAmount = (await readAmountCard(browser)).amount;
-      assert.equal(boundaryHours, "150119987579016.52 h");
-      assert.equal(boundaryAmount, "$1e+307");
+      assert.equal(await form.locator("[data-rate-input]").inputValue(), "1" + "0".repeat(307), "the typed exponent digits stay in Hourly rate");
+      const withheld = await browser.locator("[data-preview-amount]").first().innerText();
+      assert.equal(withheld, "—", "an excessive newly entered rate withholds the amount");
+    });
+
+    // D3: two separate historical exact-minute entries keep their saved precision
+    // in their actual saved editors: a grandfathered maximum-minute duration and
+    // a grandfathered exponent-sized explicit rate.
+    const historicalDir = tempDir();
+    const historicalDocument = {
+      schemaVersion: 7,
+      clients: [
+        { id: "client-1", name: "Northwind", background: "", contacts: "", stakeholders: "", requirements: "", objectives: "" },
+      ],
+      engagements: [
+        { id: "engagement-1", clientId: "client-1", name: "Spring", objectives: "", status: "active", hourlyRate: 80, roundingRule: "none" },
+      ],
+      projects: [{ id: "project-1", engagementId: "engagement-1", name: "Website", objectives: "", status: "planned" }],
+      tasks: [],
+      items: [],
+      meetings: [],
+      transcripts: [],
+      activity: [],
+      nextActivityId: 1,
+      settings: { weekly_target_hours: 25, idle_prompt_minutes: 90, invoice_prefix: "", lowest_hourly_rate: 50, highest_hourly_rate: 150 },
+      timeEntries: [
+        {
+          id: "time-1", date: "2026-12-18", clientId: "client-1", engagementId: "engagement-1", projectId: "project-1",
+          minutes: 9007199254740991, kind: "prep", type: "billable", rate: 80, roundingRule: "none",
+          description: "Historical minutes", invoiceNumber: "", state: "confirmed", source: "manual",
+        },
+        {
+          id: "time-2", date: "2026-12-18", clientId: "client-1", engagementId: "engagement-1", engagementId: "engagement-1", projectId: "project-1",
+          minutes: 60, kind: "prep", type: "billable", rate: 1e307, roundingRule: "none",
+          description: "Historical rate", invoiceNumber: "", state: "confirmed", source: "manual",
+        },
+      ],
+      runningTimer: null,
+      nextIds: { clients: 2, engagements: 2, projects: 2, timeEntries: 3 },
+    };
+    writeFileSync(join(historicalDir, "workspace.json"), JSON.stringify(historicalDocument), "utf8");
+    const historical = await startApp({ directory: historicalDir });
+    await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openLive(browser, historical.base, "/time/time-1");
+      const first = browser.locator('form[data-time-editor][data-mode="review"]');
+      assert.equal(await first.locator('[data-field="minutes"]').inputValue(), "9007199254740991", "the saved minutes stay literal on opening");
+      assert.equal(await first.locator('[data-preview-hours]').innerText(), "150119987579016.52 h", "the historical exact-minute entry keeps its exact hours");
+      await openLive(browser, historical.base, "/time/time-2");
+      const second = browser.locator('form[data-time-editor][data-mode="review"]');
+      assert.equal(await second.locator('[data-field="rate"]').inputValue(), "1e+307", "the saved exponent spelling stays literal on opening");
+      assert.equal(await second.locator('[data-preview-hours]').innerText(), "1.00 h");
+      assert.equal(await second.locator('[data-preview-amount]').innerText(), "$1e+307", "the historical explicit exponent keeps its amount");
     });
   });
 });
