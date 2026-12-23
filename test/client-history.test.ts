@@ -15,9 +15,12 @@ import { after, describe, it } from "node:test";
 import { registerRoutes } from "../src/index.ts";
 import { appRoutes, startServer, type Routes } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
-import { ClientPage } from "./client-page.ts";
+import { ClientPage, ClientRow } from "./client-page.ts";
 import { readScopedHistorySwitch, readHistoryPeriodsIn } from "./history-page.ts";
 import { attrOf, type PageElement } from "./page-reader.ts";
+import { LAYOUT_EPSILON, browserStyles, launchChromium, renderedBox } from "./browser-styles.ts";
+
+const browserFixture = browserStyles();
 
 const roots: string[] = [];
 after(() => {
@@ -103,7 +106,7 @@ function cookieOf(reply: Reply): string {
   return (first ?? "").split(";")[0] ?? "";
 }
 
-function seeded(): string {
+function seeded(questionTitle?: string): string {
   const directory = tempDir();
   writeFileSync(
     join(directory, "workspace.json"),
@@ -183,7 +186,7 @@ function seeded(): string {
           finishedOn: "2026-12-16",
         },
       ],
-      items: [
+      items: questionTitle === undefined ? [
         {
           id: "item-1",
           clientId: "client-1",
@@ -222,6 +225,16 @@ function seeded(): string {
           state: "closed",
           finishedOn: "2026-12-10",
         },
+      ] : [
+        {
+          id: "item-1",
+          clientId: "client-1",
+          engagementId: "engagement-1",
+          kind: "question",
+          title: questionTitle!,
+          context: "",
+          state: "open",
+        },
       ],
       meetings: [
         {
@@ -256,8 +269,11 @@ const IDS = {
   meeting: "meeting-1",
 } as const;
 
-async function started(clock: () => Date): Promise<{ origin: string; store: Store; close(): Promise<void> }> {
-  const store = await openStore(seeded(), { now: clock });
+async function started(
+  clock: () => Date,
+  questionTitle?: string,
+): Promise<{ origin: string; store: Store; close(): Promise<void> }> {
+  const store = await openStore(seeded(questionTitle), { now: clock });
   const server = await startServer({
     store,
     port: 0,
@@ -456,6 +472,225 @@ describe("client detail: remembered Show done and Show closed", () => {
       );
       // The Meetings panel still owns its own history alone.
       assert.deepEqual(revealedRead.jumpTargetTitles("#meetings"), ["Meetings", "Decisions"]);
+    } finally {
+      await app.close();
+      restore();
+    }
+  });
+
+  it("names the separate cards that hold the open work items when no grouped band remains", async () => {
+    const restore = clockOn(2026, 12, 18);
+    const app = await started(() => new Date(2026, 11, 18, 12, 0, 0));
+    const path = `/clients/${IDS.client}`;
+    try {
+      const w = IDS;
+      const explanation = "Open items are listed under Open blockers and Decisions.";
+      const page = await send(app.origin, { path });
+      assert.equal(page.status, 200);
+      const read = new ClientPage(page.body);
+      const workItems = read.section("work-items");
+      assert.ok(workItems !== undefined, "the Work items card is drawn");
+      assert.deepEqual(workItems!.guidance, [explanation], "the one explanation names both cards once");
+      const showClosed = readScopedHistorySwitch(read.page, workItems!.element, "closed");
+      assert.equal(showClosed.label, "Show closed 2");
+      assert.equal(showClosed.enabled, false);
+      // No nested category band and no closed row is listed before the switch.
+      assert.deepEqual(
+        read.page.within(workItems!.element, "data-work-group").map((one) => attrOf(one, "data-work-group")),
+        [],
+        "the Work items card repeats neither separate card as a nested band",
+      );
+      assert.deepEqual(readHistoryPeriodsIn(read.page, workItems!.element, (one) => one), []);
+      assert.ok(!workItems!.rows.some((row) => row.id === w.closedQuestion));
+      assert.ok(!workItems!.rows.some((row) => row.id === w.closedDecision));
+      // Each open title sits once in its own card.
+      const blockers = read.section("open-blockers")!;
+      const decisionCard = read.section("decisions")!;
+      assert.equal(blockers.row(w.blocker)?.title, "Await finance approval");
+      assert.equal(decisionCard.row(w.decision)?.title, "Pricing sheet is out of date");
+      assert.equal(page.body.split(`href="/items/${w.blocker}"`).length - 1, 1);
+      assert.equal(page.body.split(`href="/items/${w.decision}"`).length - 1, 1);
+
+      // The explanation fills the panel at both widths with the switch off.
+      for (const width of [390, 1366]) {
+        await browserFixture.withPage({ origin: app.origin, path }, { width, theme: "light" }, async (browserPage) => {
+          const panel = browserPage.locator('[data-work-group="work-items"]');
+          const toggle = panel.getByRole("switch");
+          assert.equal(await toggle.count(), 1, `${width}px: the one switch is drawn`);
+          assert.equal(await toggle.isVisible(), true, `${width}px: the switch is visible`);
+          assert.equal(await toggle.getAttribute("aria-checked"), "false", `${width}px: the switch reads off`);
+          const sentence = panel.getByText(explanation, { exact: true });
+          assert.equal(await sentence.count(), 1, `${width}px: the complete explanation is printed once`);
+          await sentence.scrollIntoViewIfNeeded();
+          const measured = await sentence.evaluate((element) => {
+            const fragments: number[][] = [];
+            const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+            for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+              if ((node.textContent ?? "").trim() === "") continue;
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              for (const rect of Array.from(range.getClientRects())) {
+                if (rect.width > 0 && rect.height > 0) {
+                  fragments.push([rect.left, rect.right, rect.top, rect.bottom]);
+                }
+              }
+            }
+            return { fragments, viewport: window.innerWidth };
+          });
+          const bounds = await renderedBox(panel, `${width}px Work items panel`);
+          assert.ok(measured.fragments.length > 0, `${width}px: the explanation lays out text fragments`);
+          for (const [left, right, top, bottom] of measured.fragments) {
+            assert.ok(left >= bounds.left - LAYOUT_EPSILON && right <= bounds.right + LAYOUT_EPSILON,
+              `${width}px: an explanation fragment stays inside the panel`);
+            assert.ok(top >= bounds.top - LAYOUT_EPSILON && bottom <= bounds.bottom + LAYOUT_EPSILON,
+              `${width}px: an explanation fragment stays inside the panel vertically`);
+            assert.ok(right <= measured.viewport + LAYOUT_EPSILON, `${width}px: the explanation stays in the viewport`);
+          }
+          const blockersCard = browserPage.locator('[data-work-group="open-blockers"]');
+          await blockersCard.getByRole("link", { name: "Await finance approval", exact: true }).waitFor();
+          assert.equal(await blockersCard.getByRole("link", { name: "Await finance approval", exact: true }).count(), 1);
+          const decisionsCard = browserPage.locator('[data-work-group="decisions"]');
+          assert.equal(await decisionsCard.getByRole("link", { name: "Pricing sheet is out of date", exact: true }).count(), 1);
+        });
+      }
+
+      // Turning the switch on keeps the explanation once and reveals both closed rows.
+      const toggled = await send(app.origin, { method: "POST", path: showClosed.formAction, form: showClosed.fields });
+      assert.equal(toggled.status, 303);
+      assert.equal(String(toggled.headers.location), path);
+      const cookie = cookieOf(toggled);
+      const enabled = await send(app.origin, { path, cookie });
+      const enabledRead = new ClientPage(enabled.body);
+      const enabledWork = enabledRead.section("work-items")!;
+      assert.deepEqual(enabledWork.guidance, [explanation], "the explanation stays once while enabled");
+      const periods = readHistoryPeriodsIn(enabledRead.page, enabledWork.element, (element) => element);
+      assert.deepEqual(periods.map((one) => one.period), ["this-week", "last-week"]);
+      const weekTitles = periods[0]!.rows.map((row) => new ClientRow(enabledRead.page, row).title);
+      const lastTitles = periods[1]!.rows.map((row) => new ClientRow(enabledRead.page, row).title);
+      assert.deepEqual(weekTitles, ["Closed question"]);
+      assert.deepEqual(lastTitles, ["Closed decision"]);
+
+      // A stale hide submission with value=2 is refused, and the retry with the
+      // switch's own value=0 restores the off state and the explanation.
+      const enabledSwitch = readScopedHistorySwitch(enabledRead.page, enabledWork.element, "closed");
+      assert.equal(enabledSwitch.enabled, true);
+      const stale = await send(app.origin, {
+        method: "POST",
+        path: enabledSwitch.formAction,
+        form: { ...enabledSwitch.fields, value: "2" },
+        cookie,
+      });
+      assert.equal(stale.status, 400);
+      assert.ok(stale.body.includes("Choose a valid history preference."), "the refusal names the preference");
+      const retried = await send(app.origin, {
+        method: "POST",
+        path: enabledSwitch.formAction,
+        form: enabledSwitch.fields,
+        cookie,
+      });
+      assert.equal(retried.status, 303);
+      const off = await send(app.origin, { path, cookie: cookieOf(retried) });
+      const offRead = new ClientPage(off.body);
+      const offWork = offRead.section("work-items")!;
+      assert.equal(readScopedHistorySwitch(offRead.page, offWork.element, "closed").enabled, false);
+      assert.ok(!offWork.rows.some((row) => row.id === w.closedQuestion));
+      assert.deepEqual(readHistoryPeriodsIn(offRead.page, offWork.element, (one) => one), []);
+      assert.deepEqual(offWork.guidance, [explanation]);
+    } finally {
+      await app.close();
+      restore();
+    }
+  });
+
+  it("refuses a blank Title with JavaScript disabled and leaves the corrected blocker under Open blockers", async () => {
+    const restore = clockOn(2026, 12, 18);
+    const app = await started(() => new Date(2026, 11, 18, 12, 0, 0), "Review access");
+    const path = `/clients/${IDS.client}`;
+    const browser = await launchChromium();
+    try {
+      const context = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 1366, height: 900 } });
+      try {
+        const page = await context.newPage();
+        await page.goto(new URL(path, app.origin).href, { waitUntil: "load" });
+        const initial = new ClientPage(await page.content());
+        const questionGroup = initial
+          .categoriesIn(initial.section("work-items"))
+          .find((group) => group.key === "open-questions");
+        assert.ok(questionGroup !== undefined, "the sole open question is listed under Open questions");
+        const editHref = questionGroup!.row("item-1")?.editHref ?? "";
+        assert.notEqual(editHref, "", "the question row offers its own edit destination");
+
+        await page.goto(new URL(editHref, app.origin).href, { waitUntil: "load" });
+        await page.locator('select[name="kind"]').selectOption("blocker");
+        await page.locator('input[name="title"]').fill("   ");
+        const [refused] = await Promise.all([
+          page.waitForNavigation({ waitUntil: "load" }),
+          page.getByRole("button", { name: "Save work item" }).click(),
+        ]);
+        assert.equal(refused?.status(), 400);
+        assert.ok((await page.content()).includes("Title is required"), "the page states the missing title");
+
+        await page.locator('input[name="title"]').fill("Review access");
+        const [saved] = await Promise.all([
+          page.waitForNavigation({ waitUntil: "load" }),
+          page.getByRole("button", { name: "Save work item" }).click(),
+        ]);
+        assert.equal(saved?.status(), 200, "the corrected save returns to a served page");
+      } finally {
+        await context.close();
+      }
+      const after = await send(app.origin, { path });
+      assert.equal(after.status, 200);
+      const read = new ClientPage(after.body);
+      const workItems = read.section("work-items")!;
+      const blockersCard = read.section("open-blockers")!;
+      assert.equal(blockersCard.row("item-1")?.title, "Review access");
+      assert.equal(after.body.split('href="/items/item-1"').length - 1, 1, "Review access is listed once");
+      assert.deepEqual(read.categoriesIn(workItems).map((group) => group.key), [], "no question group remains");
+      assert.deepEqual(workItems.guidance, ["Open items are listed under Open blockers."]);
+      assert.equal(readScopedHistorySwitch(read.page, workItems.element, "closed").label, "Show closed 0");
+    } finally {
+      await browser.close();
+      await app.close();
+      restore();
+    }
+  });
+
+  it("moves the sole question to Decisions when its Kind changes twice before saving", async () => {
+    const restore = clockOn(2026, 12, 18);
+    const app = await started(() => new Date(2026, 11, 18, 12, 0, 0), "Choose supplier");
+    const path = `/clients/${IDS.client}`;
+    try {
+      let editHref = "";
+      await browserFixture.withPage({ origin: app.origin, path }, { width: 1366, theme: "light" }, async (page) => {
+        const initial = new ClientPage(await page.content());
+        const workItems = initial.section("work-items")!;
+        assert.deepEqual(initial.categoriesIn(workItems).map((group) => group.key), ["open-questions"]);
+        const groups = initial.categoriesIn(workItems);
+        assert.equal(groups[0]!.row("item-1")?.title, "Choose supplier");
+        assert.equal(initial.guidance.includes("Open items are listed under Decisions."), false);
+        assert.equal(readScopedHistorySwitch(initial.page, workItems.element, "closed").enabled, false);
+        editHref = groups[0]!.row("item-1")?.editHref ?? "";
+        assert.notEqual(editHref, "");
+
+        await page.goto(new URL(editHref, app.origin).href, { waitUntil: "load" });
+        const kind = page.locator('select[name="kind"]');
+        await kind.selectOption("blocker");
+        await kind.selectOption("decision");
+        await Promise.all([
+          page.waitForNavigation({ waitUntil: "load" }),
+          page.getByRole("button", { name: "Save work item" }).click(),
+        ]);
+      });
+      const after = await send(app.origin, { path });
+      assert.equal(after.status, 200);
+      const read = new ClientPage(after.body);
+      const decisionsCard = read.section("decisions")!;
+      assert.equal(decisionsCard.row("item-1")?.title, "Choose supplier");
+      assert.equal(read.section("open-blockers"), undefined, "the Open blockers card is absent");
+      const workItems = read.section("work-items")!;
+      assert.deepEqual(read.categoriesIn(workItems).map((group) => group.key), [], "the question band is gone");
+      assert.deepEqual(workItems.guidance, ["Open items are listed under Decisions."]);
     } finally {
       await app.close();
       restore();
