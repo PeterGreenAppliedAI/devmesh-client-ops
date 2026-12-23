@@ -704,6 +704,12 @@ function savedRateReadout(
 ): SavedRateReadout {
   const explicitLimits = rateIntervals(settings, pricing.committedExplicit);
   const inheritedLimits = rateIntervals({}, pricing.committedInherited);
+  // The typed-price intervals carry the entry's own committed historical price
+  // as their unchanged-value exception: a repeated recorded number stays valid
+  // whatever basis (explicit or inherited) it lives in, while a different
+  // number faces the workspace bounds and the zero exception. The explicit
+  // spelling comparison and the blank fallback keep their own provenance.
+  const typedLimits = rateIntervals(settings, pricing.historicalRate);
   const spelling = pricing.committedExplicit === null ? "" : String(pricing.committedExplicit);
   const blankRate = savedBlankRate(pricing);
   const defaultRate = pricing.manual
@@ -726,7 +732,7 @@ function savedRateReadout(
       return { defaultRate, effectiveRate: pricing.committedExplicit, rateInvalid: false, rateIntervals: explicitLimits };
     }
     const parsed = parsedRateText(submittedRate);
-    return { defaultRate, effectiveRate: parsed, rateInvalid: parsed === null, rateIntervals: explicitLimits };
+    return { defaultRate, effectiveRate: parsed, rateInvalid: parsed === null, rateIntervals: typedLimits };
   }
   if (submittedRate === "") {
     return { defaultRate, effectiveRate: blankRate, rateInvalid: false, rateIntervals: inheritedLimits };
@@ -735,7 +741,7 @@ function savedRateReadout(
     return { defaultRate, effectiveRate: pricing.committedExplicit, rateInvalid: false, rateIntervals: explicitLimits };
   }
   const parsed = parsedRateText(submittedRate);
-  return { defaultRate, effectiveRate: parsed, rateInvalid: parsed === null, rateIntervals: explicitLimits };
+  return { defaultRate, effectiveRate: parsed, rateInvalid: parsed === null, rateIntervals: typedLimits };
 }
 
 /**

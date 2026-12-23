@@ -15,6 +15,29 @@ import { after, describe, it } from "node:test";
 import { registerRoutes } from "../src/index.ts";
 import { startServer, type StartedServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
+import { renderReviewDialog, renderReviewEditForm } from "../src/time-entry-form.ts";
+import { Page, attrOf, visibleText, type PageElement } from "./page-reader.ts";
+
+/** The one editor root of a rendered fragment. */
+function editorRootOf(page: Page): PageElement {
+  const roots = page.elements.filter((element) => element.attrs.some((entry) => entry.name === "data-time-editor"));
+  assert.equal(roots.length, 1, "the fragment carries one editor root");
+  return roots[0]!;
+}
+
+/** The visible amount preview of one editor root. */
+function previewAmountOf(page: Page): string {
+  const amount = page.descendants(editorRootOf(page)).find((element) => element.attrs.some((entry) => entry.name === "data-preview-amount"));
+  assert.ok(amount !== undefined, "the editor shows an amount preview");
+  return visibleText(amount);
+}
+
+/** The submitted rate text one editor root keeps. */
+function rateValueOf(page: Page): string {
+  const control = page.descendants(editorRootOf(page)).find((element) => attrOf(element, "data-field") === "rate");
+  assert.ok(control !== undefined, "the editor shows a rate control");
+  return attrOf(control, "value");
+}
 
 const roots: string[] = [];
 const stores: Store[] = [];
@@ -282,6 +305,38 @@ describe("repeating and changing a time entry's recorded price", () => {
     });
     assert.equal(readFileSync(storePath(dir), "utf8"), before, "the refusal writes no byte");
     assert.equal(JSON.stringify(store.snapshot()), snapshotBefore, "the refusal leaves the snapshot unchanged");
+  });
+
+  it("previews the recorded $40 repetition and withholds a changed out-of-band price in both saved renderers", async () => {
+    const { store } = await recordedFixture();
+    const snapshot = store.snapshot();
+    const entry = (snapshot.timeEntries ?? [])[0]!;
+    assert.equal(entry.rate, 40);
+    for (const render of [renderReviewEditForm, renderReviewDialog]) {
+      const repeated = new Page(
+        render({
+          snapshot,
+          now: new Date("2026-12-18T10:00:00.000Z"),
+          entry,
+          prefix: "rep",
+          values: { minutes: "60", description: "Agreed price", rate: "40.00" },
+        }),
+      );
+      assert.equal(previewAmountOf(repeated), "$40.00", "the repeated recorded price previews its own rate");
+      assert.equal(rateValueOf(repeated), "40.00", "the renderer retains the submitted text");
+
+      const changed = new Page(
+        render({
+          snapshot,
+          now: new Date("2026-12-18T10:00:00.000Z"),
+          entry,
+          prefix: "chg",
+          values: { minutes: "60", description: "Agreed price", rate: "40.01" },
+        }),
+      );
+      assert.equal(previewAmountOf(changed), "\u2014", "a changed out-of-band price withholds the preview amount");
+      assert.equal(rateValueOf(changed), "40.01", "the renderer retains the submitted text");
+    }
   });
 
   it("accepts a rate-only repetition of the recorded inherited number", async () => {
