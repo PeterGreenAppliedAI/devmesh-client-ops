@@ -25,6 +25,7 @@ import {
 } from "./html.ts";
 import type { InvoicePreview, InvoiceStampReview } from "./invoice-memo.ts";
 import type { RoundingRule } from "./model.ts";
+import { MAX_HOURLY_RATE } from "./time-limits.ts";
 import { requireTimerTimestamp } from "./timer.ts";
 import {
   TIME_ENTRY_KINDS,
@@ -703,6 +704,16 @@ export function readEntryEditForm(
  * value on a saved manual entry becomes `inheritRate: true` (the internal
  * inheritance command) while a blank value on a non-manual entry stores an
  * explicit `rate: null`, and any nonempty value is validated by `rateValue`.
+ * The one exception is a blank rate submitted beside other editor details for
+ * an already inherited manual entry whose historical basis exceeds the
+ * absolute ceiling (`MAX_HOURLY_RATE`): the editors display that inherited
+ * price with an empty rate control, so this is an unrelated save and the
+ * pricing stays omitted, keeping the recorded basis rather than re-resolving
+ * the agreement. A bare blank rate on its own stays the deliberate
+ * inheritance command. A nonempty rate is accepted unchanged when it exactly
+ * matches `String(entry.rate)` of a finite explicit saved rate, the spelling
+ * an editor generates for an exponent-sized legacy value, and otherwise goes
+ * through the ordinary decimal grammar of `rateValue`.
  *
  * A supplied nonempty `state` is validated first; a recognized submit action
  * (`confirm` or `draft`) then decides the final state, overriding it. Either
@@ -747,11 +758,36 @@ function parseEntryEditForm(
     // A blank rate on a saved manual entry requests the internal inheritance
     // command when the engagement prices the entry, and an explicit null when
     // no engagement rate exists; a blank non-manual rate still stores an
-    // explicit null. An omitted control leaves both properties absent.
-    if (entry.source === "manual") edit.inheritRate = true;
-    else edit.rate = null;
+    // explicit null. An omitted control leaves both properties absent. An
+    // already inherited historical price above the absolute ceiling is shown
+    // with an empty control, so the blank rate that accompanies other editor
+    // details leaves pricing omitted and keeps that recorded basis.
+    const grandfathered =
+      entry.source === "manual" &&
+      entry.rateInherited === true &&
+      entry.rate !== null &&
+      entry.rate > MAX_HOURLY_RATE;
+    const editorSubmission = EDITOR_SUBMISSION_CONTROLS.some(
+      (name) => name !== "rate" && supplied(values, name),
+    );
+    const compactSubmission =
+      supplied(values, "date") ||
+      supplied(values, "endTime") ||
+      supplied(values, "endDate");
+    if (!(grandfathered && (editorSubmission || compactSubmission))) {
+      if (entry.source === "manual") edit.inheritRate = true;
+      else edit.rate = null;
+    }
   } else if (rateText !== undefined) {
-    edit.rate = rateValue(rateText, action, values, fields);
+    // An unchanged exponent-sized explicit rate is accepted as the exact
+    // spelling the editor generates, while every other submission keeps the
+    // ordinary decimal grammar of `rateValue`.
+    const unchangedExplicit =
+      entry.rateInherited !== true &&
+      typeof entry.rate === "number" &&
+      Number.isFinite(entry.rate) &&
+      rateText === String(entry.rate);
+    edit.rate = unchangedExplicit ? entry.rate : rateValue(rateText, action, values, fields);
   }
   const stateText = text(values, "state");
   if (stateText !== undefined && stateText !== "") {

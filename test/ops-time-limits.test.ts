@@ -310,3 +310,121 @@ describe("shared ceiling on an inherited historical rate through the JSON endpoi
     }
   });
 });
+
+describe("shared limits through update_time_entry on the JSON endpoint and the MCP bridge", () => {
+  /** Seed time-1 at $80 for 30 minutes under the 50 to 150 bounds. */
+  async function seededDraft(harness: McpHarness): Promise<void> {
+    await seeded(harness.store);
+    await harness.store.updateTimeSettings({ lowest_hourly_rate: 50, highest_hourly_rate: 150 });
+    await harness.store.createTimeEntry({
+      engagementId: "engagement-1",
+      date: "2026-12-22",
+      minutes: 30,
+      kind: "build",
+      description: "Planning",
+      source: "assistant",
+      rate: 80,
+    });
+  }
+
+  /** The stored time-1 record read back from the committed document. */
+  function entryOf(dir: string): Json {
+    return savedEntries(dir).find((entry) => entry["id"] === "time-1") as Json;
+  }
+
+  it("D3: refuses rate 200 with the shared range, then stores 1440 minutes at zero with amount 0", async () => {
+    const harness = await startHarness();
+    harnesses.push(harness);
+    await seededDraft(harness);
+    const before = readFileSync(join(harness.directory, "workspace.json"), "utf8");
+    const snapshotBefore = JSON.stringify(harness.store.snapshot());
+    const rateRefusal = "Enter an hourly rate from $50.00 to $150.00, or $0.00 for unpaid work.";
+    const minuteRefusal = `Enter 1 to ${MAX_WORKED_MINUTES} whole minutes (24 hours maximum).`;
+
+    const args = { timeEntryId: "time-1", rate: 200, state: "confirmed" };
+    const httpReply = await send(harness.origin, { operation: "update_time_entry", arguments: args });
+    assert.equal(httpReply.status, 400, "the JSON endpoint refuses the excessive price");
+    assert.deepEqual(JSON.parse(httpReply.body), { error: rateRefusal });
+
+    const mcpOutcome = await harness.client.callTool({ name: "update_time_entry", arguments: args });
+    assert.equal(mcpOutcome.isError, true, "the MCP result is an error");
+    assert.equal(singleText(mcpOutcome), rateRefusal, "the MCP error carries the same shared refusal text");
+    assert.equal(readFileSync(join(harness.directory, "workspace.json"), "utf8"), before, "no byte is committed");
+    assert.equal(JSON.stringify(harness.store.snapshot()), snapshotBefore, "the snapshot, activity and counters are unchanged");
+    assert.equal(entryOf(harness.directory)["rate"], 80, "the stored rate stays 80");
+    assert.equal(entryOf(harness.directory)["state"], "draft", "the stored draft state is unchanged");
+
+    const excessiveMinutes = { timeEntryId: "time-1", minutes: 1441 };
+    const minutesReply = await send(harness.origin, { operation: "update_time_entry", arguments: excessiveMinutes });
+    assert.equal(minutesReply.status, 400);
+    assert.deepEqual(JSON.parse(minutesReply.body), { error: minuteRefusal });
+    const minutesMcp = await harness.client.callTool({ name: "update_time_entry", arguments: excessiveMinutes });
+    assert.equal(minutesMcp.isError, true);
+    assert.equal(singleText(minutesMcp), minuteRefusal);
+    assert.equal(readFileSync(join(harness.directory, "workspace.json"), "utf8"), before, "the duration refusal writes nothing");
+    assert.equal(entryOf(harness.directory)["minutes"], 30);
+
+    const valid = await harness.client.callTool({
+      name: "update_time_entry",
+      arguments: { timeEntryId: "time-1", minutes: 1440, rate: 0, state: "confirmed" },
+    });
+    assert.notEqual(valid.isError, true, "1440 minutes at zero is accepted");
+    const entry = resultOf(valid)["timeEntry"] as Json;
+    assert.equal(entry["minutes"], 1440);
+    assert.equal(entry["rate"], 0, "zero stores an unpaid entry");
+    assert.equal(entry["amount"], 0, "the zero-amount projection is returned");
+    assert.equal(entry["state"], "confirmed");
+    assert.equal(savedEntries(harness.directory).length, 1, "no extra entry is created");
+  });
+
+  it("preserves omitted minutes and pricing exactly", async () => {
+    const harness = await startHarness();
+    harnesses.push(harness);
+    await seededDraft(harness);
+    const outcome = await harness.client.callTool({
+      name: "update_time_entry",
+      arguments: { timeEntryId: "time-1", description: "Renamed" },
+    });
+    assert.notEqual(outcome.isError, true, "an unrelated edit is accepted");
+    const entry = resultOf(outcome)["timeEntry"] as Json;
+    assert.equal(entry["minutes"], 30, "omitted minutes keep the stored duration");
+    assert.equal(entry["rate"], 80, "omitted pricing keeps the stored rate");
+    assert.equal(entry["description"], "Renamed");
+    assert.equal(savedEntries(harness.directory).length, 1, "no extra entry is created");
+  });
+
+  it("advertises the limit descriptions while the update schema stays closed and unchanged", async () => {
+    const harness = await startHarness();
+    harnesses.push(harness);
+    const listed = await harness.client.listTools();
+    const tools = listed.tools.filter((candidate) => candidate.name === "update_time_entry");
+    assert.equal(tools.length, 1, "the catalogue advertises update_time_entry");
+    const tool = tools[0]!;
+    const description = tool.description ?? "";
+    assert.match(description, new RegExp(`from 1 to ${MAX_WORKED_MINUTES}, 24 hours maximum`));
+    assert.match(description, new RegExp(`\\$${MAX_HOURLY_RATE}\\.00 ceiling`));
+    assert.match(description, /configured lowest and highest hourly rates/);
+    assert.match(description, /zero is kept for unpaid work/);
+    assert.match(description, /Omitted fields keep their stored value/);
+    const properties = tool.inputSchema.properties as Record<string, { readonly type: string; readonly description: string }>;
+    assert.equal(properties["minutes"]!.type, "number");
+    assert.match(properties["minutes"]!.description, new RegExp(`1 to ${MAX_WORKED_MINUTES}`));
+    assert.match(properties["minutes"]!.description, /omitting minutes keeps the stored duration/);
+    assert.equal(properties["rate"]!.type, "number");
+    assert.match(properties["rate"]!.description, new RegExp(`\\$${MAX_HOURLY_RATE}\\.00`));
+    assert.match(properties["rate"]!.description, /zero is kept for unpaid work/);
+    assert.match(properties["rate"]!.description, /Omit rate to preserve/);
+    assert.deepEqual(tool.inputSchema.required, ["timeEntryId"]);
+    assert.equal(tool.inputSchema.additionalProperties, false, "the schema stays closed");
+    assert.deepEqual(Object.keys(properties).sort(), [
+      "date",
+      "description",
+      "kind",
+      "minutes",
+      "rate",
+      "state",
+      "timeEntryId",
+      "type",
+    ]);
+  });
+});
