@@ -21,6 +21,12 @@ import { type RoundingRule } from "./model.ts";
 import { resolvePlacement } from "./ops-placement.ts";
 import type { Snapshot } from "./store.ts";
 import { formatTimeHours, timeAmount } from "./time-math.ts";
+import {
+  minuteIntervals,
+  rateIntervals,
+  type LimitInterval,
+  type RateLimits,
+} from "./time-limits.ts";
 import { placementOptions } from "./time-placement-options.ts";
 import {
   keepsRecordedHistoricalRate,
@@ -567,6 +573,28 @@ interface SavedRatePricing {
    * of the current agreement price.
    */
   readonly recordedGuidance: boolean;
+  /**
+   * The committed explicit rate the entry's own override may repeat unchanged,
+   * or null when the record has no explicit basis (nil for an inherited manual
+   * record and for an explicitly unpriced one).
+   */
+  readonly committedExplicit: number | null;
+  /**
+   * The committed inherited basis a blank manual submission may repeat, or null
+   * when the record did not inherit its price.
+   */
+  readonly committedInherited: number | null;
+  /** True when the historical effective price came from an inherited basis. */
+  readonly historicalInherited: boolean;
+}
+
+/**
+ * The committed entry kept by id in the snapshot, following the saved-pricing
+ * fallback: a standalone fragment fixture with no matching snapshot record
+ * falls back to the supplied entry itself.
+ */
+function committedEntry(input: EditorInput, entry: TimeEntryView): TimeEntryView {
+  return (input.snapshot.timeEntries ?? []).find((candidate) => candidate.id === entry.id) ?? entry;
 }
 
 /**
@@ -578,8 +606,7 @@ interface SavedRatePricing {
  * zero and equal-price included, is its literal text.
  */
 function savedRatePricing(input: EditorInput, entry: TimeEntryView): SavedRatePricing {
-  const snapshotEntry =
-    (input.snapshot.timeEntries ?? []).find((candidate) => candidate.id === entry.id) ?? entry;
+  const snapshotEntry = committedEntry(input, entry);
   if (snapshotEntry.source !== "manual") {
     return {
       manual: false,
@@ -595,6 +622,9 @@ function savedRatePricing(input: EditorInput, entry: TimeEntryView): SavedRatePr
       historicalRate: snapshotEntry.rate,
       keepsRecordedRate: false,
       recordedGuidance: false,
+      committedExplicit: snapshotEntry.rate,
+      committedInherited: null,
+      historicalInherited: false,
     };
   }
   const inherited = snapshotEntry.rateInherited === true;
@@ -624,6 +654,9 @@ function savedRatePricing(input: EditorInput, entry: TimeEntryView): SavedRatePr
     historicalRate: snapshotEntry.rate,
     keepsRecordedRate,
     recordedGuidance,
+    committedExplicit: explicit,
+    committedInherited: inherited ? snapshotEntry.rate : null,
+    historicalInherited: inherited,
   };
 }
 
@@ -646,27 +679,63 @@ function savedBlankRate(
   return pricing.currentRate;
 }
 
+/** The preview rate a saved renderer reads, with its limit intervals. */
+interface SavedRateReadout {
+  readonly defaultRate: string;
+  readonly effectiveRate: number | null;
+  readonly rateInvalid: boolean;
+  readonly rateIntervals: readonly LimitInterval[];
+}
+
 /**
- * The `data-default-rate` attribute value and the preview rate of one saved
- * renderer: the recorded historical price when the adapter preserves that
- * basis, the current applicable price when a blank rate inherits it.
+ * The `data-default-rate` attribute value, the preview rate and its applicable
+ * permitted intervals for one saved renderer: the recorded historical price
+ * when the adapter preserves that basis, the current applicable price when a
+ * blank rate inherits it. A submitted integer, decimal or unchanged exponent
+ * spelling keeps its own exact provenance; an unparseable price is marked
+ * invalid rather than silently unpriced, while a genuinely blank non-manual
+ * or inherited basis stays unpriced.
  */
 function savedRateReadout(
   entry: TimeEntryView,
   pricing: SavedRatePricing,
   values: Readonly<Record<string, string>>,
-): { readonly defaultRate: string; readonly effectiveRate: number | null } {
+  settings: RateLimits,
+): SavedRateReadout {
+  const explicitLimits = rateIntervals(settings, pricing.committedExplicit);
+  const inheritedLimits = rateIntervals({}, pricing.committedInherited);
+  const spelling = pricing.committedExplicit === null ? "" : String(pricing.committedExplicit);
   const blankRate = savedBlankRate(pricing);
   const defaultRate = pricing.manual
     ? (blankRate === null ? "" : String(blankRate))
     : pricing.editableRate;
   const submittedRate = values["rate"];
-  const effectiveRate = submittedRate === undefined
-    ? pricing.historicalRate
-    : pricing.manual
-      ? (submittedRate === "" ? blankRate : parsedRateText(submittedRate))
-      : parsedRateText(submittedRate);
-  return { defaultRate, effectiveRate };
+  if (submittedRate === undefined) {
+    return {
+      defaultRate,
+      effectiveRate: pricing.historicalRate,
+      rateInvalid: false,
+      rateIntervals: pricing.historicalInherited ? inheritedLimits : explicitLimits,
+    };
+  }
+  if (!pricing.manual) {
+    if (submittedRate === "") {
+      return { defaultRate, effectiveRate: null, rateInvalid: false, rateIntervals: explicitLimits };
+    }
+    if (spelling !== "" && submittedRate === spelling) {
+      return { defaultRate, effectiveRate: pricing.committedExplicit, rateInvalid: false, rateIntervals: explicitLimits };
+    }
+    const parsed = parsedRateText(submittedRate);
+    return { defaultRate, effectiveRate: parsed, rateInvalid: parsed === null, rateIntervals: explicitLimits };
+  }
+  if (submittedRate === "") {
+    return { defaultRate, effectiveRate: blankRate, rateInvalid: false, rateIntervals: inheritedLimits };
+  }
+  if (spelling !== "" && submittedRate === spelling) {
+    return { defaultRate, effectiveRate: pricing.committedExplicit, rateInvalid: false, rateIntervals: explicitLimits };
+  }
+  const parsed = parsedRateText(submittedRate);
+  return { defaultRate, effectiveRate: parsed, rateInvalid: parsed === null, rateIntervals: explicitLimits };
 }
 
 /**
@@ -769,24 +838,30 @@ export function renderAmountCard(
   const prefix = input.prefix;
   const ruleLabel = ROUNDING_RULE_LABELS[scope.rule] ?? scope.rule;
   const minutes = scope.minutes;
-  const hours = minutes === null ? null : formatTimeHours(minutes, scope.rule);
-  const amount = minutes === null || scope.rate === null ? null : timeAmount(minutes, scope.rule, scope.rate);
-  const unpriced = scope.rate === null;
+  const settings: RateLimits = input.snapshot.settings ?? {};
+  const committed = input.entry === undefined ? undefined : committedEntry(input, input.entry);
+  const rates = rateIntervals(settings, committed === undefined ? null : committed.rate);
+  const submittedRate = input.values?.["rate"];
+  const decision = previewDecision({
+    rule: scope.rule,
+    minutes,
+    minutesIntervals: minuteIntervals(committed?.minutes),
+    price: scope.rate,
+    priceInvalid: submittedRate !== undefined && submittedRate !== "" && scope.rate === null,
+    priceIntervals: rates,
+  });
+  const hours = decision.hours;
   const separator = `<span aria-hidden="true"> · </span>`;
   const engagement =
     scope.engagementId === undefined
       ? ""
       : `${separator}${link(`/engagements/${encodeURIComponent(scope.engagementId)}`, scope.engagementName ?? scope.engagementId, "ui-link")}`;
-  const amountText = minutes === null
-    ? "—"
-    : unpriced
-      ? "No rate set"
-      : `$${(amount ?? 0).toFixed(2)}`;
-  const multiplier = minutes === null || hours === null
-    ? "—"
-    : unpriced
+  const amountText = previewAmountText(decision);
+  const multiplier = decision.state === "priced" && decision.rate !== null
+    ? `${hours} h × $${String(decision.rate)}`
+    : decision.state === "unpriced"
       ? "No hourly rate"
-      : `${hours} h × $${String(scope.rate)}`;
+      : "—";
   const savedPricingHint = "Rate copied from the engagement. Changes here apply only to this entry.";
   const error = controlErrors(prefix, "rate", input.errors ?? []);
   const rate = valueOf(input.values ?? {}, "rate", rateDefault);
@@ -797,9 +872,9 @@ export function renderAmountCard(
     `<div class="te-pane-title"><h2>${icon("memo")}<span>Entry amount</span></h2></div>` +
     `<div class="te-calc">` +
     `<div class="te-conversion">` +
-    `<div><span>Actual time</span><b data-preview-minutes>${escapeHtml(minutes === null ? "—" : `${minutes} min`)}</b></div>` +
+    `<div><span>Actual time</span><b data-preview-minutes>${escapeHtml(previewMinutesText(minutes))}</b></div>` +
     icon("arrow") +
-    `<div><span>Rounded</span><b data-preview-hours>${escapeHtml(hours === null ? "—" : `${hours} h`)}</b></div>` +
+    `<div><span>Rounded</span><b data-preview-hours>${escapeHtml(previewHoursText(decision))}</b></div>` +
     `</div>` +
     `<p class="te-hint"><span data-preview-rule>${escapeHtml(ruleLabel)}</span>${engagement}</p>` +
     `<label class="te-label" for="${escapeHtml(controlId(prefix, "rate"))}">Hourly rate ($)</label>` +
@@ -810,7 +885,7 @@ export function renderAmountCard(
     `</div>` +
     `<div class="te-amount">` +
     `<span data-preview-multiplier>${escapeHtml(multiplier)}</span>` +
-    `<strong data-preview-amount data-state="${unpriced ? "unpriced" : "priced"}">${escapeHtml(amountText)}</strong>` +
+    `<strong data-preview-amount data-state="${decision.state === "priced" ? "priced" : decision.state === "unpriced" ? "unpriced" : "invalid"}">${escapeHtml(amountText)}</strong>` +
     `</div>` +
     commit +
     `</aside>`
@@ -824,6 +899,131 @@ const RATE_SOURCE_ICON =
 /** Escape one rate price as two decimal dollars, or the empty marker. */
 function priceLabel(rate: number): string {
   return `$${rate.toFixed(2)}`;
+}
+
+/** One interval list as the escaped JSON the fixed script reads once per root. */
+interface EditorLimits {
+  readonly minutes: readonly LimitInterval[];
+  readonly rates: readonly LimitInterval[];
+  readonly inherited: readonly LimitInterval[];
+  readonly spelling: string;
+}
+
+/** The intervals of a fresh manual editor: no committed unchanged exception. */
+function newEditorLimits(input: EditorInput): EditorLimits {
+  const settings: RateLimits = input.snapshot.settings ?? {};
+  return {
+    minutes: minuteIntervals(),
+    rates: rateIntervals(settings),
+    inherited: rateIntervals({}),
+    spelling: "",
+  };
+}
+
+/** The intervals of one saved editor, including only its own committed exceptions. */
+function savedEditorLimits(input: EditorInput, entry: TimeEntryView, pricing: SavedRatePricing): EditorLimits {
+  const settings: RateLimits = input.snapshot.settings ?? {};
+  const committed = committedEntry(input, entry);
+  return {
+    minutes: minuteIntervals(committed.minutes),
+    rates: rateIntervals(settings, pricing.committedExplicit),
+    inherited: rateIntervals({}, pricing.committedInherited),
+    spelling: pricing.committedExplicit === null ? "" : String(pricing.committedExplicit),
+  };
+}
+
+/** The unnamed escaped data attributes transporting one editor's intervals. */
+function limitAttributes(limits: EditorLimits): string {
+  return (
+    dataAttr("data-limit-minutes", JSON.stringify(limits.minutes)) +
+    dataAttr("data-limit-rates", JSON.stringify(limits.rates)) +
+    dataAttr("data-limit-inherited", JSON.stringify(limits.inherited)) +
+    (limits.spelling === "" ? "" : dataAttr("data-limit-rate-spelling", limits.spelling))
+  );
+}
+
+/** True when one inclusive interval list covers the value. */
+function withinLimits(intervals: readonly LimitInterval[], value: number): boolean {
+  return intervals.some((interval) => value >= interval.low && value <= interval.high);
+}
+
+/** The shared preview decision for server-rendered hours, multiplier and amount. */
+interface PreviewDecision {
+  /** True when the entered minutes may be estimated. */
+  readonly minutes: boolean;
+  readonly hours: string | null;
+  readonly amount: number | null;
+  readonly rate: number | null;
+  readonly state: "priced" | "unpriced" | "invalid" | "unavailable";
+}
+
+/**
+ * The one server preview decision shared by the manual card, the timer card
+ * and the saved-entry readout: invalid minutes withhold hours and money,
+ * a genuinely unpriced entry keeps its wording, and an invalid or unpermitted
+ * price withholds only the multiplier and amount while the hours stay.
+ */
+function previewDecision(input: {
+  readonly rule: RoundingRule;
+  readonly minutes: number | null;
+  readonly minutesIntervals: readonly LimitInterval[];
+  readonly price: number | null;
+  readonly priceInvalid: boolean;
+  readonly priceIntervals: readonly LimitInterval[];
+}): PreviewDecision {
+  const minutes = input.minutes;
+  if (minutes === null || !withinLimits(input.minutesIntervals, minutes)) {
+    return { minutes: false, hours: null, amount: null, rate: input.price, state: "unavailable" };
+  }
+  const hours = formatTimeHours(minutes, input.rule);
+  if (input.price === null) {
+    return {
+      minutes: true,
+      hours,
+      amount: null,
+      rate: null,
+      state: input.priceInvalid ? "invalid" : "unpriced",
+    };
+  }
+  if (input.priceInvalid || !withinLimits(input.priceIntervals, input.price)) {
+    return { minutes: true, hours, amount: null, rate: input.price, state: "invalid" };
+  }
+  return {
+    minutes: true,
+    hours,
+    amount: timeAmount(minutes, input.rule, input.price),
+    rate: input.price,
+    state: "priced",
+  };
+}
+
+/** The preview hours text: the rounded hours or the unavailable marker. */
+function previewHoursText(decision: PreviewDecision): string {
+  return decision.hours === null ? "—" : `${decision.hours} h`;
+}
+
+/** The preview actual-time text: the entered minutes or the unavailable marker. */
+function previewMinutesText(minutes: number | null): string {
+  return minutes === null ? "—" : `${minutes} min`;
+}
+
+/** The preview amount text: money, the unpriced wording or the withheld marker. */
+function previewAmountText(decision: PreviewDecision): string {
+  if (!decision.minutes) return "—";
+  if (decision.state === "unpriced") return "No rate set";
+  if (decision.state === "invalid") return "—";
+  return `$${(decision.amount ?? 0).toFixed(2)}`;
+}
+
+/** The preview multiplier text with the caller's own price spelling. */
+function previewMultiplierText(
+  decision: PreviewDecision,
+  price: (rate: number) => string,
+): string {
+  if (!decision.minutes) return "—";
+  if (decision.state === "unpriced") return "No hourly rate";
+  if (decision.state === "invalid" || decision.rate === null) return "—";
+  return `${decision.hours} h × ${price(decision.rate)}`;
 }
 
 /**
@@ -863,21 +1063,20 @@ export function renderManualAmountCard(
   const compatible = compatibleIndex === -1 ? undefined : options.engagements[compatibleIndex];
   const ruleLabel = ROUNDING_RULE_LABELS[state.rule] ?? state.rule;
   const minutes = state.minutes;
-  const hours = minutes === null ? null : formatTimeHours(minutes, state.rule);
-  const unpriced = state.rateValue === null;
-  const amount = minutes === null || state.rateValue === null
-    ? null
-    : timeAmount(minutes, state.rule, state.rateValue);
-  const amountText = minutes === null
-    ? "—"
-    : unpriced
-      ? "No rate set"
-      : `$${(amount ?? 0).toFixed(2)}`;
-  const multiplier = minutes === null || hours === null
-    ? "—"
-    : unpriced
-      ? "No hourly rate"
-      : `${hours} h × ${priceLabel(state.rateValue)}`;
+  const settings: RateLimits = input.snapshot.settings ?? {};
+  const priceIntervals =
+    state.rateText === "" ? rateIntervals({}) : rateIntervals(settings);
+  const decision = previewDecision({
+    rule: state.rule,
+    minutes,
+    minutesIntervals: minuteIntervals(),
+    price: state.rateValue,
+    priceInvalid: state.rateText !== "" && state.rateValue === null,
+    priceIntervals,
+  });
+  const hours = decision.hours;
+  const amountText = previewAmountText(decision);
+  const multiplier = previewMultiplierText(decision, priceLabel);
   const inputId = escapeHtml(controlId(prefix, "rate"));
   const sourceId = escapeHtml(controlId(prefix, "rate-source"));
   const helpId = escapeHtml(controlId(prefix, "rate-help"));
@@ -964,9 +1163,9 @@ export function renderManualAmountCard(
     `<div class="te-pane-title"><h2>${icon("memo")}<span>Entry amount</span></h2></div>` +
     `<div class="te-calc">` +
     `<div class="te-conversion">` +
-    `<div><span>Actual time</span><b data-preview-minutes>${escapeHtml(minutes === null ? "—" : `${minutes} min`)}</b></div>` +
+    `<div><span>Actual time</span><b data-preview-minutes>${escapeHtml(previewMinutesText(minutes))}</b></div>` +
     icon("arrow") +
-    `<div><span>Rounded</span><b data-preview-hours>${escapeHtml(hours === null ? "—" : `${hours} h`)}</b></div>` +
+    `<div><span>Rounded</span><b data-preview-hours>${escapeHtml(previewHoursText(decision))}</b></div>` +
     `</div>` +
     `<p class="te-hint"><span data-preview-rule>${escapeHtml(ruleLabel)}</span></p>` +
     `<div class="te-rate-block">` +
@@ -988,7 +1187,7 @@ export function renderManualAmountCard(
     `<div class="te-amount">` +
     `<div class="te-amount-live" data-preview-row>` +
     `<span data-preview-multiplier>${escapeHtml(multiplier)}</span>` +
-    `<strong data-preview-amount data-state="${unpriced ? "unpriced" : "priced"}">${escapeHtml(amountText)}</strong>` +
+    `<strong data-preview-amount data-state="${decision.state === "priced" ? "priced" : decision.state === "unpriced" ? "unpriced" : "invalid"}">${escapeHtml(amountText)}</strong>` +
     `</div>` +
     `<div class="te-amount-neutral" data-amount-neutral>` +
     `<span>Check entry details</span><strong data-state="unpriced">—</strong>` +
@@ -1104,6 +1303,16 @@ function stateSelection(input: EditorInput): string {
   return labelled(input.prefix, "state", "State", control, errors, "te-field te-wide");
 }
 
+/**
+ * The saved editor's previewed minutes: the committed count when the control
+ * was omitted, and exactly the supplied control otherwise — a supplied blank
+ * or invalid value stays unavailable rather than falling back to the record.
+ */
+function submittedMinutes(values: Readonly<Record<string, string>>, entry: TimeEntryView): number | null {
+  const text = values["minutes"];
+  return text === undefined ? entry.minutes : parsedMinutesText(text);
+}
+
 /** The parsed whole-minute value, or null when blank or invalid. */
 function parsedMinutesText(text: string): number | null {
   if (!/^[1-9][0-9]*$/.test(text)) return null;
@@ -1119,18 +1328,11 @@ function parsedRateText(text: string): number | null {
 }
 
 /** The amount readout shared by the review dialog and edit form. */
-function amountReadout(minutes: number | null, rule: RoundingRule, rate: number | null): string {
-  const hours = minutes === null ? null : formatTimeHours(minutes, rule);
-  const amount = minutes === null || rate === null ? null : timeAmount(minutes, rule, rate);
-  const amountText = minutes === null
-    ? "—"
-    : rate === null
-      ? "No rate set"
-      : `$${(amount ?? 0).toFixed(2)}`;
+function amountReadout(decision: PreviewDecision): string {
   return (
     `<div class="te-readout">` +
-    `<span>Rounded hours</span><b data-preview-hours>${escapeHtml(hours === null ? "—" : `${hours} h`)}</b>` +
-    `<span>Amount</span><b data-preview-amount data-state="${rate === null ? "unpriced" : "priced"}">${escapeHtml(amountText)}</b>` +
+    `<span>Rounded hours</span><b data-preview-hours>${escapeHtml(previewHoursText(decision))}</b>` +
+    `<span>Amount</span><b data-preview-amount data-state="${decision.state === "priced" ? "priced" : decision.state === "unpriced" ? "unpriced" : "invalid"}">${escapeHtml(previewAmountText(decision))}</b>` +
     `</div>`
   );
 }
@@ -1227,6 +1429,7 @@ export function renderManualEditor(input: EditorInput): string {
   const overrideRate = submittedRateText === "" ? null : parsedRateText(submittedRateText);
   const effectiveRate = submittedRateText === "" ? fallbackRate : overrideRate;
   const minutes = parsedMinutesText(valueOf(values, "minutes", ""));
+  const limits = newEditorLimits(input);
   const placement = renderPlacementMarkup(
     prepared,
     { clientId, engagementId, projectId: requestedProject },
@@ -1261,7 +1464,7 @@ export function renderManualEditor(input: EditorInput): string {
     },
   );
   return (
-    `<form method="post" action="${escapeHtml(TIME_ACTION_TARGETS["new-entry"])}" class="te-editor te-editor-manual" data-form data-time-editor data-mode="manual"${dataAttr("data-instance", prefix)}${dataAttr("data-rule", rule)}${dataAttr("data-default-rate", defaultRate)} novalidate>` +
+    `<form method="post" action="${escapeHtml(TIME_ACTION_TARGETS["new-entry"])}" class="te-editor te-editor-manual" data-form data-time-editor data-mode="manual"${dataAttr("data-instance", prefix)}${dataAttr("data-rule", rule)}${dataAttr("data-default-rate", defaultRate)}${limitAttributes(limits)} novalidate>` +
     renderSummary(prepared) +
     `<div class="te-ledger">` +
     `<section class="te-panel">` +
@@ -1326,7 +1529,17 @@ export function renderTimerDraftEditor(input: EditorInput): string {
   const effectiveRate = submittedRate === undefined
     ? entry.rate
     : parsedRateText(submittedRate);
-  const minutes = parsedMinutesText(valueOf(values, "minutes", String(entry.minutes))) ?? entry.minutes;
+  const submittedMinutes = values["minutes"];
+  const minutes = submittedMinutes === undefined
+    ? entry.minutes
+    : parsedMinutesText(submittedMinutes);
+  const committed = committedEntry(input, entry);
+  const limits: EditorLimits = {
+    minutes: minuteIntervals(committed.minutes),
+    rates: rateIntervals(input.snapshot.settings ?? {}, committed.rate),
+    inherited: rateIntervals({}),
+    spelling: committed.rate === null ? "" : String(committed.rate),
+  };
   const session = renderTimerSessionControls(input, entry);
   const placement = renderSavedPlacement(input, entry);
   const editable = renderEditableFields(input, "timer");
@@ -1349,7 +1562,7 @@ export function renderTimerDraftEditor(input: EditorInput): string {
     commit,
   );
   return (
-    `<form method="post" action="${escapeHtml(entryEditTarget(entry.id))}" class="te-editor te-editor-timer" data-form data-time-editor data-mode="timer"${dataAttr("data-instance", prefix)}${dataAttr("data-rule", rule)}${dataAttr("data-default-rate", defaultRate)} novalidate>` +
+    `<form method="post" action="${escapeHtml(entryEditTarget(entry.id))}" class="te-editor te-editor-timer" data-form data-time-editor data-mode="timer"${dataAttr("data-instance", prefix)}${dataAttr("data-rule", rule)}${dataAttr("data-default-rate", defaultRate)}${limitAttributes(limits)} novalidate>` +
     hiddenField("id", entry.id) +
     renderSummary(input) +
     `<div class="te-ledger">` +
@@ -1381,6 +1594,7 @@ function savedRateAttributes(pricing: SavedRatePricing, values: Readonly<Record<
     // browser script read that one marker instead of inferring the adapter's
     // decision from the previously submitted controls.
     dataAttr("data-rate-preserves-recorded", pricing.recordedGuidance ? "true" : "false") +
+    dataAttr("data-rate-historical-inherited", pricing.historicalInherited ? "true" : "false") +
     (values["rate"] === undefined ? "" : dataAttr("data-rate-submitted", "true"))
   );
 }
@@ -1397,19 +1611,30 @@ export function renderReviewEditForm(input: EditorInput): string {
   const prefix = input.prefix;
   const values = input.values ?? {};
   const pricing = savedRatePricing(input, entry);
-  const { defaultRate, effectiveRate } = savedRateReadout(entry, pricing, values);
-  const minutes = parsedMinutesText(valueOf(values, "minutes", String(entry.minutes))) ?? entry.minutes;
+  const settings: RateLimits = input.snapshot.settings ?? {};
+  const readout = savedRateReadout(entry, pricing, values, settings);
+  const defaultRate = readout.defaultRate;
+  const minutes = submittedMinutes(values, entry);
+  const limits = savedEditorLimits(input, entry, pricing);
+  const decision = previewDecision({
+    rule: entry.roundingRule,
+    minutes,
+    minutesIntervals: limits.minutes,
+    price: readout.effectiveRate,
+    priceInvalid: readout.rateInvalid,
+    priceIntervals: readout.rateIntervals,
+  });
   const editable = renderEditableFieldsWithPricing(input, "review", pricing);
   const manualClass = pricing.manual ? " te-editor-manual" : "";
   const manualAttrs = pricing.manual ? dataAttr("data-saved-manual", "true") : "";
   const rateAttrs = savedRateAttributes(pricing, values);
   return (
-    `<form method="post" action="${escapeHtml(entryEditTarget(entry.id))}" class="te-editor te-editor-review${manualClass}" data-form data-time-editor data-mode="review"${dataAttr("data-instance", prefix)}${dataAttr("data-rule", entry.roundingRule)}${dataAttr("data-default-rate", defaultRate)}${manualAttrs}${rateAttrs} novalidate>` +
+    `<form method="post" action="${escapeHtml(entryEditTarget(entry.id))}" class="te-editor te-editor-review${manualClass}" data-form data-time-editor data-mode="review"${dataAttr("data-instance", prefix)}${dataAttr("data-rule", entry.roundingRule)}${dataAttr("data-default-rate", defaultRate)}${manualAttrs}${rateAttrs}${limitAttributes(limits)} novalidate>` +
     hiddenField("id", entry.id) +
     renderSummary(input) +
     savedScopeLine(input) +
     editable +
-    amountReadout(minutes, entry.roundingRule, effectiveRate) +
+    amountReadout(decision) +
     stateSelection(input) +
     `<div class="te-commit">` +
     `<button type="submit" class="action-primary">${icon("check")}<span>Save changes</span></button>` +
@@ -1435,8 +1660,19 @@ export function renderReviewDialog(input: EditorInput): string {
   const dialogId = fragment ? entry.id : `te-review-${prefix}`;
   const titleId = `${prefix}-review-title`;
   const pricing = savedRatePricing(input, entry);
-  const { defaultRate, effectiveRate } = savedRateReadout(entry, pricing, values);
-  const minutes = parsedMinutesText(valueOf(values, "minutes", String(entry.minutes))) ?? entry.minutes;
+  const settings: RateLimits = input.snapshot.settings ?? {};
+  const readout = savedRateReadout(entry, pricing, values, settings);
+  const defaultRate = readout.defaultRate;
+  const minutes = submittedMinutes(values, entry);
+  const limits = savedEditorLimits(input, entry, pricing);
+  const decision = previewDecision({
+    rule: entry.roundingRule,
+    minutes,
+    minutesIntervals: limits.minutes,
+    price: readout.effectiveRate,
+    priceInvalid: readout.rateInvalid,
+    priceIntervals: readout.rateIntervals,
+  });
   const editable = renderEditableFieldsWithPricing(input, "dialog", pricing);
   const manualClass = pricing.manual ? " te-editor-manual" : "";
   const manualAttrs = pricing.manual ? dataAttr("data-saved-manual", "true") : "";
@@ -1468,7 +1704,7 @@ export function renderReviewDialog(input: EditorInput): string {
     ? `class="te-dialog te-fragment${manualClass}"${dataAttr("data-fragment", entry.id)}`
     : `class="te-dialog${manualClass}" popover="auto"`;
   return (
-    `<section id="${escapeHtml(dialogId)}" ${wrapper} aria-labelledby="${escapeHtml(titleId)}" data-time-editor data-mode="review"${dataAttr("data-dialog", prefix)}${dataAttr("data-instance", prefix)}${dataAttr("data-rule", entry.roundingRule)}${dataAttr("data-default-rate", defaultRate)}${manualAttrs}${rateAttrs}>` +
+    `<section id="${escapeHtml(dialogId)}" ${wrapper} aria-labelledby="${escapeHtml(titleId)}" data-time-editor data-mode="review"${dataAttr("data-dialog", prefix)}${dataAttr("data-instance", prefix)}${dataAttr("data-rule", entry.roundingRule)}${dataAttr("data-default-rate", defaultRate)}${manualAttrs}${rateAttrs}${limitAttributes(limits)}>` +
     `<div class="te-pane-title"><h2 id="${escapeHtml(titleId)}">${icon(variant === "entry" ? "edit" : "draft")}<span>${escapeHtml(title)}</span></h2>` +
     `${closeControl}</div>` +
     `<div class="te-pop-body">` +
@@ -1478,7 +1714,7 @@ export function renderReviewDialog(input: EditorInput): string {
     hiddenField("id", entry.id) +
     timerControls +
     editable +
-    amountReadout(minutes, entry.roundingRule, effectiveRate) +
+    amountReadout(decision) +
     actions +
     `</form>` +
     `</div>` +
