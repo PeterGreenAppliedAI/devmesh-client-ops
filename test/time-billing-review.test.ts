@@ -432,15 +432,72 @@ describe("time and billing review W1 engagement creation", () => {
         assert.equal(await form.locator('[name="hourlyRate"]').inputValue(), "100");
         assert.equal(await form.locator('[name="roundingRule"]').inputValue(), "quarter_hour");
         assert.equal(await form.locator('input[name="clientId"]').inputValue(), "client-1", "the hidden parent stays client-1");
+        assert.equal(await form.locator('[name="name"]').isVisible(), true, "the populated Name control is visible");
+        assert.equal(await form.locator('button[type="submit"]').innerText(), "Add engagement", "the real submitter reads Add engagement");
+
+        // Resolve the emitted form action against the bound origin, register the
+        // POST response and navigation waits before clicking the real submitter,
+        // and capture the decoded native body, its status and Location apart from
+        // the browser's own follow-up GET.
+        const submission = await observeSubmission(
+          recorder,
+          page,
+          form.locator('button[type="submit"]'),
+          "/engagements/new",
+          workspace.origin,
+        );
+        if (submission === null) return;
+        assert.equal(submission.requestUrl, new URL("/engagements/new", workspace.origin).href, "the emitted action resolves on the bound origin");
+        const fields = submission.fields;
+        for (const [name, value] of Object.entries({
+          clientId: "client-1",
+          name: "Build",
+          objectives: "Launch preparation",
+          status: "active",
+          hourlyRate: "100",
+          roundingRule: "quarter_hour",
+        })) {
+          assert.equal(fields[name], value, `the submitted ${name} is ${value}`);
+        }
+        assert.equal(Object.keys(fields).length, 6, "exactly the six D1 fields are submitted");
+        assert.equal(submission.status, 303, "the engagement creation redirects with 303");
+        assert.equal(submission.location, "/engagements/engagement-1", "the redirect names engagement-1");
+        assert.equal(submission.finalMethod, "GET", "the browser follows the redirect with GET");
+        assert.equal(submission.finalStatus, 200, "the detail page answers 200");
+        assert.equal(new URL(submission.finalUrl).pathname, "/engagements/engagement-1", "the browser lands on the engagement detail page");
+        assert.equal(headingOf(submission.finalHtml), "Build", "the detail page shows Build as its visible record heading");
+        recorder.recordVisible(headingOf(submission.finalHtml));
+
+        // Committed state: one matching Build engagement under North with those terms.
+        const engagements = workspace.store.snapshot().engagements;
+        const problems: string[] = [];
+        if (engagements.length !== 1) problems.push(`expected one engagement, found ${engagements.length}`);
+        const made = engagements.find((record) => record.id === "engagement-1");
+        if (made === undefined) problems.push("engagement-1 is missing");
+        else {
+          if (made.clientId !== "client-1") problems.push(`engagement parent is ${made.clientId}`);
+          if (made.name !== "Build") problems.push(`engagement name is ${made.name}`);
+          if (made.objectives !== "Launch preparation") problems.push(`engagement objectives are ${JSON.stringify(made.objectives)}`);
+          if (made.status !== "active") problems.push(`engagement status is ${made.status}`);
+          if (made.hourlyRate !== 100) problems.push(`engagement rate is ${String(made.hourlyRate)}`);
+          if (made.roundingRule !== "quarter_hour") problems.push(`engagement rounding rule is ${String(made.roundingRule)}`);
+        }
+        recorder.recordState(problems);
+        assert.deepEqual(problems, [], "exactly one matching engagement-1 is committed under North with those terms");
       });
       assert.ok(formPage !== null, "the Add engagement form was read");
       assert.ok(observedHtml.length > 0);
       const diagnostic = finishCase(t, recorder, {
-        response: { status: 200 },
-        navigation: { path: "/clients/client-1/engagements/new", status: 200 },
+        response: { status: 303, location: "/engagements/engagement-1" },
+        navigation: { path: "/engagements/engagement-1", status: 200 },
+        visible: ["Build"],
       });
       assert.equal(diagnostic.outcome, "pass");
-      assert.equal(workspace.store.snapshot().engagements.length, 0, "the populated but unsubmitted form writes nothing");
+      assert.equal(diagnostic.submitted?.clientId, "client-1", "the diagnostic keeps the observed request's hidden parent");
+      assert.equal(diagnostic.response?.status, 303);
+      assert.equal(diagnostic.response?.location, "/engagements/engagement-1");
+      assert.equal(diagnostic.navigation?.status, 200);
+      assert.equal(JSON.stringify(diagnostic).includes("Launch preparation"), true, "the diagnostic retains the committed terms");
     } finally {
       await workspace.close();
     }

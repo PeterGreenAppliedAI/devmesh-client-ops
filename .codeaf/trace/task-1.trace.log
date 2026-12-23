@@ -3240,3 +3240,9 @@ call sh {"cmd":"cat > /tmp/p5.ts <<'EOF'\nimport { mkdtempSync, rmSync } from \"
 ── turn 48  finish=tool_calls  in=128343 out=980 cached=127760 hit=99% ──
 call sh {"cmd":"python3 - <<'PY'\np='test/time-billing-review.test.ts'\ns=open(p).read()\ns=s.replace('''  decodeFormBody,''','''  decodeFormBody,\n  observeSubmission,''')\ns += '''\ndescribe(\"time and billing review W1 engagement creation\", () => {\n  it(\"D1: presents the Add engagement form, populates…
   → 258B: ok 1 - time and billing review fixture⏎ok 2 - time and billing review diagnostics⏎ok 3 - time and billing review W9 readings⏎ok 4 - time and billing review outcome evaluator⏎ok 5 - time and billing review W1 engagement creation⏎# tests 10⏎# pass 10⏎# fail 0⏎
+── turn 49  finish=tool_calls  in=129405 out=111 cached=128336 hit=99% ──
+call sh {"cmd":"git add -A && git commit -q -m \"Add the W1 Add engagement form case with its populated controls\n\nAssisted-by: CodeAF (DeepSeek-V4.1-Flash-1214)\nCo-Authored-By: CodeAF <267109073+agentfield-bot@users.noreply.github.com>\" && echo committed"}
+  → 10B: committed⏎
+── turn 50  finish=tool_calls  in=129529 out=2834 cached=129392 hit=99% ──
+call sh {"cmd":"python3 - <<'PY'\np='test/time-billing-review.test.ts'\ns=open(p).read()\nold='''        assert.equal(await form.locator('input[name=\"clientId\"]').inputValue(), \"client-1\", \"the hidden parent stays client-1\");\n      });\n      assert.ok(formPage !== null, \"the Add engagement form was…
+  → 1688B: ok 1 - time and billing review fixture⏎    # {"case":"fixture-missing","workflow":"W10","fixture":{"kind":"complete","verified":false,"problems":["engagement engagement-1 is missing","project project-1 is missing","invoice prefix is \\"\\"","expected the sole entry time-1, found 0 entries","entry …
