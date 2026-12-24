@@ -872,14 +872,17 @@ describe("manual rate separation", () => {
             const root = input.ownerDocument;
             const node = root.getElementById(token);
             const visible = node !== null && node.getClientRects().length > 0 && !node.hidden;
-            return visible ? (node.textContent ?? "").replace(/\s+/g, " ").trim() : "";
+            return visible ? (node as HTMLElement).innerText.replace(/\s+/g, " ").trim() : "";
           });
           return texts.filter((text) => text !== "").join(" ");
         });
       const initialHelp = await helpOf();
-      assert.ok(initialHelp.includes("Leave blank to use this rate."), "the help explains blank inheritance after initialization");
-      assert.ok(initialHelp.includes("A rate you enter applies only to this entry."), "the help explains an entry-only override after initialization");
+      assert.match(initialHelp, /Leave blank to use this rate: Engagement rate · \$200\.00 per hour from Annual Advisory Retainer\./u, "the help explains blank inheritance and names the applicable reference after initialization");
       assert.ok(initialHelp.includes("Enter 0 for $0.00."), "the help explains an explicit zero after initialization");
+      assert.ok(
+        initialHelp.includes("A rate you enter applies only to this entry and leaves the engagement and client rates unchanged."),
+        "the visible associated help explains the entry-only effect before an override is typed",
+      );
       const helpBelowInset = await form.locator('[data-rate-help]').evaluate((node) => {
         const inset = node.ownerDocument.querySelector("[data-rate-source-inset]");
         if (inset === null) return false;
@@ -893,15 +896,138 @@ describe("manual rate separation", () => {
       assert.equal((await readAmountCard(browser)).amount, "$40.00", "the typed override prices the half hour");
       assert.equal(await form.locator("[data-rate-help]").getAttribute("data-state"), "override", "the help follows the override state");
       const overrideHelp = await helpOf();
-      assert.ok(overrideHelp.includes("Leave blank to use this rate."), "the override help keeps the blank inheritance explanation");
+      assert.match(overrideHelp, /\$80\.00 per hour is an entry-only override/u, "the override help names the entry-only override");
+      assert.match(overrideHelp, /the engagement and client rates stay unchanged\. The applicable rate is Engagement rate · \$200\.00 per hour from Annual Advisory Retainer/u, "the override help explains that both parent rates stay unchanged and names the applicable reference");
+      assert.match(overrideHelp, /Leaving the field blank uses this rate/u, "the override help says which price applies when cleared");
       assert.equal(card.sourceVisible, true, "the source inset remains visible while an override is typed");
       await form.locator("[data-rate-input]").fill("");
       await form.locator("[data-rate-input]").dispatchEvent("input");
       assert.equal(await form.locator("[data-rate-help]").getAttribute("data-state"), "inherit", "clearing returns the help to inheritance guidance");
       const clearedHelp = await helpOf();
-      assert.ok(clearedHelp.includes("Leave blank to use this rate."), "the cleared help explains blank inheritance");
+      assert.match(clearedHelp, /Leave blank to use this rate: Engagement rate · \$200\.00 per hour from Annual Advisory Retainer\./u, "the cleared help explains blank inheritance and the applicable reference");
       assert.ok(clearedHelp.includes("Enter 0 for $0.00."), "the cleared help explains an explicit zero");
       assert.equal((await readAmountCard(browser)).amount, "$100.00", "clearing restores the inherited $100.00");
+    });
+  });
+
+  it("D1: the fresh form guides an engagement choice, names the applicable rate, offers Reset on an override and saves inherited", async () => {
+    const { store, base } = await startApp({ seed: seedCorrectionSite });
+    const fresh = await send(base, { path: "/new/time-entry" });
+    assert.equal(fresh.status, 200, "the Log time page is served");
+    const saved = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, fresh.body, 200);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      assert.equal(await form.locator("[data-rate-input]").inputValue(), "", "the initial rate field is empty");
+      assert.equal(await form.locator("[data-rate-reset]").isVisible(), false, "Reset is absent on an empty field");
+      const freshHelp = (await form.locator("[data-rate-help]").innerText()).replace(/\s+/g, " ").trim();
+      assert.ok(freshHelp.includes("Choose an engagement to see its applicable rate."), "the fresh form guides the engagement choice");
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
+      await form.locator('[data-field="minutes"]').fill("50");
+      await form.locator('[data-field="kind"]').selectOption("prep");
+      assert.equal(await form.locator("[data-rate-input]").inputValue(), "", "the override field stays empty");
+      assert.equal(await form.locator("[data-rate-live-title]").innerText(), "Engagement rate \u00b7 $100.00 per hour", "the Spring engagement rate is named");
+      assert.equal(await form.locator("[data-preview-hours]").first().innerText(), "0.75 h", "fifty minutes rounds to 0.75 h");
+      assert.equal(await form.locator("[data-preview-amount]").first().innerText(), "$75.00", "0.75 h at $100.00 is $75.00");
+      await form.locator("[data-rate-input]").fill("80");
+      await form.locator("[data-rate-input]").dispatchEvent("input");
+      assert.equal(await form.locator("[data-preview-amount]").first().innerText(), "$60.00", "the entry-only override prices the entry");
+      const overrideHelp = (await form.locator("[data-rate-help]").innerText()).replace(/\s+/g, " ").trim();
+      assert.ok(overrideHelp.includes("$80.00 per hour is an entry-only override"), "the override is identified as entry-only");
+      assert.ok(overrideHelp.includes("the engagement and client rates stay unchanged"), "the help explains that the engagement price stays unchanged");
+      const reset = form.locator("[data-rate-reset]");
+      assert.equal(await reset.isVisible(), true, "Reset is offered beside an override");
+      assert.match(await reset.getAttribute("aria-label") ?? "", /\$100\.00/u, "Reset names the amount it restores");
+      await form.locator('[data-field="description"]').fill("Prepare the workshop agenda");
+      await reset.click();
+      assert.equal(await form.locator("[data-rate-input]").inputValue(), "", "Reset clears the override");
+      assert.equal(await form.locator("[data-preview-amount]").first().innerText(), "$75.00", "Reset restores the inherited total");
+      assert.equal(await form.locator('[data-field="description"]').inputValue(), "Prepare the workshop agenda", "Reset leaves the work details intact");
+      return await serializeEditor(browser, "confirm");
+    });
+    assert.equal(saved.controls.rate, "", "the restored form submits an empty rate");
+    assert.deepEqual(saved.controls, {
+      clientId: "client-1",
+      engagementId: "engagement-1",
+      projectId: "",
+      date: "2026-12-18",
+      minutes: "50",
+      kind: "prep",
+      type: "billable",
+      description: "Prepare the workshop agenda",
+      rate: "",
+      action: "confirm",
+    }, "the submitted controls carry the details and the inherited empty rate");
+    const reply = await send(base, { method: "POST", path: saved.action, form: saved.controls });
+    assert.equal(reply.status, 303, "the inherited entry saves");
+    assert.equal(reply.headers.location, "/time", "the entry redirects to the ledger");
+    const entries = store.snapshot().timeEntries ?? [];
+    assert.equal(entries.length, 1, "one entry is stored");
+    const entry = entries[0]!;
+    assert.equal(entry.rate, 100, "the stored rate is the engagement's inherited 100, not a typed override");
+    assert.equal(
+      (entry as unknown as Record<string, unknown>)["rateInherited"],
+      true,
+      "the entry is projected as inherited rather than given an own rate",
+    );
+    assert.equal(entry.amount, 75, "the stored amount is 75");
+  });
+
+  it("D2: a scriptless unpriced pair refuses the empty engagement, keeps its details and saves an explicit $80 draft", async () => {
+    const { store, base } = await startApp({
+      seed: async (seeded) => {
+        await seeded.createClient({ name: "Birch Studio" });
+        await seeded.createEngagement({ clientId: "client-1", name: "Survey", roundingRule: "none" });
+      },
+    });
+    const ledger = () => store.snapshot().timeEntries ?? [];
+    const details: Record<string, string> = {
+      clientId: "client-1",
+      engagementId: "",
+      date: "2026-12-18",
+      minutes: "30",
+      kind: "prep",
+      type: "billable",
+      description: "Planning",
+      action: "draft",
+    };
+    const refused = await send(base, { method: "POST", path: "/new/time-entry", form: details });
+    assert.equal(refused.status, 400, "an empty engagement for a client with one engagement is refused");
+    const page = new Page(refused.body);
+    const scope = editorScope(page, "manual");
+    assert.equal(namedControl(page, scope, "engagementId").reason, "Choose an engagement for this client.", "the explicit-engagement message is associated with Engagement");
+    assert.equal(namedControl(page, scope, "description").value, "Planning", "the entered details are retained");
+    assert.equal(namedControl(page, scope, "minutes").value, "30", "the entered minutes are retained");
+    assert.equal(namedControl(page, scope, "rate").value, "", "the rate stays empty");
+    assert.equal(ledger().length, 0, "the refusal writes nothing");
+    const retried = await send(base, { method: "POST", path: "/new/time-entry", form: details });
+    assert.equal(retried.status, 400, "an unchanged retry is refused again");
+    assert.equal(ledger().length, 0, "the unchanged retry keeps the ledger empty");
+    await withDetachedPage({ width: 390, theme: "light" }, async (browser) => {
+      await openScriptless(refused.body, browser);
+      assert.equal(await browser.locator("[data-rate-input]").first().inputValue(), "", "the scriptless rate box starts empty");
+      assert.equal(await browser.locator('[data-rate-reset]').first().isVisible(), false, "a scriptless form offers no Reset");
+      await browser.locator('[data-placement-select="engagement"]').first().selectOption("engagement-1");
+      const unpricedCard = await readScriptlessCard(browser);
+      assert.equal(unpricedCard.source, "No rate set Survey", "the unpriced pair names its source");
+      const helpText = (await browser.locator("[data-rate-help]").first().innerText()).replace(/\s+/g, " ").trim();
+      assert.ok(helpText.includes("Leaving the rate blank keeps this entry unpriced."), "the scriptless help explains the effect of a blank rate");
+      await browser.locator("[data-rate-input]").first().fill("80");
+      await browser.locator("[data-rate-input]").first().dispatchEvent("input");
+      assert.equal((await readScriptlessCard(browser)).rate, "80", "the typed override stays literal without a script");
+      const submitted = await serializeEditor(browser, "draft");
+      assert.equal(submitted.controls.rate, "80", "the browser submits the chosen override");
+      const saved = await send(base, { method: "POST", path: submitted.action, form: submitted.controls });
+      assert.equal(saved.status, 303, "the explicit override saves");
+      assert.equal(saved.headers.location, "/time", "the draft redirects to the ledger");
+      const entries = ledger();
+      assert.equal(entries.length, 1, "one draft is stored");
+      assert.equal(entries[0]!.engagementId, "engagement-1");
+      assert.equal(entries[0]!.state, "draft");
+      assert.equal(entries[0]!.rate, 80, "the draft carries the explicit rate");
+      assert.equal(entries[0]!.amount, 40, "thirty minutes at $80.00 is $40.00");
+      const snapshot = store.snapshot();
+      assert.equal(snapshot.clients[0]!.hourlyRate ?? null, null, "the client price stays unchanged");
+      assert.equal(snapshot.engagements[0]!.hourlyRate ?? null, null, "the engagement price stays unchanged");
     });
   });
 
@@ -990,8 +1116,12 @@ describe("manual rate separation", () => {
     );
     assert.ok(rate.reason.includes("Engagement rate · $100.00 per hour"), "the described source names the inherited price");
     assert.ok(rate.reason.includes("Spring"), "the described source names the price owner");
-    assert.ok(rate.reason.includes("Leave blank to use this rate."), "the described help explains blank inheritance");
-    assert.ok(rate.reason.includes("A rate you enter applies only to this entry."), "the described help explains entry-only overrides");
+    assert.match(rate.reason, /Leave blank to use this rate: Engagement rate · \$100\.00 per hour from Spring/u, "the described help explains blank inheritance and the applicable reference");
+    assert.ok(rate.reason.includes("rate must be a nonnegative dollar amount with at most two decimal places."), "the rate error stays associated with the invalid space");
+    assert.ok(
+      rate.reason.includes("A rate you enter applies only to this entry and leaves the engagement and client rates unchanged."),
+      "the associated help for the refused priced entry explains the entry-only scope of a valid override",
+    );
     assert.ok(rate.reason.includes("Enter 0 for $0.00."), "the described help explains an explicit zero");
     assert.equal(namedControl(page, scope, "minutes").value, "30", "the entered minutes stay");
     assert.equal(namedControl(page, scope, "description").value, "Planning", "the entered description stays");
@@ -2524,8 +2654,8 @@ describe("the dedicated Time entry pages", () => {
     );
     assert.ok(
       visibleText(page.descendants(scope).find((element) => element.attrs.some((entry) => entry.name === "data-rate-help")))
-        .includes("Leave blank to use this rate."),
-      "the blank-rate explanation is shown beneath the rate inset",
+        .includes("Choose an engagement to see its applicable rate."),
+      "the fresh unresolved form explains that selecting an engagement reveals the applicable rate beneath the rate inset",
     );
     assert.ok(
       String(response.headers["content-security-policy"]).includes(`'${trustedScriptHash("timeEditor")}'`),

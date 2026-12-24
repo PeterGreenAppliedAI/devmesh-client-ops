@@ -491,10 +491,21 @@ describe("time-entry editor fragments", () => {
       assert.equal(await page.locator("[data-preview-amount]").innerText(), "$120.00", "the override survives an unrelated minutes change");
       assert.equal(await page.locator("[data-rate-live-title]").innerText(), "Engagement rate · $100.00 per hour", "the fallback price stays shown while an override is typed");
       assert.equal(await page.locator("[data-rate-live-owner]").innerText(), "Spring Planning Review", "the owner stays shown while an override is typed");
-      assert.equal(await page.getByRole("button", { name: /Reset rate/u }).count(), 0, "the copied-rate reset control is gone");
+      const reset = page.getByRole("button", { name: /Reset/u });
+      assert.equal(await reset.count(), 1, "the restore control is offered beside an active override");
+      assert.match(await reset.getAttribute("aria-label") ?? "", /\$100\.00/u, "the restart names the amount it restores");
+      assert.equal(await reset.isVisible(), true, "the restore control is visible while an override is active");
+      await page.locator('[data-field="description"]').fill("Workshop agenda");
+      await reset.click();
+      assert.equal(await page.locator("[data-rate-input]").inputValue(), "", "Reset clears only the override");
+      assert.equal(await page.locator("[data-field=\"description\"]").inputValue(), "Workshop agenda", "Reset leaves the work details intact");
+      assert.equal(await page.locator("[data-preview-amount]").innerText(), "$150.00", "Reset recalculates from the current selection");
+      assert.equal(await page.getByRole("button", { name: /Reset/u }).isVisible(), false, "the restore control disappears with an empty field");
+      await page.locator("[data-rate-input]").fill("80");
+      await page.locator("[data-rate-input]").dispatchEvent("input");
       await page.locator("[data-rate-input]").fill("");
       await page.locator("[data-rate-input]").dispatchEvent("input");
-      assert.equal(await page.locator("[data-preview-amount]").innerText(), "$150.00", "clearing the box resumes inheritance for the 90 minutes");
+      assert.equal(await page.locator("[data-preview-amount]").innerText(), "$150.00", "clearing the box by hand resumes inheritance for the 90 minutes");
     });
   });
 
