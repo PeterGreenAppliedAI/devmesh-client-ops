@@ -2341,6 +2341,38 @@ describe("manual time-entry corrections", () => {
     assert.equal(entry.rate, 200, "the empty box inherits Annual's price");
   });
 
+  it("applies both ownership filters on every placement change but initialization (F3)", async () => {
+    const { store, base } = await startApp({ seed: seedCorrectionSite });
+    const refused = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: complete({ clientId: "client-1", engagementId: "", projectId: "project-1" }),
+    });
+    assert.equal(refused.status, 400, "a missing engagement is refused");
+    assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the refusal writes nothing");
+    const journey = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, refused.body);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      const initial = await readEditor(browser);
+      await form.locator('[data-placement-select="project"]').selectOption("");
+      const cleared = await readEditor(browser);
+      await form.locator('[data-placement-select="project"]').selectOption("project-1");
+      const reopened = await readEditor(browser);
+      return { initial, cleared, reopened, serialized: await serializeEditor(browser, "confirm") };
+    });
+    assert.equal(journey.initial.selected.project, "project-1", "initialization keeps the submitted project for explicit correction");
+    assert.equal(
+      journey.initial.projects.find((option) => option.value === "project-1")?.selectable,
+      true,
+      "the retained submitted project stays available for correction",
+    );
+    assert.equal(journey.initial.projects.find((option) => option.value === "project-2")?.selectable, false, "an unowned ordinary project is withheld while no engagement is chosen");
+    assert.equal(journey.cleared.selected.project, "", "Unassigned clears the retained project");
+    assert.equal(journey.cleared.projects.find((option) => option.value === "project-1")?.selectable, false, "the cleared project is withheld against the empty engagement");
+    assert.equal(journey.reopened.selected.project, "", "re-picking an incompatible project after a parent change is cleared again");
+    assert.equal(journey.serialized.controls.projectId, "");
+  });
+
   it("replaces a visible incompatible project scriptlessly and explains Annual with Website Refresh (D1)", async () => {
     const { store, base } = await startApp({ seed: seedReplacementSite });
     const refused = await send(base, {

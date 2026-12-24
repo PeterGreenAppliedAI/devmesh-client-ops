@@ -311,14 +311,14 @@ function renderPlacementMarkup(
       `<option value=""${selection.clientId === "" ? " selected" : ""}>Choose a client</option>`,
       ...options.clients.map(
         (client) =>
-          `<option value="${escapeHtml(client.id)}"${dataAttr("data-name", client.label)} class="te-opt-c${clientIndex.get(client.id)}${client.id === selection.clientId ? ` te-sel-c${clientIndex.get(client.id)}` : ""}"${client.id === selection.clientId ? " selected" : ""}>${escapeHtml(client.label)}</option>`,
+          `<option value="${escapeHtml(client.id)}"${dataAttr("data-name", client.label)} class="te-opt-c${clientIndex.get(client.id)}${client.id === selection.clientId ? ` te-sel-c${clientIndex.get(client.id)}` : ""}"${client.id === selection.clientId ? " selected data-submitted" : ""}>${escapeHtml(client.label)}</option>`,
       ),
     ].join("");
     const engagementOptions = [
       `<option value=""${selection.engagementId === "" ? " selected" : ""}>Choose an engagement</option>`,
       ...options.engagements.map((engagement, index) => {
         const rate = engagement.applicableRate === null ? "" : String(engagement.applicableRate);
-        return `<option value="${escapeHtml(engagement.id)}" class="te-opt-e${index}${engagement.id === selection.engagementId ? ` te-sel-e${index}` : ""}"${dataAttr("data-client", engagement.clientId)}${dataAttr("data-name", engagement.label)}${dataAttr("data-rate", rate)}${dataAttr("data-rate-source-kind", engagement.rateSource ?? "")}${dataAttr("data-rate-source-label", engagement.rateSourceLabel ?? "")}${dataAttr("data-rule", engagement.roundingRule)}${engagement.id === selection.engagementId ? " selected" : ""}>${escapeHtml(engagement.label)}</option>`;
+        return `<option value="${escapeHtml(engagement.id)}" class="te-opt-e${index}${engagement.id === selection.engagementId ? ` te-sel-e${index}` : ""}"${dataAttr("data-client", engagement.clientId)}${dataAttr("data-name", engagement.label)}${dataAttr("data-rate", rate)}${dataAttr("data-rate-source-kind", engagement.rateSource ?? "")}${dataAttr("data-rate-source-label", engagement.rateSourceLabel ?? "")}${dataAttr("data-rule", engagement.roundingRule)}${engagement.id === selection.engagementId ? " selected data-submitted" : ""}>${escapeHtml(engagement.label)}</option>`;
       }),
     ].join("");
     const retainedProject =
@@ -332,7 +332,8 @@ function renderPlacementMarkup(
         const projectClass = conflicted
           ? ""
           : ` class="te-opt-p${index}${project.id === selection.projectId ? ` te-sel-p${index}` : ""}"`;
-        return `<option value="${escapeHtml(project.id)}"${projectClass}${dataAttr("data-engagement", project.engagementId)}${dataAttr("data-client", project.clientId)}${dataAttr("data-name", project.label)}${conflictAttr}${project.id === selection.projectId ? " selected" : ""}>${escapeHtml(project.label)}</option>`;
+        const submitted = project.id === selection.projectId ? " selected data-submitted" : "";
+        return `<option value="${escapeHtml(project.id)}"${projectClass}${dataAttr("data-engagement", project.engagementId)}${dataAttr("data-client", project.clientId)}${dataAttr("data-name", project.label)}${conflictAttr}${submitted}>${escapeHtml(project.label)}</option>`;
       }),
     ].join("");
     const clientControl =
