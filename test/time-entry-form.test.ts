@@ -277,7 +277,7 @@ describe("time-entry editor fragments", () => {
     const fresh = renderManualEditor({ snapshot, now: NOW, prefix: "solo", values: { clientId: "client-1", minutes: "60" } });
     const freshPage = new Page(fresh);
     const freshScope = editorScopeOf(freshPage);
-    assert.equal(placementName(freshPage, freshScope, "Engagement"), "Engagement");
+    assert.equal(placementName(freshPage, freshScope, "Engagement"), "Engagement (required)");
     assert.equal(placementName(freshPage, freshScope, "Project"), "Project (optional)");
     assert.equal(choiceOf(freshPage, freshScope, "engagement").value, "", "the sole visible engagement is never inferred");
     assert.equal(choiceOf(freshPage, freshScope, "project").value, "");
@@ -334,6 +334,63 @@ describe("time-entry editor fragments", () => {
       return (await page.locator("[data-rate-source]").innerText()).replace(/\s+/g, " ").trim();
     });
     assert.equal(neither, "Choose an engagement to see its rate.", "an unselected engagement prices nothing and prompts for one");
+  });
+
+  it("renders the selected engagement's link beside the rounding rule and the prerequisite spans with their setup target", async () => {
+    const snapshotNorthwind = renderManualEditor({
+      snapshot: { clients: [{ id: "client-1", name: "Northwind Advisory" }], engagements: [], projects: [] } as unknown as Snapshot,
+      now: NOW,
+      prefix: "empty",
+      values: { clientId: "client-1", minutes: "60" },
+    });
+    const emptyPage = new Page(snapshotNorthwind);
+    const emptyScope = editorScopeOf(emptyPage);
+    const emptyInset = emptyPage.descendants(emptyScope).find((element) => element.attrs.some((entry) => entry.name === "data-placement-prerequisite"));
+    assert.ok(emptyInset !== undefined, "the manual form carries its prerequisite container");
+    const emptySpan = emptyPage.descendants(emptyInset).find((element) => attrOf(element, "data-prereq-for") === "client-1");
+    assert.ok(emptySpan !== undefined, "the client's own prerequisite span is rendered");
+    assert.match(visibleText(emptySpan), /Add an engagement for Northwind Advisory before logging this time\./u, "the prerequisite explains the missing engagement");
+    const setup = emptyPage.descendants(emptySpan).find((element) => element.tag === "a");
+    assert.ok(setup !== undefined, "the prerequisite offers the setup destination");
+    assert.equal(setup.href, "/clients/client-1/engagements/new", "the setup link opens the client's new engagement form");
+    assert.equal(visibleText(setup), "Add engagement", "the setup link is labelled Add engagement");
+
+    const linksOf = (html: string): readonly { readonly name: string; readonly href: string }[] => {
+      const page = new Page(html);
+      const scope = editorScopeOf(page);
+      const row = page.descendants(scope).find((element) => element.attrs.some((entry) => entry.name === "data-preview-rule-row"));
+      assert.ok(row !== undefined, "the amount card carries its rounding-rule row");
+      return page
+        .descendants(row)
+        .filter((element) => element.tag === "a")
+        .map((anchor) => ({ name: visibleText(anchor), href: anchor.href ?? "" }));
+    };
+    const snapshot = await seeded();
+    const fresh = renderManualEditor({ snapshot, now: NOW, prefix: "row", values: { clientId: "client-1", engagementId: "engagement-1", minutes: "60" } });
+    const rowLinks = linksOf(fresh);
+    assert.ok(
+      rowLinks.some((anchor) => anchor.name === "Spring Planning Review" && anchor.href === "/engagements/engagement-1"),
+      "the selected compatible engagement is linked beside the rule",
+    );
+    const armed = renderManualEditor({ snapshot, now: NOW, prefix: "armed", values: { clientId: "client-1", minutes: "60" } });
+    assert.ok(armed.includes('data-preview-rule-row'), "the rule row is marked once in the resolved and unresolved renderings");
+    assert.ok(armed.includes('data-engagement-link="engagement-1"') && armed.includes('data-engagement-link="engagement-2"'), "each visible engagement keeps its own link hook");
+    const served = renderPage("Log time", armed, layout(snapshot));
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openEditor(page, served);
+      const visibleLinks = () =>
+        page
+          .locator('[data-preview-rule-row] a')
+          .evaluateAll((nodes) =>
+            nodes
+              .filter((node) => (node as HTMLElement).getClientRects().length > 0)
+              .map((node) => (node as HTMLElement).innerText),
+          );
+      assert.deepEqual(await visibleLinks(), [], "no engagement is linked while the placement is unresolved");
+      await page.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
+      assert.deepEqual(await visibleLinks(), ["Spring Planning Review"], "only the compatible selected engagement is linked");
+      assert.equal(await page.locator('[data-engagement-sep]').isVisible(), true, "the separator joins the rule and the engagement link once a pair is selected");
+    });
   });
 
   it("keeps every submitted and stored value escaped in the raw HTML", () => {
