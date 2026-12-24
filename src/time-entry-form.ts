@@ -1133,6 +1133,32 @@ export function renderManualAmountCard(
         `<span class="source-owner">${escapeHtml(engagement.rateSourceLabel ?? engagement.label)}</span></span>`,
     )
     .join("");
+  const sourceOwner = (engagement: (typeof options.engagements)[number]): string =>
+    engagement.rateSourceLabel ?? engagement.label;
+  const pricedReference = (engagement: (typeof options.engagements)[number]): string => {
+    if (engagement.applicableRate === null) return "";
+    const kind = engagement.rateSource === "client" ? "Client rate" : "Engagement rate";
+    return `${kind} \u00b7 ${priceLabel(engagement.applicableRate)} per hour from ${sourceOwner(engagement)}`;
+  };
+  const unchangedNote =
+    "A rate you enter applies only to this entry and leaves the engagement and client rates unchanged.";
+  const helpChoose = `Choose an engagement to see its applicable rate. ${unchangedNote} Enter 0 for $0.00.`;
+  const helpSetup = `An inherited rate is unavailable until an engagement is added and selected. ${unchangedNote} Enter 0 for $0.00.`;
+  const helpOther = "Choose an engagement for this client to see its applicable rate. Enter 0 for $0.00.";
+  const engagementHelp = (engagement: (typeof options.engagements)[number]): string =>
+    engagement.applicableRate === null
+      ? `No rate set. Leaving the rate blank keeps this entry unpriced. ${unchangedNote} Enter 0 for $0.00.`
+      : `Leave blank to use this rate: ${pricedReference(engagement)}. Enter 0 for $0.00.`;
+  const helpSpans =
+    `<span class="te-help te-help-choose">${escapeHtml(helpChoose)}</span>` +
+    `<span class="te-help te-help-setup">${escapeHtml(helpSetup)}</span>` +
+    `<span class="te-help te-help-other">${escapeHtml(helpOther)}</span>` +
+    options.engagements
+      .map(
+        (engagement, index) =>
+          `<span class="te-help te-help-e${index}">${escapeHtml(engagementHelp(engagement))}</span>`,
+      )
+      .join("");
   const engagementLinks = options.engagements
     .map((engagement, index) =>
       richLink(
@@ -1151,6 +1177,9 @@ export function renderManualAmountCard(
   // so the live editor prefills the selected engagement's link just as the
   // scriptless correction shows only the checked pair's.
   generated.push(`${manualScope} .te-link,${manualScope} [data-engagement-sep]{display:none}`);
+  // Every selection-dependent explanation span stays hidden until the
+  // scoped selection rules below reveal exactly the one that applies.
+  generated.push(`${manualScope} .te-help,${manualScope} .te-setup{display:none}`);
   // Scriptless default: every prerequisite span is hidden and the container is
   // revealed by the scoped selection rules below. A live editor leaves the
   // spans to their own `hidden` attributes, which paintEngagement updates.
@@ -1167,6 +1196,7 @@ export function renderManualAmountCard(
   // until a client and engagement pair supplies its own source.
   const noClient = options.clients.map((_, index) => `:not(:has(.te-opt-c${index}:checked))`).join("");
   generated.push(`${scope}${noClient} .te-choose{display:inline}`);
+  generated.push(`${scope}${noClient} .te-help-choose{display:inline}`);
   generated.push(`${scope}${noClient} .te-ref,${scope}${noClient} .te-other{display:none}`);
   generated.push(`${scope}${noClient} .te-pre-empty{display:inline}`);
   // Client-scoped choices: only the selected client's engagements are visible,
@@ -1191,12 +1221,20 @@ export function renderManualAmountCard(
   for (const [index, client] of options.clients.entries()) {
     const count = options.engagements.filter((engagement) => engagement.clientId === client.id).length;
     const clientChecked = `:has(.te-opt-c${index}:checked)`;
+    const clientPairless = `${scope}:has(.te-opt-c${index}:checked)${noneChecked}`;
     generated.push(`${scope}${clientChecked} .te-pre-c${index}{display:inline}`);
     generated.push(`${scope}${clientChecked} [data-placement-prerequisite]{display:block}`);
     if (count === 0) {
+      // A client with no visible engagement is the setup state: offer the
+      // add-and-select explanation instead of a selection prompt, and claim no
+      // inherited price even when the client itself carries a rate.
       generated.push(`${scope}${clientChecked} .te-commit{display:none}`);
+      generated.push(`${clientPairless} .te-choose{display:none}`);
+      generated.push(`${clientPairless} .te-setup{display:inline}`);
+      generated.push(`${clientPairless} .te-help-setup{display:inline}`);
     } else {
       generated.push(`${scope}${clientChecked} .te-commit{display:flex}`);
+      generated.push(`${clientPairless} .te-help-choose{display:inline}`);
     }
     // Each compatible numbered client and engagement pair hides its client's
     // prompt and, with it, the whole warning container; a foreign engagement
@@ -1219,11 +1257,13 @@ export function renderManualAmountCard(
     if (owner === undefined) continue;
     const matched = `${scope}:has(.te-opt-c${owner}:checked):has(.te-opt-e${index}:checked)`;
     generated.push(`${matched} .te-ref-e${index}{display:inline}`);
+    generated.push(`${matched} .te-help-e${index}{display:inline}`);
     generated.push(`${matched} .te-choose,${matched} .te-other,${matched} .te-ref:not(.te-ref-e${index}){display:none}`);
     for (const [other] of options.clients.entries()) {
       if (other === owner) continue;
       const mismatched = `${scope}:has(.te-opt-c${other}:checked):has(.te-opt-e${index}:checked)`;
       generated.push(`${mismatched} .te-other{display:inline}`);
+      generated.push(`${mismatched} .te-help-other{display:inline}`);
       generated.push(`${mismatched} .te-choose,${mismatched} .te-ref{display:none}`);
     }
   }
@@ -1305,7 +1345,10 @@ export function renderManualAmountCard(
     `<p class="te-hint" data-preview-rule-row${submittedDescribedBy}><span data-preview-rule>${escapeHtml(ruleLabel)}</span><span aria-hidden="true" data-engagement-sep> · </span>${engagementLinks}</p>` +
     submitted +
     `<div class="te-rate-block">` +
+    `<div class="te-rate-head">` +
     `<label class="te-label" for="${inputId}">Hourly rate ($) <span class="te-optional">(optional)</span></label>` +
+    `<button type="button" class="te-reset" data-rate-reset aria-label="Reset to the inherited rate" hidden>Reset</button>` +
+    `</div>` +
     `<div class="te-control te-control-rate"><span class="te-currency" aria-hidden="true">$</span>${control}</div>` +
     `${errorMessage}` +
     `<div class="te-rate-source" data-rate-source-inset>` +
@@ -1313,11 +1356,12 @@ export function renderManualAmountCard(
     `<p class="te-source" id="${sourceId}" data-rate-source aria-live="polite">` +
     `${sourceSpans}` +
     `<span class="te-choose">Choose an engagement to see its rate.</span>` +
+    `<span class="te-setup">Add an engagement to see its rate.</span>` +
     `<span class="te-other">Choose an engagement for this client.</span>` +
     `<span class="te-live-source" data-rate-live><span class="source-title" data-rate-live-title></span> <span class="source-owner" data-rate-live-owner></span></span>` +
     `</p>` +
     `</div>` +
-    `<p class="te-hint te-rate-help" id="${helpId}" data-rate-help>Leave blank to use this rate. A rate you enter applies only to this entry. Enter 0 for $0.00.</p>` +
+    `<p class="te-hint te-rate-help" id="${helpId}" data-rate-help>${helpSpans}<span class="te-live-help" data-rate-live-help></span></p>` +
     `</div>` +
     `</div>` +
     `<div class="te-amount">` +
