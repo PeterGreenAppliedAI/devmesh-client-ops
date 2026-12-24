@@ -1148,7 +1148,7 @@ export function renderManualAmountCard(
   const engagementHelp = (engagement: (typeof options.engagements)[number]): string =>
     engagement.applicableRate === null
       ? `No rate set. Leaving the rate blank keeps this entry unpriced. ${unchangedNote} Enter 0 for $0.00.`
-      : `Leave blank to use this rate: ${pricedReference(engagement)}. Enter 0 for $0.00.`;
+      : `Leave blank to use this rate: ${pricedReference(engagement)}. Clearing the field restores that inherited rate. ${unchangedNote} Enter 0 for $0.00.`;
   const helpSpans =
     `<span class="te-help te-help-choose">${escapeHtml(helpChoose)}</span>` +
     `<span class="te-help te-help-setup">${escapeHtml(helpSetup)}</span>` +

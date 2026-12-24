@@ -217,7 +217,7 @@ const TIME_EDITOR_SCRIPT_LINES = [
   "  if(typed!==null){var typedNumber=Number(literal);if(!isFinite(typedNumber)||typedNumber<0||!inRanges(state.rates,typedNumber)){typed=null;}}",
   "  var helpText='';",
   "  if(literal===''){",
-  "    if(ref!==null){helpText='Leave blank to use this rate: '+reference+'. Clear the field to restore this rate. '+zero;}",
+  "    if(ref!==null){helpText='Leave blank to use this rate: '+reference+'. Clear the field to restore this rate. '+unchanged+' '+zero;}",
   "    else if(chosen!==null&&chosen.value!==''){helpText='No rate set. Leaving the rate blank keeps this entry unpriced. '+unchanged+' '+zero;}",
   "    else if(setup){helpText='An inherited rate is unavailable until an engagement is added and selected. '+unchanged+' '+zero;}",
   "    else{helpText='Choose an engagement to see its applicable rate. '+unchanged+' '+zero;}",
