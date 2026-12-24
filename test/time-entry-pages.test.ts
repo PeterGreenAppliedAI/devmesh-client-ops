@@ -879,12 +879,10 @@ describe("manual rate separation", () => {
       const initialHelp = await helpOf();
       assert.match(initialHelp, /Leave blank to use this rate: Engagement rate · \$200\.00 per hour from Annual Advisory Retainer\./u, "the help explains blank inheritance and names the applicable reference after initialization");
       assert.ok(initialHelp.includes("Enter 0 for $0.00."), "the help explains an explicit zero after initialization");
-      assert.equal(
-        (await form.locator("[data-rate-live-help]").innerText()).replace(/\s+/g, " ").trim(),
-        (await form.locator("[data-rate-live-help]").innerText()).replace(/\s+/g, " ").trim(),
-        "the live help names the applicable reference",
+      assert.ok(
+        initialHelp.includes("A rate you enter applies only to this entry and leaves the engagement and client rates unchanged."),
+        "the visible associated help explains the entry-only effect before an override is typed",
       );
-      assert.ok(initialHelp.includes("Enter 0 for $0.00."), "the help explains an explicit zero after initialization");
       const helpBelowInset = await form.locator('[data-rate-help]').evaluate((node) => {
         const inset = node.ownerDocument.querySelector("[data-rate-source-inset]");
         if (inset === null) return false;
@@ -1120,6 +1118,10 @@ describe("manual rate separation", () => {
     assert.ok(rate.reason.includes("Spring"), "the described source names the price owner");
     assert.match(rate.reason, /Leave blank to use this rate: Engagement rate · \$100\.00 per hour from Spring/u, "the described help explains blank inheritance and the applicable reference");
     assert.ok(rate.reason.includes("rate must be a nonnegative dollar amount with at most two decimal places."), "the rate error stays associated with the invalid space");
+    assert.ok(
+      rate.reason.includes("A rate you enter applies only to this entry and leaves the engagement and client rates unchanged."),
+      "the associated help for the refused priced entry explains the entry-only scope of a valid override",
+    );
     assert.ok(rate.reason.includes("Enter 0 for $0.00."), "the described help explains an explicit zero");
     assert.equal(namedControl(page, scope, "minutes").value, "30", "the entered minutes stay");
     assert.equal(namedControl(page, scope, "description").value, "Planning", "the entered description stays");
