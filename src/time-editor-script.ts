@@ -489,7 +489,7 @@ const TIME_EDITOR_SCRIPT_LINES = [
   "      if(eo.value===''||eo.getAttribute('data-unavailable')!==null){continue;}",
   "      var engOwned=clientId!==''&&eo.getAttribute('data-client')===clientId;",
   "      var engSubmitted=eo.getAttribute('data-submitted')!==null&&eo.value===engSel.value;",
-  "      var engOk=engOwned||(engSubmitted&&source==='init');",
+  "      var engOk=engOwned||(engSubmitted&&(source==='init'||source==='project'));",
   "      eo.disabled=!engOk;",
   "      eo.hidden=!engOk;",
   "    }",
