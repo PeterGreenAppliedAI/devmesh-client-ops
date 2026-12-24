@@ -1136,14 +1136,23 @@ export function renderManualAmountCard(
     .map((engagement, index) =>
       richLink(
         `/engagements/${encodeURIComponent(engagement.id)}`,
-        `class="ui-link te-link-e${index}"${dataAttr("data-engagement-link", engagement.id)}`,
+        `ui-link te-link te-link-e${index}`,
         escapeHtml(engagement.label),
+        dataAttr("data-engagement-link", engagement.id),
       ),
     )
     .join("");
-  const generated: string[] = [".te-pre{display:none}"];
-  const scope = `form.te-editor-manual[data-mode="manual"]:not([data-saved-manual]):not([data-live="true"])`;
-  generated.push(`${scope} .te-link-e{display:none}`);
+  const generated: string[] = [];
+  const manualScope = `form.te-editor-manual[data-mode="manual"]:not([data-saved-manual])`;
+  const scope = `${manualScope}:not([data-live="true"])`;
+  // The rounding-rule row's engagement link and separator stay hidden in both
+  // rendering modes until a compatible client and engagement pair is selected,
+  // so the live editor prefills the selected engagement's link just as the
+  // scriptless correction shows only the checked pair's.
+  generated.push(`${manualScope} .te-link,${manualScope} [data-engagement-sep]{display:none}`);
+  // Scriptless default: every prerequisite span is hidden and the container is
+  // revealed by the scoped selection rules below. A live editor leaves the
+  // spans to their own `hidden` attributes, which paintEngagement updates.
   generated.push(`${scope} .te-pre{display:none}`);
   generated.push(`${scope} .te-pre-empty[hidden],${scope} .te-pre[hidden]{display:none}`);
   const allEngagements = options.engagements.map((_, index) => `.te-opt-e${index}:checked`).join(",");
@@ -1181,7 +1190,6 @@ export function renderManualAmountCard(
   for (const [index, client] of options.clients.entries()) {
     const count = options.engagements.filter((engagement) => engagement.clientId === client.id).length;
     const clientChecked = `:has(.te-opt-c${index}:checked)`;
-    generated.push(`${scope}${clientChecked}:has(.te-opt-e:checked) .te-pre-c${index}{display:none}`);
     generated.push(`${scope}${clientChecked} .te-pre-c${index}{display:inline}`);
     generated.push(`${scope}${clientChecked} [data-placement-prerequisite]{display:block}`);
     if (count === 0) {
@@ -1189,13 +1197,21 @@ export function renderManualAmountCard(
     } else {
       generated.push(`${scope}${clientChecked} .te-commit{display:flex}`);
     }
+    // Each compatible numbered client and engagement pair hides its client's
+    // prompt and, with it, the whole warning container; a foreign engagement
+    // never suppresses the selected client's guidance.
+    for (const [engagementIndex, engagement] of options.engagements.entries()) {
+      if (engagement.clientId !== client.id) continue;
+      const compatiblePair = `${scope}${clientChecked}:has(.te-opt-e${engagementIndex}:checked)`;
+      generated.push(`${compatiblePair} .te-pre-c${index}{display:none}`);
+      generated.push(`${compatiblePair} [data-placement-prerequisite]{display:none}`);
+    }
   }
   for (const [index, engagement] of options.engagements.entries()) {
     const owner = clientIndex.get(engagement.clientId);
     if (owner === undefined) continue;
-    generated.push(
-      `${scope}:has(.te-opt-c${owner}:checked):has(.te-opt-e${index}:checked) .te-link-e${index}{display:inline}`,
-    );
+    const matched = `${manualScope}:has(.te-opt-c${owner}:checked):has(.te-opt-e${index}:checked)`;
+    generated.push(`${matched} .te-link-e${index},${matched} [data-engagement-sep]{display:inline}`);
   }
   for (const [index, engagement] of options.engagements.entries()) {
     const owner = clientIndex.get(engagement.clientId);
