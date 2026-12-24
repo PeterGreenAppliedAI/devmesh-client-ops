@@ -617,34 +617,21 @@ function committedEntry(input: EditorInput, entry: TimeEntryView): TimeEntryView
  */
 function savedRatePricing(input: EditorInput, entry: TimeEntryView): SavedRatePricing {
   const snapshotEntry = committedEntry(input, entry);
-  if (snapshotEntry.source !== "manual") {
-    return {
-      manual: false,
-      unpricedManual: false,
-      editableRate: snapshotEntry.rate === null ? "" : String(snapshotEntry.rate),
-      currentRate: null,
-      currentPriceText: "",
-      currentPriceLabel: "",
-      engagementId: "",
-      engagementLabel: "",
-      currentRateSource: null,
-      currentRateSourceLabel: "",
-      historicalRate: snapshotEntry.rate,
-      keepsRecordedRate: false,
-      recordedGuidance: false,
-      committedExplicit: snapshotEntry.rate,
-      committedInherited: null,
-      historicalInherited: false,
-    };
-  }
-  const inherited = snapshotEntry.rateInherited === true;
-  const explicit = !inherited && snapshotEntry.rate !== null ? snapshotEntry.rate : null;
+  const manual = snapshotEntry.source === "manual";
+  const inherited = manual && snapshotEntry.rateInherited === true;
+  const explicit = manual
+    ? (!inherited && snapshotEntry.rate !== null ? snapshotEntry.rate : null)
+    : snapshotEntry.rate;
   const options = placementOptions(input.snapshot);
+  // The committed entry's own ids select the current reference even when the
+  // supplied view is a projected fixture, so the engagement and client price
+  // stay independent of the current placement renderer.
   const engagement = options.engagements.find(
-    (candidate) => candidate.id === entry.engagementId && candidate.clientId === entry.clientId,
+    (candidate) =>
+      candidate.id === snapshotEntry.engagementId && candidate.clientId === snapshotEntry.clientId,
   );
   const currentRate = engagement === undefined ? null : engagement.applicableRate;
-  const keepsRecordedRate = keepsRecordedHistoricalRate(snapshotEntry);
+  const keepsRecordedRate = manual && keepsRecordedHistoricalRate(snapshotEntry);
   // A saved editor always submits its other controls beside the rate control,
   // so the edit adapter preserves the recorded basis for any blank rate the
   // editor can produce. The source inset describes that recorded price only
@@ -654,8 +641,8 @@ function savedRatePricing(input: EditorInput, entry: TimeEntryView): SavedRatePr
   const recordedGuidance =
     keepsRecordedRate && snapshotEntry.rate !== null && snapshotEntry.rate > MAX_HOURLY_RATE;
   return {
-    manual: true,
-    unpricedManual: !inherited && explicit === null,
+    manual,
+    unpricedManual: manual && !inherited && explicit === null,
     editableRate: explicit === null ? "" : String(explicit),
     currentRate,
     currentPriceText: currentRate === null ? "" : String(currentRate),
@@ -770,20 +757,6 @@ function renderRateField(input: EditorInput, pricing: SavedRatePricing): string 
   const errors = input.errors ?? [];
   const values = input.values ?? {};
   const rate = valueOf(values, "rate", pricing.editableRate);
-  if (!pricing.manual) {
-    const error = controlErrors(prefix, "rate", errors);
-    const control =
-      `<input id="${escapeHtml(controlId(prefix, "rate"))}" type="number" name="rate" value="${escapeHtml(rate)}" min="0" step="0.01" inputmode="decimal" data-field="rate" data-rate-input${error.attrs}>`;
-    return (
-      `<div class="te-field te-rate">` +
-      `<label class="te-label" for="${escapeHtml(controlId(prefix, "rate"))}">Hourly rate ($)</label>` +
-      `<div class="te-control">${control}` +
-      `<button type="button" class="te-reset" data-rate-reset aria-label="Reset rate to the saved rate">Reset</button></div>` +
-      `${error.message}` +
-      `<p class="te-hint" data-rate-hint>Rate is the saved rate for this entry. Changes here apply only to this entry.</p>` +
-      `</div>`
-    );
-  }
   const inputId = controlId(prefix, "rate");
   const sourceId = escapeHtml(controlId(prefix, "rate-source"));
   const helpId = escapeHtml(controlId(prefix, "rate-help"));
@@ -811,21 +784,72 @@ function renderRateField(input: EditorInput, pricing: SavedRatePricing): string 
     : priced
       ? escapeHtml(pricing.currentRateSourceLabel)
       : "";
-  const help = recorded
-    ? `Leave blank to keep this entry's recorded rate of ${priceLabel(pricing.historicalRate as number)} per hour when you save. A rate you enter applies only to this entry. Enter 0 for $0.00.`
-    : keptRate
-      ? `Leave blank to keep this entry's recorded rate of ${priceLabel(pricing.historicalRate as number)} per hour when you save. The current rate shown above is only a reference. A rate you enter applies only to this entry. Enter 0 for $0.00.`
-      : pricing.keepsRecordedRate
-        ? "Leave blank to keep this entry unpriced when you save. The current rate shown above is only a reference. A rate you enter applies only to this entry. Enter 0 for $0.00."
-        : priced
-      ? "Leave blank to use the current rate when you save. A rate you enter applies only to this entry. Enter 0 for $0.00."
-      : "No current rate is set for this engagement, so a blank rate leaves this entry unpriced. A rate you enter applies only to this entry. Enter 0 for $0.00.";
+  const referenceText = priced
+    ? `${pricing.currentRateSource === "client" ? "Client rate" : "Engagement rate"} · ${priceLabel(pricing.currentRate as number)} per hour from ${pricing.currentRateSourceLabel}`
+    : "";
+  // The saved numeric rate of one entry, shown beside the current reference so
+  // the two prices stay readable as independent facts: an explicit manual
+  // override names itself as entry-specific, a non-manual record names the
+  // amount it saves at or its unpriced state, and equality is described as an
+  // amount only, never as an inferred origin.
+  const savedNumeric = pricing.manual
+    ? (pricing.historicalInherited ? null : pricing.historicalRate)
+    : pricing.historicalRate;
+  let savedReadout = "";
+  if (!pricing.manual) {
+    if (pricing.historicalRate === null) {
+      savedReadout = "Saved on this entry: unpriced.";
+    } else if (
+      pricing.currentRate !== null
+      && priceLabel(pricing.historicalRate) === priceLabel(pricing.currentRate)
+    ) {
+      savedReadout = `Saved on this entry: ${priceLabel(pricing.historicalRate)} per hour, the same amount as the current rate.`;
+    } else {
+      savedReadout = `Saved on this entry: ${priceLabel(pricing.historicalRate)} per hour.`;
+    }
+  } else if (savedNumeric !== null) {
+    savedReadout = `Saved on this entry: ${priceLabel(savedNumeric)} per hour; changes apply only to this entry.`;
+  }
+  const savedParagraph = savedReadout === ""
+    ? ""
+    : `<p class="te-hint te-rate-saved" data-rate-saved-readout>${escapeHtml(savedReadout)}</p>`;
+  let help: string;
+  if (pricing.manual) {
+    help = recorded
+      ? `Leave blank to keep this entry's recorded rate of ${priceLabel(pricing.historicalRate as number)} per hour when you save. A rate you enter applies only to this entry. Enter 0 for $0.00.`
+      : keptRate
+        ? `Leave blank to keep this entry's recorded rate of ${priceLabel(pricing.historicalRate as number)} per hour when you save. The current rate shown above is only a reference. A rate you enter applies only to this entry. Enter 0 for $0.00.`
+        : pricing.keepsRecordedRate
+          ? "Leave blank to keep this entry unpriced when you save. The current rate shown above is only a reference. A rate you enter applies only to this entry. Enter 0 for $0.00."
+          : priced
+            ? (savedNumeric === null
+                ? "Leave blank to use the current rate when you save. A rate you enter applies only to this entry. Enter 0 for $0.00."
+                : `Leave blank to use the current rate when you save. This entry saves at ${priceLabel(savedNumeric)} per hour; changes here apply only to this entry. Enter 0 for $0.00.`)
+            : "No current rate is set for this engagement, so a blank rate leaves this entry unpriced. A rate you enter applies only to this entry. Enter 0 for $0.00.";
+  } else {
+    const savedClause = pricing.historicalRate === null
+      ? "The saved rate is unset."
+      : `The saved rate is ${priceLabel(pricing.historicalRate)} per hour.`;
+    const currentClause = priced
+      ? ` The current rate is ${referenceText}.`
+      : " The current rate is unavailable, so a blank rate leaves this entry unpriced.";
+    help = `Leave blank to leave this entry unpriced when you save. ${savedClause}${currentClause} A rate you enter applies only to this entry. Enter 0 for $0.00.`;
+  }
+  const settings: RateLimits = input.snapshot.settings ?? {};
+  const typedLimits = rateIntervals(settings, pricing.historicalRate);
+  const resetEligible = !pricing.manual && priced && pricing.currentRate !== null
+    && withinLimits(typedLimits, pricing.currentRate);
+  const resetControl = resetEligible
+    ? `<button type="button" class="te-reset" data-rate-reset hidden aria-label="${escapeHtml(`Reset rate to ${referenceText}`)}">Reset</button>` +
+      `<span class="te-rate-reference" data-rate-reset-reference>${escapeHtml(`Resets to ${referenceText}`)}</span>`
+    : "";
   return (
     `<div class="te-field te-rate te-wide">` +
     `<div class="te-rate-block">` +
     `<label class="te-label" for="${escapeHtml(inputId)}">Hourly rate ($) <span class="te-optional">(optional)</span></label>` +
-    `<div class="te-control te-control-rate"><span class="te-currency" aria-hidden="true">$</span>${control}</div>` +
+    `<div class="te-control te-control-rate"><span class="te-currency" aria-hidden="true">$</span>${control}${resetControl}</div>` +
     errorMessage +
+    savedParagraph +
     `<div class="te-rate-source" data-rate-source-inset>${RATE_SOURCE_ICON}` +
     `<p class="te-source" id="${sourceId}" data-rate-source aria-live="polite">` +
     `<span class="source-title" data-rate-source-title>${sourceTitle}</span> ` +
@@ -859,20 +883,31 @@ export function renderAmountCard(
   rateDefault = "",
   commit = "",
 ): string {
+  void mode;
+  void rateDefault;
   const prefix = input.prefix;
   const ruleLabel = ROUNDING_RULE_LABELS[scope.rule] ?? scope.rule;
   const minutes = scope.minutes;
   const settings: RateLimits = input.snapshot.settings ?? {};
-  const committed = input.entry === undefined ? undefined : committedEntry(input, input.entry);
-  const rates = rateIntervals(settings, committed === undefined ? null : committed.rate);
-  const submittedRate = input.values?.["rate"];
+  const values = input.values ?? {};
+  const pricing = input.entry === undefined ? undefined : savedRatePricing(input, input.entry);
+  const readout = input.entry === undefined || pricing === undefined
+    ? undefined
+    : savedRateReadout(input.entry, pricing, values, settings);
+  const limits = input.entry === undefined || pricing === undefined
+    ? { minutes: minuteIntervals(), rates: rateIntervals(settings), inherited: rateIntervals({}), spelling: "" }
+    : savedEditorLimits(input, input.entry, pricing);
+  const effectiveRate = readout === undefined ? scope.rate : readout.effectiveRate;
+  const rateInvalid = readout === undefined
+    ? values["rate"] !== undefined && values["rate"] !== "" && scope.rate === null
+    : readout.rateInvalid;
   const decision = previewDecision({
     rule: scope.rule,
     minutes,
-    minutesIntervals: minuteIntervals(committed?.minutes),
-    price: scope.rate,
-    priceInvalid: submittedRate !== undefined && submittedRate !== "" && scope.rate === null,
-    priceIntervals: rates,
+    minutesIntervals: limits.minutes,
+    price: effectiveRate,
+    priceInvalid: rateInvalid,
+    priceIntervals: readout === undefined ? limits.rates : readout.rateIntervals,
   });
   const hours = decision.hours;
   const separator = `<span aria-hidden="true"> · </span>`;
@@ -886,11 +921,8 @@ export function renderAmountCard(
     : decision.state === "unpriced"
       ? "No hourly rate"
       : "—";
-  const savedPricingHint = "Rate copied from the engagement. Changes here apply only to this entry.";
-  const error = controlErrors(prefix, "rate", input.errors ?? []);
-  const rate = valueOf(input.values ?? {}, "rate", rateDefault);
-  const rateControl =
-    `<input id="${escapeHtml(controlId(prefix, "rate"))}" type="number" name="rate" value="${escapeHtml(rate)}" min="0" step="0.01" inputmode="decimal" data-field="rate" data-rate-input${error.attrs}>`;
+  const rateField = pricing === undefined ? "" : renderRateField(input, pricing);
+  const rateAttrs = pricing === undefined ? "" : savedRateAttributes(pricing, values);
   return (
     `<aside class="te-estimate panel" aria-label="Entry amount">` +
     `<div class="te-pane-title"><h2>${icon("memo")}<span>Entry amount</span></h2></div>` +
@@ -901,11 +933,7 @@ export function renderAmountCard(
     `<div><span>Rounded</span><b data-preview-hours>${escapeHtml(previewHoursText(decision))}</b></div>` +
     `</div>` +
     `<p class="te-hint"><span data-preview-rule>${escapeHtml(ruleLabel)}</span>${engagement}</p>` +
-    `<label class="te-label" for="${escapeHtml(controlId(prefix, "rate"))}">Hourly rate ($)</label>` +
-    `<div class="te-control">${rateControl}` +
-    `<button type="button" class="te-reset" data-rate-reset aria-label="${escapeHtml(mode === "manual" ? "Reset rate to the engagement rate" : "Reset rate to the saved rate")}">Reset</button></div>` +
-    `${error.message}` +
-    `<p class="te-hint" data-pricing-hint>${escapeHtml(savedPricingHint)}</p>` +
+    rateField +
     `</div>` +
     `<div class="te-amount">` +
     `<span data-preview-multiplier>${escapeHtml(multiplier)}</span>` +
@@ -1699,27 +1727,17 @@ export function renderTimerDraftEditor(input: EditorInput): string {
   const entry = input.entry;
   if (entry === undefined) return "";
   const prefix = input.prefix;
-  const errors = input.errors ?? [];
   const values = input.values ?? {};
-  const options = placementOptions(input.snapshot);
-  const engagement = options.engagements.find((candidate) => candidate.id === entry.engagementId);
+  const pricing = savedRatePricing(input, entry);
+  const settings: RateLimits = input.snapshot.settings ?? {};
+  const readout = savedRateReadout(entry, pricing, values, settings);
+  const defaultRate = readout.defaultRate;
   const rule: RoundingRule = entry.roundingRule;
-  const defaultRate = entry.rate === null ? "" : String(entry.rate);
-  const submittedRate = values["rate"];
-  const effectiveRate = submittedRate === undefined
-    ? entry.rate
-    : parsedRateText(submittedRate);
   const submittedMinutes = values["minutes"];
   const minutes = submittedMinutes === undefined
     ? entry.minutes
     : parsedMinutesText(submittedMinutes);
-  const committed = committedEntry(input, entry);
-  const limits: EditorLimits = {
-    minutes: minuteIntervals(committed.minutes),
-    rates: rateIntervals(input.snapshot.settings ?? {}, committed.rate),
-    inherited: rateIntervals({}),
-    spelling: committed.rate === null ? "" : String(committed.rate),
-  };
+  const limits = savedEditorLimits(input, entry, pricing);
   const session = renderTimerSessionControls(input, entry);
   const placement = renderSavedPlacement(input, entry);
   const editable = renderEditableFields(input, "timer");
@@ -1735,14 +1753,15 @@ export function renderTimerDraftEditor(input: EditorInput): string {
     {
       minutes,
       rule,
-      rate: effectiveRate,
-      ...(engagement === undefined ? {} : { engagementId: engagement.id, engagementName: engagement.label }),
+      rate: readout.effectiveRate,
+      ...(pricing.engagementId === "" ? {} : { engagementId: pricing.engagementId, engagementName: pricing.engagementLabel }),
     },
     defaultRate,
     commit,
   );
+  const rateAttrs = savedRateAttributes(pricing, values);
   return (
-    `<form method="post" action="${escapeHtml(entryEditTarget(entry.id))}" class="te-editor te-editor-timer" data-form data-time-editor data-mode="timer"${dataAttr("data-instance", prefix)}${dataAttr("data-rule", rule)}${dataAttr("data-default-rate", defaultRate)}${limitAttributes(limits)} novalidate>` +
+    `<form method="post" action="${escapeHtml(entryEditTarget(entry.id))}" class="te-editor te-editor-timer" data-form data-time-editor data-mode="timer"${dataAttr("data-instance", prefix)}${dataAttr("data-rule", rule)}${dataAttr("data-default-rate", defaultRate)}${rateAttrs}${limitAttributes(limits)} novalidate>` +
     hiddenField("id", entry.id) +
     renderSummary(input) +
     `<div class="te-ledger">` +
@@ -1765,8 +1784,8 @@ export function renderTimerDraftEditor(input: EditorInput): string {
  * from the submitted basis rather than the historical opening basis.
  */
 function savedRateAttributes(pricing: SavedRatePricing, values: Readonly<Record<string, string>>): string {
-  if (!pricing.manual) return "";
   return (
+    dataAttr("data-rate-saved", pricing.historicalRate === null ? "" : String(pricing.historicalRate)) +
     dataAttr("data-rate-historical", pricing.historicalRate === null ? "" : String(pricing.historicalRate)) +
     dataAttr("data-rate-current", pricing.currentRate === null ? "" : String(pricing.currentRate)) +
     // Marked where the editor is rendered: a blank rate from this editor keeps
@@ -1775,6 +1794,7 @@ function savedRateAttributes(pricing: SavedRatePricing, values: Readonly<Record<
     // decision from the previously submitted controls.
     dataAttr("data-rate-preserves-recorded", pricing.keepsRecordedRate ? "true" : "false") +
     dataAttr("data-rate-historical-inherited", pricing.historicalInherited ? "true" : "false") +
+    (pricing.manual ? " data-rate-manual" : "") +
     (values["rate"] === undefined ? "" : dataAttr("data-rate-submitted", "true"))
   );
 }
