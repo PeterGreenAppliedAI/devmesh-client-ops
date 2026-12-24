@@ -257,12 +257,12 @@ function incompatibleProjectMessage(
   owner: { readonly label: string },
   engagement: { readonly label: string },
 ): string {
-  return `${project.label} belongs to ${owner.label}, not ${engagement.label}. Choose another project or select Engagement only.`;
+  return `${project.label} belongs to ${owner.label}, not ${engagement.label}. Choose another project or select Unassigned.`;
 }
 
 /** The reason and remedy an unavailable submitted project reports, verbatim. */
 function unavailableProjectMessage(unavailable: UnavailableChoice): string {
-  return `${unavailable.name} is unavailable. Choose another project or select Engagement only.`;
+  return `${unavailable.name} is unavailable. Choose another project or select Unassigned.`;
 }
 
 /** The reason and remedy an unavailable submitted engagement reports, verbatim. */
@@ -324,12 +324,15 @@ function renderPlacementMarkup(
     const retainedProject =
       unavailable?.project === undefined ? "" : unavailableChoiceOption(unavailable.project);
     const projectOptions = [
-      `<option value=""${selection.projectId === "" ? " selected" : ""}>Engagement only</option>`,
+      `<option value=""${selection.projectId === "" ? " selected" : ""}>Unassigned</option>`,
       retainedProject,
-      ...options.projects.map((project) => {
+      ...options.projects.map((project, index) => {
         const conflicted = conflict !== undefined && conflict.projectId === project.id;
         const conflictAttr = conflicted ? dataAttr("data-conflict", conflict.message) : "";
-        return `<option value="${escapeHtml(project.id)}"${dataAttr("data-engagement", project.engagementId)}${dataAttr("data-client", project.clientId)}${dataAttr("data-name", project.label)}${conflictAttr}${project.id === selection.projectId ? " selected" : ""}>${escapeHtml(project.label)}</option>`;
+        const projectClass = conflicted
+          ? ""
+          : ` class="te-opt-p${index}${project.id === selection.projectId ? ` te-sel-p${index}` : ""}"`;
+        return `<option value="${escapeHtml(project.id)}"${projectClass}${dataAttr("data-engagement", project.engagementId)}${dataAttr("data-client", project.clientId)}${dataAttr("data-name", project.label)}${conflictAttr}${project.id === selection.projectId ? " selected" : ""}>${escapeHtml(project.label)}</option>`;
       }),
     ].join("");
     const clientControl =
@@ -338,22 +341,27 @@ function renderPlacementMarkup(
       `<select id="${escapeHtml(controlId(prefix, "engagementId"))}" name="engagementId" data-placement-select="engagement" required>${engagementOptions}</select>`;
     const projectControl =
       `<select id="${escapeHtml(controlId(prefix, "projectId"))}" name="projectId" data-placement-select="project">${projectOptions}</select>`;
-    const chosenClient = options.clients.find((client) => client.id === selection.clientId);
-    const visibleEngagements = options.engagements.filter((engagement) => engagement.clientId === selection.clientId);
-    let prerequisite = "";
-    if (selection.clientId !== "") {
-      if (visibleEngagements.length === 0) {
-        prerequisite = `Add an engagement for ${chosenClient?.name ?? selection.clientId} before logging this time.`;
-      } else if (visibleEngagements.length > 1 && selection.engagementId === "") {
-        prerequisite = `Choose an engagement for ${chosenClient?.name ?? selection.clientId}.`;
-      }
-    }
+    const needsChoice = selection.engagementId === "";
+    const prerequisiteSpans = options.clients.map((client) => {
+      const clientEngagements = options.engagements.filter((engagement) => engagement.clientId === client.id);
+      const active = client.id === selection.clientId && needsChoice;
+      const setupLink = link(
+        `/clients/${encodeURIComponent(client.id)}/engagements/new`,
+        "Add engagement",
+        "ui-link",
+      );
+      const body = clientEngagements.length === 0
+        ? `Add an engagement for ${escapeHtml(client.label)} before logging this time. ${setupLink}`
+        : `Choose an engagement for ${escapeHtml(client.label)}.`;
+      return `<span class="te-pre te-pre-c${clientIndex.get(client.id)}" data-prereq-for="${escapeHtml(client.id)}"${active ? "" : " hidden"}>${body}</span>`;
+    });
+    const emptyPrereq = `<span class="te-pre te-pre-empty" data-prereq-empty${selection.clientId === "" ? "" : " hidden"}>Choose a client to set the placement.</span>`;
     return (
       `<div class="te-placement" data-placement-group>` +
-      labelled(prefix, "clientId", "Client", clientControl, errors, "te-field te-wide") +
-      labelled(prefix, "engagementId", "Engagement", engagementControl, errors, "te-field te-placement-field") +
+      labelled(prefix, "clientId", "Client (required)", clientControl, errors, "te-field te-wide") +
+      labelled(prefix, "engagementId", "Engagement (required)", engagementControl, errors, "te-field te-placement-field") +
       labelled(prefix, "projectId", "Project", projectControl, errors, "te-field te-placement-field", true) +
-      `<p class="te-prerequisite te-wide" data-placement-prerequisite${prerequisite === "" ? " hidden" : ""}>${escapeHtml(prerequisite)}</p>` +
+      `<p class="te-prerequisite te-wide" data-placement-prerequisite>${emptyPrereq}${prerequisiteSpans.join("")}</p>` +
       `</div>`
     );
   }
@@ -1124,8 +1132,20 @@ export function renderManualAmountCard(
         `<span class="source-owner">${escapeHtml(engagement.rateSourceLabel ?? engagement.label)}</span></span>`,
     )
     .join("");
-  const generated: string[] = [];
+  const engagementLinks = options.engagements
+    .map((engagement, index) =>
+      richLink(
+        `/engagements/${encodeURIComponent(engagement.id)}`,
+        `class="ui-link te-link-e${index}"${dataAttr("data-engagement-link", engagement.id)}`,
+        escapeHtml(engagement.label),
+      ),
+    )
+    .join("");
+  const generated: string[] = [".te-pre{display:none}"];
   const scope = `form.te-editor-manual[data-mode="manual"]:not([data-saved-manual]):not([data-live="true"])`;
+  generated.push(`${scope} .te-link-e{display:none}`);
+  generated.push(`${scope} .te-pre{display:none}`);
+  generated.push(`${scope} .te-pre-empty[hidden],${scope} .te-pre[hidden]{display:none}`);
   const allEngagements = options.engagements.map((_, index) => `.te-opt-e${index}:checked`).join(",");
   const noneChecked = options.engagements.length === 0 ? "" : `:not(:has(${allEngagements}))`;
   for (const [index] of options.clients.entries()) {
@@ -1138,6 +1158,45 @@ export function renderManualAmountCard(
   const noClient = options.clients.map((_, index) => `:not(:has(.te-opt-c${index}:checked))`).join("");
   generated.push(`${scope}${noClient} .te-choose{display:inline}`);
   generated.push(`${scope}${noClient} .te-ref,${scope}${noClient} .te-other{display:none}`);
+  generated.push(`${scope}${noClient} .te-pre-empty{display:inline}`);
+  // Client-scoped choices: only the selected client's engagements are visible,
+  // and only the compatible engagement's projects are visible, so changing a
+  // parent exposes its replacements without JavaScript. Retained conflicting
+  // and unavailable choices carry no ordinary option marker and stay visible.
+  for (const [index, engagement] of options.engagements.entries()) {
+    const owner = clientIndex.get(engagement.clientId);
+    if (owner === undefined) continue;
+    generated.push(`${scope}:not(:has(.te-opt-c${owner}:checked)) .te-opt-e${index}{display:none}`);
+  }
+  for (const [index, project] of options.projects.entries()) {
+    const owner = options.engagements.findIndex((engagement) => engagement.id === project.engagementId);
+    if (owner === -1) continue;
+    generated.push(`${scope}:not(:has(.te-opt-e${owner}:checked)) .te-opt-p${index}{display:none}`);
+  }
+  // Client-specific prerequisite guidance and setup link: the empty-client
+  // prompt when no client is chosen, the selected client's own prompt while its
+  // engagement is empty, and no prompt once a compatible pair is selected.
+  generated.push(`${scope}${noClient} [data-placement-prerequisite]{display:block}`);
+  generated.push(`${scope}${noClient} .te-commit{display:none}`);
+  for (const [index, client] of options.clients.entries()) {
+    const count = options.engagements.filter((engagement) => engagement.clientId === client.id).length;
+    const clientChecked = `:has(.te-opt-c${index}:checked)`;
+    generated.push(`${scope}${clientChecked}:has(.te-opt-e:checked) .te-pre-c${index}{display:none}`);
+    generated.push(`${scope}${clientChecked} .te-pre-c${index}{display:inline}`);
+    generated.push(`${scope}${clientChecked} [data-placement-prerequisite]{display:block}`);
+    if (count === 0) {
+      generated.push(`${scope}${clientChecked} .te-commit{display:none}`);
+    } else {
+      generated.push(`${scope}${clientChecked} .te-commit{display:flex}`);
+    }
+  }
+  for (const [index, engagement] of options.engagements.entries()) {
+    const owner = clientIndex.get(engagement.clientId);
+    if (owner === undefined) continue;
+    generated.push(
+      `${scope}:has(.te-opt-c${owner}:checked):has(.te-opt-e${index}:checked) .te-link-e${index}{display:inline}`,
+    );
+  }
   for (const [index, engagement] of options.engagements.entries()) {
     const owner = clientIndex.get(engagement.clientId);
     if (owner === undefined) continue;
@@ -1226,7 +1285,7 @@ export function renderManualAmountCard(
     icon("arrow") +
     `<div><span>Rounded</span><b data-preview-hours>${escapeHtml(previewHoursText(decision))}</b></div>` +
     `</div>` +
-    `<p class="te-hint"${submittedDescribedBy}><span data-preview-rule>${escapeHtml(ruleLabel)}</span></p>` +
+    `<p class="te-hint" data-preview-rule-row${submittedDescribedBy}><span data-preview-rule>${escapeHtml(ruleLabel)}</span><span aria-hidden="true" data-engagement-sep> · </span>${engagementLinks}</p>` +
     submitted +
     `<div class="te-rate-block">` +
     `<label class="te-label" for="${inputId}">Hourly rate ($) <span class="te-optional">(optional)</span></label>` +

@@ -851,15 +851,11 @@ describe("manual rate separation", () => {
         };
       });
       assert.ok(divider !== null, "the manual form renders one placement group");
-      assert.equal(divider.borderStyle, "solid", "the placement group draws a solid bottom border");
-      assert.ok(computedPixel(divider.borderWidth, "placement bottom border") >= 1, "the bottom border has a visible width");
-      assert.ok(computedColorAlpha(divider.borderColor) > 0, "the bottom border is painted in a visible colour");
-      assert.ok(computedPixel(divider.bottomPadding, "placement bottom padding") > 0, "the border clears the controls above it");
+      assert.equal(computedPixel(divider.borderWidth, "placement bottom border"), 0, "the placement group draws no separate divider");
       assert.ok(Math.abs(divider.left - divider.panelLeft) <= 1.5, "the placement group spans the panel's width on the left");
       assert.ok(Math.abs(divider.right - divider.panelRight) <= 1.5, "the placement group spans the panel's width on the right");
-      assert.ok(divider.borderTop > divider.controlsBottom, "the border sits below the placement controls");
-      assert.ok(divider.borderTop <= divider.dateTop, "the border sits above the Date field");
-      assert.ok(divider.borderTop <= divider.minutesTop, "the border sits above the Minutes field");
+      assert.ok(divider.controlsBottom <= divider.dateTop, "the Date field follows the placement controls in the same field grid");
+      assert.ok(divider.controlsBottom <= divider.minutesTop, "the Minutes field follows the placement controls in the same field grid");
       const card = await readAmountCard(browser);
       assert.equal(card.rate, "", "the rate box starts empty");
       assert.equal(card.rule, "Nearest half hour", "the retainer's rounding rule is named");
@@ -2069,7 +2065,7 @@ describe("manual time-entry corrections", () => {
     assert.equal(project.invalid, true, "Project is marked invalid");
     assert.equal(
       project.reason,
-      "Website Refresh is unavailable. Choose another project or select Engagement only.",
+      "Website Refresh is unavailable. Choose another project or select Unassigned.",
       "the reason and remedy are associated with Project",
     );
     assert.equal(placementChoice(page, scope, "client").label, "Northwind Advisory");
@@ -2079,7 +2075,7 @@ describe("manual time-entry corrections", () => {
     assert.deepEqual(
       placementOptionsOf(page, scope, "project").map((option) => [option.value, option.label, option.selectable]),
       [
-        ["", "Engagement only", true],
+        ["", "Unassigned", true],
         ["project-1", "Website Refresh (unavailable)", true],
         ["project-2", "Review", true],
       ],
@@ -2111,7 +2107,7 @@ describe("manual time-entry corrections", () => {
       assert.equal(placementChoice(againPage, againScope, "project").value, "project-1");
       assert.equal(
         namedControl(againPage, againScope, "projectId").reason,
-        "Website Refresh is unavailable. Choose another project or select Engagement only.",
+        "Website Refresh is unavailable. Choose another project or select Unassigned.",
         "the unavailable choice stays identified",
       );
     }
@@ -2133,7 +2129,7 @@ describe("manual time-entry corrections", () => {
       assert.equal(resolved.state.selected.project, choice);
       assert.equal(resolved.state.projectReason, "", "the obsolete explanation is removed on replacement");
       const saved = await send(fresh.base, { method: "POST", path: resolved.serialized.action, form: resolved.serialized.controls });
-      assert.equal(saved.status, 303, `${choice === "" ? "Engagement only" : "Review"} saves the correction`);
+      assert.equal(saved.status, 303, `${choice === "" ? "Unassigned" : "Review"} saves the correction`);
       const entries = fresh.store.snapshot().timeEntries ?? [];
       assert.equal(entries.length, 1, "exactly one entry is committed");
       assert.equal(entries[0]!.projectId, choice === "" ? undefined : "project-2");
@@ -2156,7 +2152,7 @@ describe("manual time-entry corrections", () => {
       assert.equal(resolved.serialized.controls.engagementId, "engagement-1");
       assert.equal(resolved.state.selected.project, choice);
       const saved = await send(fresh.base, { method: "POST", path: resolved.serialized.action, form: resolved.serialized.controls });
-      assert.equal(saved.status, 303, `${choice === "" ? "Engagement only" : "Review"} saves the scriptless correction`);
+      assert.equal(saved.status, 303, `${choice === "" ? "Unassigned" : "Review"} saves the scriptless correction`);
       const entries = fresh.store.snapshot().timeEntries ?? [];
       assert.equal(entries.length, 1, "exactly one entry is committed");
       assert.equal(entries[0]!.projectId, choice === "" ? undefined : "project-2");
@@ -2189,7 +2185,7 @@ describe("manual time-entry corrections", () => {
       "the stored project name is escaped once as text",
     );
     assert.ok(
-      archived.body.includes("Review is unavailable. Choose another project or select Engagement only."),
+      archived.body.includes("Review is unavailable. Choose another project or select Unassigned."),
       "the reason names the escaped stored project",
     );
     const unknown = await send(base, {
@@ -2361,7 +2357,7 @@ describe("manual time-entry corrections", () => {
     assert.equal(placementChoice(page, scope, "project").label, "Website Refresh");
     assert.equal(
       namedControl(page, scope, "projectId").reason,
-      "Website Refresh belongs to Spring Planning Review, not Annual Advisory Retainer. Choose another project or select Engagement only.",
+      "Website Refresh belongs to Spring Planning Review, not Annual Advisory Retainer. Choose another project or select Unassigned.",
       "the collision names both engagements",
     );
     assert.deepEqual(
@@ -2431,7 +2427,7 @@ describe("manual time-entry corrections", () => {
       });
       assert.equal(resolved.controls.projectId, replacement, "the scriptless replacement is submitted");
       const saved = await send(freshBase, { method: "POST", path: resolved.action, form: resolved.controls });
-      assert.equal(saved.status, 303, `${replacement === "" ? "Engagement only" : "Retainer Review"} saves`);
+      assert.equal(saved.status, 303, `${replacement === "" ? "Unassigned" : "Retainer Review"} saves`);
       const entry = onlyEntry(freshStore);
       assert.equal(entry.engagementId, "engagement-2");
       assert.equal(entry.projectId, replacement === "" ? undefined : replacement);
@@ -3865,7 +3861,7 @@ describe("the dedicated Time entry pages", () => {
       return { selectedChain, reviewSelectable, controls };
     });
 
-    assert.deepEqual(initialized.selectedChain, ["South", "Support", "Engagement only"], "the submitted placement is restored without inventing a project");
+    assert.deepEqual(initialized.selectedChain, ["South", "Support", "Unassigned"], "the submitted placement is restored without inventing a project");
     assert.equal(initialized.reviewSelectable, true, "every visible project stays selectable for an independent change");
     assert.equal(initialized.controls.clientId, "client-2");
     assert.equal(initialized.controls.engagementId, "engagement-2");
@@ -4033,7 +4029,7 @@ function alertText(page: Page): string {
 
 /** The reason and remedy an archived submitted project reports, verbatim. */
 const UNAVAILABLE_PROJECT_REASON =
-  "Website Refresh is unavailable. Choose another project or select Engagement only.";
+  "Website Refresh is unavailable. Choose another project or select Unassigned.";
 
 /** How many separate times one phrase is read in a piece of page text. */
 function occurrences(haystack: string, needle: string): number {

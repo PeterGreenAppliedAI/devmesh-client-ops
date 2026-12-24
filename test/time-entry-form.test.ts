@@ -277,7 +277,7 @@ describe("time-entry editor fragments", () => {
     const fresh = renderManualEditor({ snapshot, now: NOW, prefix: "solo", values: { clientId: "client-1", minutes: "60" } });
     const freshPage = new Page(fresh);
     const freshScope = editorScopeOf(freshPage);
-    assert.equal(placementName(freshPage, freshScope, "Engagement"), "Engagement");
+    assert.equal(placementName(freshPage, freshScope, "Engagement"), "Engagement (required)");
     assert.equal(placementName(freshPage, freshScope, "Project"), "Project (optional)");
     assert.equal(choiceOf(freshPage, freshScope, "engagement").value, "", "the sole visible engagement is never inferred");
     assert.equal(choiceOf(freshPage, freshScope, "project").value, "");
