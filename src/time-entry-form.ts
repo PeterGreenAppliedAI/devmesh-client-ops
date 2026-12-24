@@ -822,9 +822,7 @@ function renderRateField(input: EditorInput, pricing: SavedRatePricing): string 
         : pricing.keepsRecordedRate
           ? "Leave blank to keep this entry unpriced when you save. The current rate shown above is only a reference. A rate you enter applies only to this entry. Enter 0 for $0.00."
           : priced
-            ? (savedNumeric === null
-                ? "Leave blank to use the current rate when you save. A rate you enter applies only to this entry. Enter 0 for $0.00."
-                : `Leave blank to use the current rate when you save. This entry saves at ${priceLabel(savedNumeric)} per hour; changes here apply only to this entry. Enter 0 for $0.00.`)
+            ? "Leave blank to use the current rate when you save. A rate you enter applies only to this entry. Enter 0 for $0.00."
             : "No current rate is set for this engagement, so a blank rate leaves this entry unpriced. A rate you enter applies only to this entry. Enter 0 for $0.00.";
   } else {
     const savedClause = pricing.historicalRate === null
