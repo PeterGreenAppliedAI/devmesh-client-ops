@@ -4146,6 +4146,231 @@ describe("the dedicated Time entry pages", () => {
   });
 });
 
+describe("saved entry pricing after a manual override or a stopped timer", () => {
+  it("D1: refuses zero minutes on a rate override, saves 50 minutes and reopens the $80.00 entry-specific rate beside the $100.00 reference", async () => {
+    const { store, base } = await startApp({ seed: seedCorrectionSite });
+    const details: Record<string, string> = {
+      clientId: "client-1",
+      engagementId: "engagement-1",
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: "0",
+      kind: "prep",
+      type: "billable",
+      description: "Prepare the workshop agenda",
+      rate: "80",
+      action: "draft",
+    };
+    const refused = await send(base, { method: "POST", path: "/new/time-entry", form: details });
+    assert.equal(refused.status, 400, "zero minutes is refused");
+    const refusedPage = new Page(refused.body);
+    const refusedScope = editorScope(refusedPage, "manual");
+    assert.equal(namedControl(refusedPage, refusedScope, "minutes").reason, "minutes must be a whole number of at least 1.");
+    assert.equal(namedControl(refusedPage, refusedScope, "rate").value, "80", "the submitted override text is kept");
+    assert.equal(placementChoice(refusedPage, refusedScope, "engagement").value, "engagement-1", "the placement is kept");
+    assert.equal(namedControl(refusedPage, refusedScope, "description").value, "Prepare the workshop agenda");
+    assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the refusal writes nothing");
+
+    const saved = await send(base, { method: "POST", path: "/new/time-entry", form: { ...details, minutes: "50" } });
+    assert.equal(saved.status, 303, "the corrected draft saves");
+    assert.equal(saved.headers.location, "/time", "the draft returns to the Time ledger");
+
+    const reopened = await send(base, { path: "/time/time-1" });
+    assert.equal(reopened.status, 200, "the saved draft opens for editing");
+    const page = new Page(reopened.body);
+    const scope = editorScope(page, "review");
+    assert.equal(namedControl(page, scope, "rate").value, "80", "the override opens literally in the shared rate field");
+    const readout = visibleText(page.descendants(scope).find((element) => element.attrs.some((entry) => entry.name === "data-rate-saved-readout")));
+    assert.match(readout, /Saved on this entry: \$80\.00 per hour/u, "the saved price is named as this entry's own rate");
+    assert.match(readout, /changes apply only to this entry/u, "the readout says the change stays on this entry");
+    assert.equal(visibleText(page.descendants(scope).find((element) => element.attrs.some((entry) => entry.name === "data-rate-source-title"))).trim(), "Engagement rate · $100.00 per hour", "the current engagement price stays a separate reference");
+    assert.equal(visibleText(page.descendants(scope).find((element) => element.attrs.some((entry) => entry.name === "data-rate-source-owner"))).trim(), "Spring Planning Review");
+    assert.match(visibleText(page.descendants(scope).find((element) => element.attrs.some((entry) => entry.name === "data-rate-help"))), /Leave blank to use the current rate when you save/u, "clearing the field is explained as using the current rate");
+    assert.equal(visibleText(page.descendants(scope).find((element) => element.attrs.some((entry) => entry.name === "data-preview-hours"))).trim(), "0.75 h");
+    assert.equal(visibleText(page.descendants(scope).find((element) => element.attrs.some((entry) => entry.name === "data-preview-amount"))).trim(), "$60.00");
+    assert.equal(store.snapshot().engagements[0]!.hourlyRate, 100, "the engagement price is unchanged");
+  });
+
+  it("D2: reopens a stopped 09:00–09:42 draft saved at $80 with its $60.00 charge and a Reset that restores $75.00", async () => {
+    const app = await startApp({ seed: seedCorrectionSite });
+    app.clock.set(localInstant(9, 0, 0));
+    const started = await send(app.base, {
+      method: "POST",
+      path: "/time/timer/start",
+      form: { projectId: "project-1", kind: "research", startedAt: "" },
+    });
+    assert.equal(started.status, 303, "the timer starts");
+    const startedAt = app.store.snapshot().runningTimer!.startedAt;
+    app.clock.set(localInstant(9, 42, 0));
+    const stopped = await send(app.base, { method: "POST", path: "/time/timer/stop", form: { startedAt, description: "Research navigation" } });
+    assert.equal(stopped.status, 303, "the timer stops into a draft");
+    const draft = storedEntry(app.store, "time-1")!;
+    assert.equal(draft.minutes, 42, "the draft holds the 09:00–09:42 session");
+    assert.equal(draft.rate, 100, "the timer recorded the engagement price");
+
+    const submitted = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openLive(browser, app.base, "/time/time-1");
+      const form = browser.locator('form[data-time-editor][data-mode="timer"]').first();
+      await form.locator('[data-rate-input]').fill("80");
+      await form.locator('[data-rate-input]').dispatchEvent("input");
+      assert.equal((await readTimer(browser)).previewAmount, "$60.00", "the override prices the 42 minutes");
+      const reset = form.locator("[data-rate-reset]");
+      assert.equal(await reset.isVisible(), true, "Reset is offered while the field differs from the current price");
+      assert.match(await reset.getAttribute("aria-label") ?? "", /Engagement rate · \$100\.00 per hour from Spring Planning Review/u, "Reset names its owner, source and target");
+      const serialized = await serializeTimer(browser, "draft");
+      assert.equal(serialized.controls.rate, "80", "the draft carries the typed rate");
+      return serialized;
+    });
+    const saved = await send(app.base, { method: "POST", path: submitted.action, form: submitted.controls });
+    assert.equal(saved.status, 303, "the draft saves");
+    assert.equal(storedEntry(app.store, "time-1")!.rate, 80, "the stored draft keeps the explicit 80");
+
+    const reopened = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openLive(browser, app.base, "/time/time-1");
+      const form = browser.locator('form[data-time-editor][data-mode="timer"]').first();
+      const state = await readTimer(browser);
+      const text = async (selector: string): Promise<string> =>
+        (await form.locator(selector).first().innerText()).replace(/\s+/g, " ").trim();
+      const savedReadout = await text("[data-rate-saved-readout]");
+      const sourceTitle = await text("[data-rate-source-title]");
+      const sourceOwner = await text("[data-rate-source-owner]");
+      const help = await text("[data-rate-help]");
+      const reset = form.locator("[data-rate-reset]");
+      const resetLabel = await reset.getAttribute("aria-label") ?? "";
+      const resetVisibleAndHidden = await reset.evaluate((node) => ({
+        hidden: (node as HTMLElement).hidden,
+        target: (node.parentElement?.querySelector("[data-rate-reset-reference]")?.textContent ?? "").trim(),
+      }));
+      await reset.click();
+      const afterReset = await readTimer(browser);
+      const resetValue = await form.locator('[data-rate-input]').inputValue();
+      return { state, savedReadout, sourceTitle, sourceOwner, help, resetLabel, resetVisibleAndHidden, afterReset, resetValue };
+    });
+    assert.equal(reopened.state.minutes, "42", "the 42 minutes are kept");
+    assert.equal(reopened.state.previewHours, "0.75 h", "42 minutes rounds to 0.75 h");
+    assert.equal(reopened.state.previewAmount, "$60.00", "0.75 h at $80.00 is $60.00");
+    assert.match(reopened.savedReadout, /Saved on this entry: \$80\.00 per hour/u, "the saved entry price is named");
+    assert.equal(reopened.sourceTitle, "Engagement rate · $100.00 per hour", "Spring's current price stays a separate reference");
+    assert.equal(reopened.sourceOwner, "Spring Planning Review");
+    assert.match(reopened.help, /The saved rate is \$80\.00 per hour\. The current rate is Engagement rate · \$100\.00 per hour from Spring Planning Review\./u, "the help names both prices");
+    assert.match(reopened.help, /Leave blank to leave this entry unpriced when you save\./u, "a blank non-manual rate leaves the entry unpriced");
+    assert.match(reopened.resetLabel, /^Reset rate to Engagement rate · \$100\.00 per hour from Spring Planning Review$/u, "Reset names its owner, source and two-decimal target");
+    assert.equal(reopened.resetVisibleAndHidden.hidden, false, "Reset is revealed for a differing field");
+    assert.equal(reopened.resetVisibleAndHidden.target, "Resets to Engagement rate · $100.00 per hour from Spring Planning Review", "the adjacent reference names the target");
+    assert.equal(reopened.resetValue, "100", "Reset assigns the current amount");
+    assert.equal(reopened.afterReset.previewAmount, "$75.00", "Reset recalculates the root at the current price");
+    assert.equal(storedEntry(app.store, "time-1")!.rate, 80, "Reset alone leaves the stored draft at 80");
+  });
+
+  it("keeps a saved $80.00 timer draft after its engagement price is cleared and omits Reset", async () => {
+    const app = await startApp({ seed: seedCorrectionSite });
+    app.clock.set(localInstant(9, 0, 0));
+    await send(app.base, { method: "POST", path: "/time/timer/start", form: { projectId: "project-1", kind: "research", startedAt: "" } });
+    const startedAt = app.store.snapshot().runningTimer!.startedAt;
+    app.clock.set(localInstant(9, 42, 0));
+    await send(app.base, { method: "POST", path: "/time/timer/stop", form: { startedAt, description: "Research navigation" } });
+    const saved = await send(app.base, {
+      method: "POST",
+      path: "/time/time-1",
+      form: { id: "time-1", minutes: "42", description: "Research navigation", rate: "80" },
+    });
+    assert.equal(saved.status, 303, "the explicit rate saves");
+    await app.store.updateEngagement("engagement-1", { hourlyRate: null });
+    const reopened = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openLive(browser, app.base, "/time/time-1");
+      const form = browser.locator('form[data-time-editor][data-mode="timer"]').first();
+      const text = async (selector: string): Promise<string> =>
+        (await form.locator(selector).first().innerText()).replace(/\s+/g, " ").trim();
+      return {
+        amount: (await readTimer(browser)).previewAmount,
+        savedReadout: await text("[data-rate-saved-readout]"),
+        sourceTitle: await text("[data-rate-source-title]"),
+        help: await text("[data-rate-help]"),
+        resetCount: await form.locator("[data-rate-reset]").count(),
+        resetVisible: await form.locator("[data-rate-reset]").count() === 0 ? false : await form.locator("[data-rate-reset]").first().isVisible(),
+      };
+    });
+    assert.equal(reopened.amount, "$60.00", "the saved $80.00 still prices 0.75 h");
+    assert.match(reopened.savedReadout, /Saved on this entry: \$80\.00 per hour/u);
+    assert.equal(reopened.sourceTitle, "No rate set", "the cleared engagement names no current price");
+    assert.match(reopened.help, /The current rate is unavailable, so a blank rate leaves this entry unpriced\./u, "the help says the inherited rate is unavailable rather than implying it can be inherited");
+    assert.equal(reopened.resetCount, 0, "no Reset is rendered without a current price");
+    assert.equal(reopened.resetVisible, false);
+  });
+
+  it("keeps a malformed saved manual rate literal, reports it and withholds the amount until it is corrected", async () => {
+    const { store, base } = await startApp({ seed: seedCorrectionSite });
+    const created = await store.createTimeEntry({
+      clientId: "client-1",
+      engagementId: "engagement-1",
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: 50,
+      kind: "prep",
+      type: "billable",
+      description: "Prepare the workshop agenda",
+      state: "draft",
+      source: "manual",
+      rate: 101,
+    });
+    assert.equal(created.id, "time-1");
+    await store.updateTimeSettings({ lowest_hourly_rate: 50, highest_hourly_rate: 150 });
+    const form = { id: "time-1", minutes: "50", description: "Prepare the workshop agenda", rate: " 80 " };
+    const served = await send(base, { path: "/time/time-1" });
+    const initial = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, served.body, 200);
+      const root = browser.locator('form[data-time-editor][data-mode="review"]').first();
+      return {
+        value: await root.locator('[data-field="rate"]').inputValue(),
+        saved: await root.locator("[data-rate-saved-readout]").innerText(),
+      };
+    });
+    assert.equal(initial.value, "101", "the saved explicit rate opens literally");
+    assert.match(initial.saved, /Saved on this entry: \$101\.00 per hour/u);
+    assert.equal(store.snapshot().engagements[0]!.hourlyRate, 100, "the engagement price stays 100");
+
+    const malformed = await send(base, { method: "POST", path: "/time/time-1", form: { ...form, rate: " 80 " } });
+    assert.equal(malformed.status, 400, "a padded rate text is not a dollar amount");
+    const malformedPage = new Page(malformed.body);
+    const malformedScope = editorScope(malformedPage, "review");
+    assert.equal(namedControl(malformedPage, malformedScope, "rate").value, " 80 ", "the submitted spelling is retained literally");
+    assert.equal(namedControl(malformedPage, malformedScope, "rate").invalid, true, "Rate is marked invalid");
+    assert.match(
+      namedControl(malformedPage, malformedScope, "rate").reason,
+      /rate must be a nonnegative dollar amount with at most two decimal places\./u,
+      "the associated error names the malformed amount",
+    );
+    assert.equal(
+      visibleText(malformedPage.descendants(malformedScope).find((element) => element.attrs.some((entry) => entry.name === "data-preview-amount"))),
+      "\u2014",
+      "the amount is withheld for malformed text",
+    );
+    const live = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, malformed.body, 400);
+      const root = browser.locator('form[data-time-editor][data-mode="review"]').first();
+      return {
+        value: await root.locator('[data-field="rate"]').inputValue(),
+        amount: await root.locator("[data-preview-amount]").innerText(),
+        error: await root.locator('[data-field-error="rate"]').innerText(),
+      };
+    });
+    assert.equal(live.value, " 80 ", "the literal text survives browser initialization");
+    assert.equal(live.amount, "\u2014", "the browser withholds the malformed amount");
+    assert.match(live.error, /nonnegative dollar amount/u, "the associated error survives initialization");
+    assert.equal(storedEntry(store, "time-1")!.rate, 101, "the refusal writes nothing");
+
+    const corrected = await send(base, { method: "POST", path: "/time/time-1", form: { ...form, rate: "60.00" } });
+    assert.equal(corrected.status, 303, "the corrected price saves");
+    assert.equal(storedEntry(store, "time-1")!.rate, 60);
+    const reopened = new Page((await send(base, { path: "/time/time-1" })).body);
+    assert.equal(
+      visibleText(reopened.descendants(editorScope(reopened, "review")).find((element) => element.attrs.some((entry) => entry.name === "data-preview-amount"))),
+      "$45.00",
+      "0.75 h at $60.00 is $45.00",
+    );
+  });
+});
+
 /** The one corrected editor form the refusal serves, isolated by its data mode. */
 function editorScope(page: Page, mode: "manual" | "timer" | "review" | "settings"): PageElement {
   const matches = page
