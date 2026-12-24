@@ -16,7 +16,7 @@ import { selectTimeWeek, type TimeWeek } from "./time-queries.ts";
 import { localDayOf, TIME_ACTION_TARGETS } from "./time-forms.ts";
 import { MAX_HOURLY_RATE } from "./time-limits.ts";
 import { renderPlacementControls, resolvePlacementOrNull } from "./time-entry-form.ts";
-import { timerContextFor, timerKindLabel } from "./timer-bar.ts";
+import { timerContextFor, timerKindLabel, type TimerContext } from "./timer-bar.ts";
 import { DEFAULT_TIMER_KIND, TIMER_KINDS, type TimerKind } from "./timer.ts";
 import type { Snapshot } from "./store.ts";
 import { icon } from "./ui-icons.ts";
@@ -256,17 +256,25 @@ function dialogField(
 }
 
 /**
- * The replacement warning: the saved draft's pause-adjusted whole minutes, which
- * never read as zero because the store keeps a one-minute minimum, and the
- * lowercase kind of the session being saved.
+ * The shared replacement callout the Start timer dialog and the corrected Start
+ * timer form both render while a session exists: the pause-adjusted whole
+ * minutes of the draft the guarded replacement saves, never zero because the
+ * store keeps a one-minute minimum, and the lowercase kind of the session being
+ * saved. The session's canonical identity and kind travel on the text span as
+ * escaped data attributes so the fixed timer script can keep every matching
+ * callout current without reading editable destination fields. An absent
+ * session renders nothing.
  */
-function replacementWarning(input: TimeComponentsInput): string {
-  const session = timerContextFor(input.snapshot, input.now);
+export function replacementWarning(session: TimerContext | undefined): string {
   if (session === undefined) return "";
   const minutes = Math.max(1, Math.floor(session.elapsedMs / 60000));
   const unit = minutes === 1 ? "minute" : "minutes";
   const kind = session.kindLabel.toLowerCase();
-  return `Starting a new timer saves the current ${minutes} ${unit} of ${kind} as a draft.`;
+  const sentence = `Starting a new timer saves the current ${minutes} ${unit} of ${kind} as a draft.`;
+  return (
+    `<p class="tw-callout" role="status" data-replacement-warning>` +
+    `${icon("stopwatch")}<span data-replacement-text${dataAttr("data-replacement-started-at", session.startedAt)}${dataAttr("data-replacement-kind", session.kind)}>${escapeHtml(sentence)}</span></p>`
+  );
 }
 
 /** The three controls that make up one submitted placement group. */
@@ -361,7 +369,7 @@ export function renderStartTimerDialog(
     (kind: TimerKind) =>
       `<option value="${escapeHtml(kind)}"${kind === kindValue ? " selected" : ""}>${escapeHtml(timerKindLabel(kind))}</option>`,
   ).join("");
-  const warning = replacementWarning(input);
+  const warning = replacementWarning(session);
   const summary = input.summary === undefined && errors.length === 0
     ? ""
     : renderFormSummary(input.summary ?? "", errors, []);
@@ -396,9 +404,7 @@ export function renderStartTimerDialog(
       true,
     ) +
     `<input type="hidden" name="startedAt" value="${escapeHtml(startedAt)}" data-start-identity>` +
-    (warning === ""
-      ? ""
-      : `<p class="tw-callout" role="status" data-replacement-warning>${icon("stopwatch")}<span data-replacement-text>${escapeHtml(warning)}</span></p>`) +
+    warning +
     `</div>` +
     `<div class="tw-actions-bar">` +
     `<button type="button" class="action-secondary" popovertarget="${escapeHtml(dialogId)}" data-start-cancel>Cancel</button>` +

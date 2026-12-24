@@ -49,10 +49,10 @@ import {
   type EditorInput,
 } from "./time-entry-form.ts";
 import { visibleEntryFor } from "./time-routes.ts";
-import { rateBoundFields } from "./time-components.ts";
+import { rateBoundFields, replacementWarning } from "./time-components.ts";
 import type { TimeEntryView } from "./time-entries.ts";
 import { TIME_ACTION_TARGETS } from "./time-forms.ts";
-import { timerKindLabel } from "./timer-bar.ts";
+import { timerContextFor, timerKindLabel } from "./timer-bar.ts";
 import { DEFAULT_TIMER_KIND, TIMER_KINDS, requireTimerTimestamp } from "./timer.ts";
 import {
   matchTimePath,
@@ -410,6 +410,9 @@ function correctedStartForm(
     (value: (typeof TIMER_KINDS)[number]) =>
       `<option value="${escapeHtml(value)}"${value === kind ? " selected" : ""}>${escapeHtml(timerKindLabel(value))}</option>`,
   ).join("");
+  const session = timerContextFor(snapshot, now);
+  const warning =
+    session !== undefined && values.startedAt === session.startedAt ? replacementWarning(session) : "";
   return (
     `<form method="post" action="${escapeHtml(TIME_ACTION_TARGETS["timer-start"])}" class="tw-form" data-form data-time-error-form="timer-start"${dataAttr("data-instance", prefix)} novalidate>` +
     renderFormSummary(error.message, errors, error.fields) +
@@ -418,6 +421,7 @@ function correctedStartForm(
     correctedField(prefix, "kind", "Kind", `<select id="${escapeHtml(`${prefix}-kind`)}" name="kind" data-field="kind">${kindOptions}</select>`, errors) +
     correctedField(prefix, "note", "Note (optional)", `<input id="${escapeHtml(`${prefix}-note`)}" type="text" name="note" value="${escapeHtml(values.note ?? "")}" placeholder="What are you working on?" data-field="note">`, errors) +
     `<input type="hidden" name="startedAt" value="${escapeHtml(values.startedAt ?? "")}" data-start-identity>` +
+    warning +
     `</div>` +
     `<div class="tw-actions-bar">` +
     `${richLink("/time", "action-secondary ui-link", "Cancel")}` +
