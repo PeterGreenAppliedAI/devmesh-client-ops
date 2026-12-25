@@ -1553,7 +1553,7 @@ export function renderTimerSessionControls(input: EditorInput, entry: TimeEntryV
   const limitTime = localTimeOf(limitInstant);
   const dateValue = valueOf(values, "endDate", savedEndDay);
   const timeValue = valueOf(values, "endTime", savedEndTime);
-  const over = input.over12Hours === true || entry.minutes > OVER_12_HOURS_MINUTES;
+  const over = input.over12Hours ?? entry.minutes > OVER_12_HOURS_MINUTES;
   const dateControl =
     `<input id="${escapeHtml(controlId(prefix, "endDate"))}" type="date" name="endDate" value="${escapeHtml(dateValue)}" data-end-date>`;
   const timeControl =

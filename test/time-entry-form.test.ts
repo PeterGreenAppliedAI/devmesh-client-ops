@@ -244,6 +244,113 @@ describe("time-entry editor fragments", () => {
     });
   });
 
+  it("keeps an explicit over12Hours decision at 720 minutes and falls back to the minute rule", async () => {
+    const snapshot = await seeded();
+    const entry = {
+      id: "time-1",
+      date: "2026-12-18",
+      clientId: "client-1",
+      engagementId: "engagement-1",
+      minutes: 720,
+      kind: "build" as const,
+      type: "billable" as const,
+      rate: 100,
+      roundingRule: "quarter_hour" as const,
+      description: "Long session",
+      invoiceNumber: "",
+      state: "draft" as const,
+      source: "timer" as const,
+      startedAt: "2026-12-18T09:00:00.000Z",
+      endedAt: "2026-12-18T21:00:30.000Z",
+      hours: 12,
+      amount: 1200,
+    };
+    const hiddenOf = (over12Hours: boolean | undefined) => {
+      const input: EditorInput = {
+        snapshot,
+        now: new Date("2026-12-18T21:30:00.000Z"),
+        entry,
+        prefix: "timer",
+        ...(over12Hours === undefined ? {} : { over12Hours }),
+      };
+      const fragment = renderTimerDraftEditor(input);
+      const parsed = new Page(fragment);
+      const warning = parsed.withAttr("data-timer-warning")[0];
+      assert.ok(warning !== undefined, "the timer fragment renders the warning element");
+      return attrOf(warning, "hidden") !== "" || warning.attrs.some((a) => a.name === "hidden");
+    };
+    assert.equal(hiddenOf(false), true, "an explicit false decision hides the warning at 720 minutes");
+    assert.equal(hiddenOf(true), false, "an explicit true decision shows the warning at 720 minutes");
+    assert.equal(hiddenOf(undefined), true, "an omitted decision keeps the whole-minute rule");
+    const shown = renderTimerDraftEditor({ snapshot, now: new Date("2026-12-18T21:30:00.000Z"), entry, prefix: "timer", over12Hours: true });
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await page.setContent(`<!doctype html><html lang="en"><body>${shown}</body></html>`);
+      assert.equal(await page.locator("[data-timer-warning]").isVisible(), true, "the fragment shows the warning without the editor script");
+      assert.equal(await page.locator("[data-timer-warning-text]").innerText(), OVER_12_HOURS_WARNING);
+    });
+  });
+
+  it("keeps the server's saved warning decision through initialization, end changes and Minutes restoration in each editor", async () => {
+    const snapshot = await seeded();
+    const entry = {
+      id: "time-1",
+      date: "2026-12-18",
+      clientId: "client-1",
+      engagementId: "engagement-1",
+      minutes: 720,
+      kind: "build" as const,
+      type: "billable" as const,
+      rate: 100,
+      roundingRule: "quarter_hour" as const,
+      description: "Long session",
+      invoiceNumber: "",
+      state: "draft" as const,
+      source: "timer" as const,
+      startedAt: "2026-12-18T09:00:00.000Z",
+      endedAt: "2026-12-18T21:00:30.000Z",
+      hours: 12,
+      amount: 1200,
+    };
+    const now = new Date("2026-12-18T21:30:00.000Z");
+    const body =
+      renderTimerDraftEditor({ snapshot, now, entry, prefix: "over", over12Hours: true }) +
+      renderTimerDraftEditor({ snapshot, now, entry, prefix: "exact", over12Hours: false });
+    const rendered = renderPage("Review time entry", body, layout(snapshot));
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openEditor(page, rendered);
+      const over = page.locator('form[data-mode="timer"][data-instance="over"]');
+      const exact = page.locator('form[data-mode="timer"][data-instance="exact"]');
+      assert.equal(await over.locator("[data-timer-warning]").isVisible(), true, "the saved true decision shows the warning after initialization");
+      assert.equal(await exact.locator("[data-timer-warning]").isVisible(), false, "the saved false decision hides the warning in its own editor");
+      assert.equal(await over.locator('[data-field="minutes"]').inputValue(), "720");
+      assert.equal(await over.locator('[data-field="minutes"]').isDisabled(), false, "pending Minutes stays editable");
+      await over.locator("[data-end-time]").fill("20:59");
+      await over.locator("[data-end-time]").dispatchEvent("input");
+      assert.equal(await over.locator('[data-field="minutes"]').inputValue(), "719", "changing the end previews the shorter session");
+      assert.equal(await over.locator("[data-timer-warning]").isVisible(), false, "719 minutes is under the threshold");
+      assert.equal(await exact.locator("[data-timer-warning]").isVisible(), false, "the other editor keeps its own decision");
+      await over.locator("[data-end-time]").evaluate((node) => {
+        const input = node as HTMLInputElement;
+        input.value = "21:00";
+        input.dispatchEvent(new Event("input"));
+      });
+      assert.equal(await over.locator('[data-field="minutes"]').inputValue(), "720", "restoring the saved end restores the original Minutes");
+      assert.equal(await over.locator("[data-timer-warning]").isVisible(), true, "restoring the saved end restores the server's warning decision");
+      await over.locator('[data-field="minutes"]').fill("800");
+      await over.locator('[data-field="minutes"]').dispatchEvent("input");
+      assert.equal(await over.locator("[data-timer-warning]").isVisible(), true, "a pending Minutes value over 720 shows the warning");
+      await over.locator('[data-field="minutes"]').fill("720");
+      await over.locator('[data-field="minutes"]').dispatchEvent("input");
+      assert.equal(await over.locator("[data-timer-warning]").isVisible(), true, "restoring the original Minutes restores the saved true decision");
+      await exact.locator('[data-field="minutes"]').fill("800");
+      await exact.locator('[data-field="minutes"]').dispatchEvent("input");
+      assert.equal(await exact.locator("[data-timer-warning]").isVisible(), true, "a genuine pending Minutes edit shows the warning in the second editor");
+      await exact.locator('[data-field="minutes"]').fill("720");
+      await exact.locator('[data-field="minutes"]').dispatchEvent("input");
+      assert.equal(await exact.locator("[data-timer-warning]").isVisible(), false, "restoring the original Minutes restores the saved false decision");
+    });
+  });
+
   it("D3: the compact review for assistant draft 'Prepare agenda' shows its scope, editable fields, rate and rounded hours with Save draft and Confirm entry", async () => {
     const snapshot = await seeded();
     const store = stores[0]!;
