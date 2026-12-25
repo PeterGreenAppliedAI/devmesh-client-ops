@@ -1194,6 +1194,100 @@ describe("start timer replacement", () => {
     assert.equal(attrOf(span, "data-replacement-max-minutes"), "1440", "the text span names the worked-minute limit");
     assert.equal(attrOf(span, "data-replacement-recovery"), RECOVERY_SENTENCE, "the text span carries the recovery sentence");
   });
+
+  it("D2: a scriptless Start timer correction keeps the running overlong session and shows the recovery callout twice", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+    await startResearch(store);
+    clock.at(34, 0); // Saturday 10:00 is 1500 whole active minutes, above the 24-hour ceiling.
+    const original = store.snapshot().runningTimer;
+    assert.ok(original !== null && original !== undefined, "the Rollout research session is running");
+    assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the ledger starts empty");
+
+    const browser = await launchChromium();
+    const context = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 1366, height: 900 } });
+    try {
+      const page = await context.newPage();
+      await page.goto(new URL("/time", base).href, { waitUntil: "load" });
+      await page.locator("[data-start-timer-trigger]").first().click();
+      const dialog = page.locator("[data-start-timer-dialog]").first();
+      const form = dialog.locator('form[action="/time/timer/start"]');
+      await form.locator('select[name="clientId"]').selectOption("client-2");
+      await form.locator('select[name="engagementId"]').selectOption("engagement-2");
+      await form.locator('select[name="projectId"]').selectOption("");
+      await form.locator('select[name="kind"]').selectOption("prep");
+      await form.locator('input[name="note"]').fill("Planning");
+
+      const check = async (response: { status(): number }, where: string): Promise<void> => {
+        assert.equal(response.status(), 400, `${where}: the replacement is refused`);
+        const correction = page.locator('[data-time-error-form="timer-start"]');
+        assert.equal(await correction.count(), 1, `${where}: the refusal serves the corrected Start timer form`);
+        assert.equal(await correction.isVisible(), true, `${where}: the corrected form is visible`);
+        const alert = correction.locator('[role="alert"]');
+        assert.equal(await alert.count(), 1, `${where}: the refusal keeps its own alert`);
+        const alertText = (await alert.innerText()).replace(/\s+/g, " ").trim();
+        assert.notEqual(alertText, "", `${where}: the refusal explains itself`);
+        assert.notEqual(alertText, RECOVERY_SENTENCE, `${where}: the refusal alert stays separate from the replacement callout`);
+
+        const callouts = correction.locator('[data-replacement-warning]');
+        assert.equal(await callouts.count(), 1, `${where}: the correction shows exactly one replacement callout`);
+        assert.equal(await callouts.first().isVisible(), true, `${where}: the replacement callout is visible`);
+        assert.equal(await callouts.first().getAttribute("role"), "status", `${where}: the replacement callout is a status region`);
+        const texts = callouts.first().locator("[data-replacement-text]");
+        assert.equal(await texts.count(), 1, `${where}: the callout carries one text span`);
+        assert.equal(
+          (await texts.first().innerText()).replace(/\s+/g, " ").trim(),
+          RECOVERY_SENTENCE,
+          `${where}: the callout carries only the recovery sentence`,
+        );
+
+        const client = correction.locator('select[name="clientId"]');
+        assert.equal(await client.inputValue(), "client-2", `${where}: South stays selected`);
+        assert.equal(
+          await client.locator("option:checked").evaluate((node) => (node.textContent ?? "").trim()),
+          "South",
+          `${where}: the client selector shows South`,
+        );
+        const engagement = correction.locator('select[name="engagementId"]');
+        assert.equal(await engagement.inputValue(), "engagement-2", `${where}: Support stays selected`);
+        assert.equal(
+          await engagement.locator("option:checked").evaluate((node) => (node.textContent ?? "").trim()),
+          "Support",
+          `${where}: the engagement selector shows Support`,
+        );
+        assert.equal(await correction.locator('select[name="projectId"]').inputValue(), "", `${where}: the project stays empty`);
+        assert.equal(await correction.locator('select[name="kind"]').inputValue(), "prep", `${where}: Prep stays selected`);
+        assert.equal(await correction.locator('input[name="note"]').inputValue(), "Planning", `${where}: Planning stays under Note (optional)`);
+        assert.equal(
+          await correction.locator('input[name="startedAt"]').inputValue(),
+          original!.startedAt,
+          `${where}: the correction keeps the original session identity`,
+        );
+
+        assert.deepEqual(store.snapshot().runningTimer, original, `${where}: the original Rollout timer keeps running`);
+        assert.equal((store.snapshot().timeEntries ?? []).length, 0, `${where}: the refusal saves nothing to the ledger`);
+      };
+
+      const refused = await Promise.all([
+        page.waitForResponse((res) => res.request().method() === "POST" && new URL(res.url()).pathname === "/time/timer/start"),
+        form.locator('button[type="submit"]').click(),
+      ]);
+      await page.waitForLoadState("load");
+      await check(refused[0], "first refusal");
+
+      const correction = page.locator('[data-time-error-form="timer-start"]');
+      const retried = await Promise.all([
+        page.waitForResponse((res) => res.request().method() === "POST" && new URL(res.url()).pathname === "/time/timer/start"),
+        correction.locator('button[type="submit"]').click(),
+      ]);
+      await page.waitForLoadState("load");
+      await check(retried[0], "unchanged retry");
+    } finally {
+      await context.close();
+      await browser.close();
+    }
+  });
 });
 
 /** Serve one rendered document, its stylesheet and its trusted headers to a detached page. */
