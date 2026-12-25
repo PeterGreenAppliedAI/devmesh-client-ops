@@ -265,6 +265,45 @@ function clockText(page: BrowserPage): Promise<string> {
   return timerRegion(page).locator("[data-timer-clock]").innerText();
 }
 
+/** The visible duration, machine duration and accessible label of the shared clock, read together. */
+async function clockReading(
+  page: BrowserPage,
+): Promise<{ readonly text: string; readonly datetime: string; readonly label: string }> {
+  const clock = timerRegion(page).locator("[data-timer-clock]");
+  return {
+    text: (await clock.innerText()).trim(),
+    datetime: (await clock.getAttribute("datetime")) ?? "",
+    label: (await clock.getAttribute("aria-label")) ?? "",
+  };
+}
+
+/** Count the non-overlapping occurrences of one word in a block of visible text. */
+function occurrences(text: string, word: string): number {
+  return text.split(word).length - 1;
+}
+
+interface Box {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+const EMPTY_BOX: Box = { x: 0, y: 0, width: 0, height: 0 };
+
+/** The rendered box of one element, or an empty box when it draws nothing. */
+async function renderedBox(locator: {
+  boundingBox(): Promise<{ x: number; y: number; width: number; height: number } | null>;
+}): Promise<Box> {
+  const box = await locator.boundingBox();
+  return box === null ? EMPTY_BOX : { x: box.x, y: box.y, width: box.width, height: box.height };
+}
+
+/** True when an element draws a non-empty box. */
+function drawn(box: Box): boolean {
+  return box.width > 0 && box.height > 0;
+}
+
 /** Wait in real time until the receiving tab has recorded one storage event. */
 async function waitForStorageKey(page: BrowserPage, key: string): Promise<void> {
   for (let attempt = 0; attempt < 400; attempt += 1) {
@@ -291,6 +330,49 @@ function expectedScriptHash(): string {
   return `sha256-${digest}`;
 }
 
+describe("timer bar: D1 rendered clock, duration and accessible label agree", () => {
+  /** Render the seeded session with one overridden elapsed value and read its clock. */
+  async function initialClock(elapsedMs: number): Promise<void> {
+    const { snapshot } = await seededTimer();
+    const timer = timerContextFor(snapshot, new Date(REFERENCE));
+    assert.ok(timer !== undefined, "the seeded session has a timer context");
+    const rendered = renderPage(
+      "Home",
+      "<p>body</p>",
+      timerLayout(snapshot, REFERENCE, { ...timer, elapsedMs }),
+    );
+    const shell = readShell(rendered.html);
+    const region = runningTimers(shell)[0];
+    assert.ok(region !== undefined, "the rendered page carries one Running timer region");
+    const clock = shell.page.within(region, "data-timer-clock")[0];
+    assert.ok(clock !== undefined, "the bar carries its shared clock");
+    const expected = (() => {
+      const total = Math.max(0, Math.floor(elapsedMs / 1000));
+      const pad = (value: number) => String(value).padStart(2, "0");
+      return {
+        text: `${pad(Math.floor(total / 3600))}:${pad(Math.floor((total % 3600) / 60))}:${pad(total % 60)}`,
+        datetime: `PT${Math.floor(total / 3600)}H${Math.floor((total % 3600) / 60)}M${total % 60}S`,
+        label: `${Math.floor(total / 60)} minutes, ${total % 60} seconds`,
+      };
+    })();
+    assert.equal(visibleText(clock), expected.text, `${elapsedMs}: the visible clock reads nonnegative whole seconds`);
+    assert.equal(attrOf(clock, "datetime"), expected.datetime, `${elapsedMs}: the machine duration matches the clock`);
+    assert.equal(attrOf(clock, "aria-label"), expected.label, `${elapsedMs}: the accessible label matches the clock`);
+  }
+
+  it("reads one clamped elapsed time for a negative elapsed value", async () => {
+    await initialClock(-7500);
+  });
+
+  it("rounds a fractional elapsed second down for the clock, duration and label", async () => {
+    await initialClock(2538999);
+  });
+
+  it("keeps the whole duration, including over an hour, in the clock, duration and label", async () => {
+    await initialClock(3962000);
+  });
+});
+
 describe("timer bar: D1 rendered shell states", () => {
   it("shows the active North research session at 00:42:18 with Pause and Stop", async () => {
     const { snapshot } = await seededTimer();
@@ -301,13 +383,35 @@ describe("timer bar: D1 rendered shell states", () => {
       const timer = timerRegion(page);
       assert.equal(await timer.getByText("North", { exact: true }).isVisible(), true, "the bar shows the client name");
       assert.equal(await timer.getByText("Research", { exact: true }).isVisible(), true, "the bar shows the kind");
-      assert.equal(await clockText(page), "00:42:18", "the clock reads the projected elapsed time");
+      const clock = await clockReading(page);
+      assert.equal(clock.text, "00:42:18", "the clock reads the projected elapsed time");
+      assert.equal(clock.label, "42 minutes, 18 seconds", "the clock names the same duration");
       const pause = timer.getByRole("button", { name: "Pause timer" });
-      assert.equal(await pause.isVisible(), true, "the Pause control is offered");
-      assert.equal(await pause.innerText(), "Pause", "the Pause control reads Pause");
       const stop = timer.getByRole("button", { name: "Stop timer and review draft" });
+      assert.equal(await pause.isVisible(), true, "the Pause control is offered");
       assert.equal(await stop.isVisible(), true, "the Stop control is offered");
-      assert.equal(await stop.innerText(), "Stop", "the Stop control reads Stop");
+      // Each control draws its glyph alone at rest: the short caption is taken
+      // out of the flow until the control is hovered or focused.
+      for (const [name, button, caption] of [
+        ["Pause", pause, "Pause"],
+        ["Stop", stop, "Stop"],
+      ] as const) {
+        const glyph = await renderedBox(button.locator("svg").first());
+        const control = await renderedBox(button);
+        assert.equal(drawn(glyph), true, `the ${name} glyph is drawn`);
+        assert.ok(
+          glyph.x >= control.x && glyph.y >= control.y && glyph.x + glyph.width <= control.x + control.width && glyph.y + glyph.height <= control.y + control.height,
+          `the ${name} glyph sits inside its own control`,
+        );
+        assert.ok(control.height >= 44 && control.width >= 44, `the ${name} control keeps a reachable target`);
+        const captionBox = await renderedBox(button.locator("span").first());
+        assert.equal(drawn(captionBox), false, `the ${name} caption draws nothing at rest`);
+        assert.equal(
+          await button.locator("span").first().textContent(),
+          caption,
+          `the ${name} caption still names the action`,
+        );
+      }
       assert.equal(await timer.getByRole("button", { name: "Resume timer" }).count(), 0, "no Resume control is shown");
       assert.equal(
         await timer.locator('form[data-timer-action="pause"]').getAttribute("action"),
@@ -338,19 +442,29 @@ describe("timer bar: D1 rendered shell states", () => {
   it("shows the paused session at 00:42:18 with Resume and Stop and review, frozen against clock advancement", async () => {
     const { snapshot } = await seededTimer({ pauseAt: REFERENCE });
     const rendered = renderPage("Home", "<p>body</p>", timerLayout(snapshot, "2026-12-21T10:00:00.000Z"));
-    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+    await withDetachedPage({ width: 390, theme: "dark" }, async (page) => {
       const posts: PostedForm[] = [];
       await openRendered(page, rendered, { at: "2026-12-21T10:00:00.000Z", posts });
       const timer = timerRegion(page);
       assert.equal(await timer.getByText("North", { exact: true }).isVisible(), true, "the paused bar keeps the client name");
       assert.equal(await timer.getByText("Research", { exact: true }).isVisible(), true, "the paused bar keeps the kind");
-      assert.equal(await clockText(page), "00:42:18", "the paused clock shows the frozen duration");
+      const frozen = await clockReading(page);
+      assert.equal(frozen.text, "00:42:18", "the paused clock shows the frozen duration");
+      assert.equal(frozen.label, "42 minutes, 18 seconds", "the paused clock names the frozen duration");
       const paused = timer.locator("[data-timer-paused]");
       assert.equal(await paused.isVisible(), true, "the paused disclosure is open");
+      assert.equal(
+        (await paused.locator("summary").innerText()).trim(),
+        "Paused",
+        "the open disclosure reads Paused and repeats no duration of its own",
+      );
+      assert.equal(await paused.locator("time").count(), 0, "the paused disclosure carries no second clock");
       const pausedText = await paused.innerText();
-      for (const word of ["Paused", "00:42:18", "Resume", "Stop and review"]) {
-        assert.ok(pausedText.includes(word), `the paused disclosure shows ${word}`);
+      for (const action of ["Resume", "Stop and review"]) {
+        assert.ok(pausedText.includes(action), `the paused disclosure shows the ${action} action`);
       }
+      const shown = async () => occurrences(await timer.innerText(), "00:42:18");
+      assert.equal(await shown(), 1, "the paused bar shows 00:42:18 exactly once with the disclosure open");
       assert.equal(
         await timer.getByRole("button", { name: "Resume timer" }).isVisible(),
         true,
@@ -377,16 +491,294 @@ describe("timer bar: D1 rendered shell states", () => {
         TIME_ACTION_TARGETS["timer-stop"],
         "the paused Stop control posts to the guarded stop target",
       );
-      // An overdue interval must not prompt a paused session, and the frozen
-      // duration must survive both a delayed callback and a clock jump.
+      assert.equal(
+        await timer.locator('form[data-timer-action="stop"] input[name="startedAt"]').inputValue(),
+        START,
+        "the paused Stop control carries the canonical session identity",
+      );
+
+      // Over an hour of browser time the paused duration stays frozen.
       await page.clock.fastForward(60 * 60 * 1000);
-      assert.equal(await clockText(page), "00:42:18", "the paused clock stays frozen after a clock jump");
+      assert.equal((await clockReading(page)).text, "00:42:18", "the paused clock stays frozen after a clock jump");
+      assert.equal(await shown(), 1, "the frozen 00:42:18 is still shown once after an hour");
+
+      // Collapsing the disclosure hides both actions and leaves one clock.
+      await paused.locator("summary").click();
+      await page.clock.fastForward(60 * 60 * 1000);
+      assert.equal(
+        await timer.getByRole("button", { name: "Resume timer" }).isVisible(),
+        false,
+        "a collapsed paused disclosure hides Resume",
+      );
+      assert.equal(
+        await timer.getByRole("button", { name: "Stop and review timer" }).isVisible(),
+        false,
+        "a collapsed paused disclosure hides Stop and review",
+      );
+      assert.equal((await clockReading(page)).text, "00:42:18", "the frozen clock stays visible while collapsed");
+      assert.equal(await shown(), 1, "exactly one frozen 00:42:18 is visible while collapsed");
+
+      // Reopening restores both actions and still shows one frozen duration.
+      await paused.locator("summary").click();
+      assert.equal(
+        await timer.getByRole("button", { name: "Resume timer" }).isVisible(),
+        true,
+        "reopening the disclosure restores Resume",
+      );
+      assert.equal(
+        await timer.getByRole("button", { name: "Stop and review timer" }).isVisible(),
+        true,
+        "reopening the disclosure restores Stop and review",
+      );
+      assert.equal((await clockReading(page)).text, "00:42:18", "the reopened clock is still frozen at 00:42:18");
+      assert.equal(await shown(), 1, "exactly one frozen 00:42:18 remains visible after reopening");
       assert.equal(
         await page.getByRole("heading", { name: "Still on this?" }).count(),
         0,
         "a paused session opens no idle prompt",
       );
       assert.equal(posts.length, 0, "no form posts while paused");
+
+      // Resume and Stop and review each submit the original session identity
+      // from their own copy of the open paused document.
+      for (const [name, path] of [
+        ["Resume timer", TIME_ACTION_TARGETS["timer-resume"]],
+        ["Stop and review timer", TIME_ACTION_TARGETS["timer-stop"]],
+      ] as const) {
+        const submitted: PostedForm[] = [];
+        await openRendered(page, rendered, { at: "2026-12-21T10:00:00.000Z", posts: submitted });
+        await timerRegion(page).getByRole("button", { name }).click();
+        await waitForSubmitted(page);
+        assert.equal(submitted.length, 1, `${name} submits its own form once`);
+        assert.equal(submitted[0].path, path, `${name} posts to its guarded target`);
+        assert.deepEqual(submitted[0].fields, { startedAt: START }, `${name} carries the original session identity`);
+      }
+    });
+  });
+
+  it("reveals each active control's caption on hover and keyboard focus without moving the buttons", async () => {
+    const { snapshot } = await seededTimer();
+    const rendered = renderPage("Home", "<p>body</p>", timerLayout(snapshot, REFERENCE));
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      const posts: PostedForm[] = [];
+      await openRendered(page, rendered, { at: REFERENCE, posts });
+      const pause = timerRegion(page).getByRole("button", { name: "Pause timer" });
+      const stop = timerRegion(page).getByRole("button", { name: "Stop timer and review draft" });
+      const before = { pause: await renderedBox(pause), stop: await renderedBox(stop) };
+      const pauseCaption = pause.locator("span").first();
+      const stopCaption = stop.locator("span").first();
+      assert.equal(drawn(await renderedBox(pauseCaption)), false, "the Pause caption draws nothing at rest");
+      assert.equal(drawn(await renderedBox(stopCaption)), false, "the Stop caption draws nothing at rest");
+
+      await pause.hover();
+      const hovered = await renderedBox(pauseCaption);
+      assert.equal(drawn(hovered), true, "hovering Pause reveals its caption");
+      assert.equal((await pauseCaption.innerText()).trim(), "Pause", "the revealed Pause caption reads Pause");
+      assert.equal(drawn(await renderedBox(stopCaption)), false, "hovering Pause leaves the Stop caption hidden");
+      assert.deepEqual(await renderedBox(pause), before.pause, "hovering Pause does not move its button");
+      assert.deepEqual(await renderedBox(stop), before.stop, "hovering Pause does not move the Stop button");
+
+      // Move the pointer away and reach Stop with the keyboard instead.
+      await page.mouse.move(0, 0);
+      await page.keyboard.press("Tab");
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        const label = await page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? "");
+        if (label === "Stop timer and review draft") break;
+        await page.keyboard.press("Tab");
+      }
+      assert.equal(
+        await page.evaluate(() => document.activeElement?.getAttribute("aria-label")),
+        "Stop timer and review draft",
+        "the keyboard reaches the Stop control",
+      );
+      const focused = await renderedBox(stopCaption);
+      assert.equal(drawn(focused), true, "keyboard focus reveals the Stop caption");
+      assert.equal((await stopCaption.innerText()).trim(), "Stop", "the revealed Stop caption reads Stop");
+      assert.deepEqual(await renderedBox(stop), before.stop, "focusing Stop does not move its button");
+      assert.equal(drawn(await renderedBox(pauseCaption)), false, "focusing Stop leaves the Pause caption hidden");
+      assert.equal(posts.length, 0, "hovering and focusing submit nothing");
+    });
+  });
+
+  it("keeps the visible clock, datetime and accessible label in step on one open document", async () => {
+    const { snapshot } = await seededTimer();
+    const rendered = renderPage("Home", "<p>body</p>", timerLayout(snapshot, IDLE_BASELINE));
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      const posts: PostedForm[] = [];
+      await openRendered(page, rendered, { at: IDLE_BASELINE, posts });
+      assert.deepEqual(
+        await clockReading(page),
+        { text: "00:20:00", datetime: "PT0H20M0S", label: "20 minutes, 0 seconds" },
+        "the initial render states 20 minutes in its clock, duration and accessible label",
+      );
+      assert.equal(await idlePromptCount(page), 0, "the fresh page opens no idle prompt");
+
+      // A trusted keypress at 10:00Z records the session's interaction without navigating.
+      await page.clock.fastForward(Date.parse("2026-12-21T10:00:00.000Z") - Date.parse(IDLE_BASELINE));
+      await page.keyboard.press("Shift");
+      assert.equal(
+        await storedInteraction(page, START),
+        Date.parse("2026-12-21T10:00:00.000Z"),
+        "the trusted keypress records 10:00Z as the interaction instant",
+      );
+
+      // 50 more minutes on the same document: 110 whole minutes elapsed.
+      await page.clock.fastForward(Date.parse("2026-12-21T10:50:00.000Z") - Date.parse("2026-12-21T10:00:00.000Z"));
+      assert.deepEqual(
+        await clockReading(page),
+        { text: "01:50:00", datetime: "PT1H50M0S", label: "110 minutes, 0 seconds" },
+        "at 10:50Z the clock, duration and accessible label all read 110 minutes",
+      );
+      assert.equal(await idlePromptCount(page), 0, "the recent interaction keeps the idle prompt closed");
+
+      // Two seconds later on the same document: 110 minutes 2 seconds.
+      await page.clock.runFor(2000);
+      assert.deepEqual(
+        await clockReading(page),
+        { text: "01:50:02", datetime: "PT1H50M2S", label: "110 minutes, 2 seconds" },
+        "two seconds later the clock, duration and accessible label all read 110 minutes 2 seconds",
+      );
+      assert.equal(await idlePromptCount(page), 0, "the idle prompt stays closed two seconds later");
+    });
+  });
+});
+
+describe("timer bar: D2 the 1366 px light header runs Location, timer, New record", () => {
+  it("places the shared timer between the Location breadcrumb and New record with a readable clock", async () => {
+    const { snapshot } = await seededTimer({ clientName: "Northwind Advisory" });
+    const rendered = renderPage("Home", "<p>body</p>", timerLayout(snapshot, REFERENCE));
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      const posts: PostedForm[] = [];
+      await openRendered(page, rendered, { at: REFERENCE, posts });
+      const timer = timerRegion(page);
+      assert.equal(
+        await timer.getByText("Northwind Advisory", { exact: true }).isVisible(),
+        true,
+        "the bar names the client",
+      );
+      assert.equal(await timer.getByText("Research", { exact: true }).isVisible(), true, "the bar names the kind");
+      const clock = await clockReading(page);
+      assert.deepEqual(
+        { text: clock.text, label: clock.label },
+        { text: "00:42:18", label: "42 minutes, 18 seconds" },
+        "the clock reads 00:42:18 and names the same duration",
+      );
+      const breadcrumb = await renderedBox(page.getByRole("navigation", { name: "Location" }).first());
+      const timerBox = await renderedBox(timer);
+      const newRecord = await renderedBox(page.locator(".new-menu > summary").first());
+      assert.ok(breadcrumb.x + breadcrumb.width <= timerBox.x, "the timer follows the Location breadcrumb on the row");
+      assert.ok(timerBox.x + timerBox.width <= newRecord.x, "New record follows the timer on the row");
+      assert.ok(Math.abs(timerBox.y + timerBox.height / 2 - (newRecord.y + newRecord.height / 2)) <= 12, "the timer and New record share one row");
+      assert.equal(
+        await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
+        true,
+        "the header fits the 1366 px viewport without sideways scrolling",
+      );
+      const clockBox = await renderedBox(timer.locator("[data-timer-clock]"));
+      assert.ok(clockBox.width >= 60 && clockBox.height > 0, "the clock keeps its own readable room in the bar");
+      for (const [name, control] of [
+        ["Pause", timer.getByRole("button", { name: "Pause timer" })],
+        ["Stop", timer.getByRole("button", { name: "Stop timer and review draft" })],
+      ] as const) {
+        const box = await renderedBox(control);
+        assert.ok(box.width >= 44 && box.height >= 44, `${name} keeps a reachable target in the header`);
+        assert.ok(
+          box.x >= timerBox.x && box.x + box.width <= timerBox.x + timerBox.width + 1,
+          `${name} stays inside the timer bar`,
+        );
+      }
+      assert.equal(posts.length, 0, "laying out the header submits nothing");
+    });
+  });
+});
+
+describe("timer bar: D2 active controls submit their own native POST", () => {
+  it("submits Pause and Stop from separate copies of the running session with the original startedAt", async () => {
+    const { snapshot } = await seededTimer({ clientName: "Northwind Advisory" });
+    const rendered = renderPage("Home", "<p>body</p>", timerLayout(snapshot, REFERENCE));
+    for (const [name, path] of [
+      ["Pause timer", TIME_ACTION_TARGETS["timer-pause"]],
+      ["Stop timer and review draft", TIME_ACTION_TARGETS["timer-stop"]],
+    ] as const) {
+      await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+        const posts: PostedForm[] = [];
+        await openRendered(page, rendered, { at: REFERENCE, posts });
+        await timerRegion(page).getByRole("button", { name }).click();
+        await waitForSubmitted(page);
+        assert.equal(posts.length, 1, `${name} submits its own form once`);
+        assert.equal(posts[0].path, path, `${name} posts to its guarded target`);
+        assert.deepEqual(posts[0].fields, { startedAt: START }, `${name} carries the original session identity`);
+      });
+    }
+  });
+
+  it("submits the active controls from the keyboard alone", async () => {
+    const { snapshot } = await seededTimer({ clientName: "Northwind Advisory" });
+    const rendered = renderPage("Home", "<p>body</p>", timerLayout(snapshot, REFERENCE));
+    for (const [name, path] of [
+      ["Pause timer", TIME_ACTION_TARGETS["timer-pause"]],
+      ["Stop timer and review draft", TIME_ACTION_TARGETS["timer-stop"]],
+    ] as const) {
+      await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+        const posts: PostedForm[] = [];
+        await openRendered(page, rendered, { at: REFERENCE, posts });
+        for (let attempt = 0; attempt < 40; attempt += 1) {
+          await page.keyboard.press("Tab");
+          const label = await page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? "");
+          if (label === name) break;
+        }
+        assert.equal(
+          await page.evaluate(() => document.activeElement?.getAttribute("aria-label")),
+          name,
+          `the keyboard reaches ${name}`,
+        );
+        await page.keyboard.press("Enter");
+        await waitForSubmitted(page);
+        assert.equal(posts.length, 1, `${name} submits its own form once from the keyboard`);
+        assert.equal(posts[0].path, path, `${name} posts to its guarded target from the keyboard`);
+        assert.deepEqual(posts[0].fields, { startedAt: START }, `${name} carries the original session identity from the keyboard`);
+      });
+    }
+  });
+});
+
+describe("timer bar: D3 the 390 px dark active bar keeps its own row and controls", () => {
+  it("puts the timer below the header controls on a phone and keeps every control reachable", async () => {
+    const { snapshot } = await seededTimer({ clientName: "Northwind Advisory" });
+    const rendered = renderPage("Home", "<p>body</p>", timerLayout(snapshot, REFERENCE));
+    await withDetachedPage({ width: 390, theme: "dark" }, async (page) => {
+      const posts: PostedForm[] = [];
+      await openRendered(page, rendered, { at: REFERENCE, posts });
+      const timer = timerRegion(page);
+      assert.equal(await timer.getByText("Northwind Advisory", { exact: true }).isVisible(), true, "the phone bar names the client");
+      assert.equal(await timer.getByText("Research", { exact: true }).isVisible(), true, "the phone bar names the kind");
+      const timerBox = await renderedBox(timer);
+      const menu = await renderedBox(page.locator(".phone-menu > summary").first());
+      assert.ok(timerBox.y >= menu.y + menu.height - 1, "the timer takes its own row below the header controls");
+      assert.ok(timerBox.x >= 0 && timerBox.x + timerBox.width <= 391, "the timer row stays within the 390 px viewport");
+      assert.equal(
+        await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
+        true,
+        "the phone header fits without sideways scrolling",
+      );
+      const clockBox = await renderedBox(timer.locator("[data-timer-clock]"));
+      assert.ok(clockBox.width >= 60 && clockBox.height > 0, "the clock stays readable at 390 px");
+      let previousRight = -1;
+      for (const [name, control] of [
+        ["Pause", timer.getByRole("button", { name: "Pause timer" })],
+        ["Stop", timer.getByRole("button", { name: "Stop timer and review draft" })],
+      ] as const) {
+        const box = await renderedBox(control);
+        assert.ok(box.width >= 44 && box.height >= 44, `${name} keeps a reachable target on the phone`);
+        assert.ok(box.x >= timerBox.x && box.x + box.width <= timerBox.x + timerBox.width + 1, `${name} stays inside the phone row`);
+        assert.ok(box.x >= previousRight, `${name} does not overlap the control before it`);
+        previousRight = box.x + box.width;
+        assert.ok(
+          clockBox.x + clockBox.width <= box.x + 1,
+          `the clock does not overlap the ${name} control`,
+        );
+      }
+      assert.equal(await idlePromptCount(page), 0, "the phone page opens no idle prompt");
     });
   });
 });
