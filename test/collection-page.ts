@@ -360,6 +360,22 @@ export interface DueRowLayout {
   readonly calendarGap: number;
   /** True when the calendar and its day are held apart by that gap. */
   readonly calendarSeparated: boolean;
+  /** The relative deadline wording the deadline block prints beside its exact date. */
+  readonly relative: string;
+  /** True when the deadline block's words paint with a positive box inside the row. */
+  readonly relativeVisible: boolean;
+  /** True when the deadline block's own box lies inside the row's visible bounds. */
+  readonly deadlineVisible: boolean;
+  /** Where the deadline block sits against the details: `right`, `below` or the row's own width. */
+  readonly deadlinePosition: string;
+  /** True when the deadline block is the row's trailing column rather than beneath the details. */
+  readonly deadlineTrails: boolean;
+  /** True when the status badge's box sits clear of every title fragment, vertically as well. */
+  readonly badgeClearOfTitle: boolean;
+  /** The number of line boxes the title's own link occupies. */
+  readonly titleFragments: number;
+  /** True when the title keeps its full words inside the row's visible bounds. */
+  readonly titleInsideRow: boolean;
 }
 
 /** One rendered rectangle, in viewport coordinates, as the browser lays an element out. */
@@ -392,12 +408,20 @@ export interface FieldMeasurement {
 /** Everything one browser measurement reads from a Due row. */
 export interface RowMeasurement {
   readonly fields: Readonly<Record<string, FieldMeasurement | null>>;
+  readonly row: RenderedRect | null;
+  readonly details: RenderedRect | null;
+  readonly deadline: RenderedRect | null;
+  readonly relative: { readonly text: string; readonly rect: RenderedRect | null; readonly visible: boolean };
   readonly rowtop: {
     readonly display: string;
     readonly direction: string;
     readonly children: readonly string[];
   } | null;
-  readonly title: { readonly anchor: RenderedRect | null; readonly fragments: number } | null;
+  readonly title: {
+    readonly anchor: RenderedRect | null;
+    readonly fragments: number;
+    readonly boxes: readonly RenderedRect[];
+  } | null;
   readonly badge: {
     readonly rect: RenderedRect | null;
     readonly textWrap: string;
@@ -679,28 +703,35 @@ export class CollectionRow {
     // A badge keeps its words on one line and its value does not shrink, so the
     // measured title box never reaches across the badge's leading edge.
     const badgeHolds = badge !== null && badge.textWrap.includes("nowrap") && badge.valueShrink === 0;
+    // The title stays clear of the badge when every line box it wraps onto ends
+    // before the badge's own column or sits wholly above or below it.
     const titleClearOfBadge =
-      taskMeasure !== null &&
-      taskMeasure.containerShrink > 0 &&
-      badgeHolds &&
       title !== null &&
       title.anchor !== null &&
+      badgeHolds &&
       badge !== null &&
       badge.rect !== null &&
-      title.anchor.right <= badge.rect.left + LAYOUT_EPSILON;
+      (title.boxes ?? []).length > 0 &&
+      (title.boxes ?? []).every(
+        (box) =>
+          box.right <= badge.rect!.left + LAYOUT_EPSILON ||
+          box.bottom <= badge.rect!.top + LAYOUT_EPSILON ||
+          box.top >= badge.rect!.bottom - LAYOUT_EPSILON,
+      );
     // The facts line is the row's own direct child that carries the Due field:
     // its direct labelled children are the facts a person reads, in order, and
     // the Due field's trailing edge reaches the line's available right edge.
     const facts = measured.facts;
     const factFields = facts?.fields ?? [];
     const dueRect = measured.fields["Due"]?.container ?? null;
+    // The Due field is the deadline block's own content, so the day trails the
+    // row when the deadline block stands at the row's trailing side.
     const dateTrails =
       dueRect !== null &&
-      facts !== null &&
-      facts.rect !== null &&
-      factFields.length > 0 &&
-      factFields[factFields.length - 1] === "Due" &&
-      Math.abs(facts.rect.right - dueRect.right) <= LAYOUT_EPSILON;
+      measured.deadline !== null &&
+      measured.details !== null &&
+      measured.deadline.left >= measured.details.right - LAYOUT_EPSILON &&
+      dueRect.right <= (measured.row?.right ?? dueRect.right) + LAYOUT_EPSILON;
     const glyph = measured.glyph;
     const day = measured.day;
     const calendarGap =
@@ -708,6 +739,45 @@ export class CollectionRow {
         ? day.rect.left - glyph.rect.right
         : 0;
     const calendar = glyph?.name ?? "";
+    // The deadline block is the Due field's own container, so its placement and
+    // visibility are read from the same measured boxes the row lays out.
+    const deadlineRect = measured.deadline;
+    const detailsRect = measured.details;
+    const rowRect = measured.row;
+    const deadlineVisible =
+      deadlineRect !== null &&
+      rowRect !== null &&
+      deadlineRect.width > 0 &&
+      deadlineRect.height > 0 &&
+      deadlineRect.top >= rowRect.top - LAYOUT_EPSILON &&
+      deadlineRect.bottom <= rowRect.bottom + LAYOUT_EPSILON &&
+      deadlineRect.right <= rowRect.right + LAYOUT_EPSILON;
+    const deadlineSideBySide =
+      deadlineRect !== null &&
+      detailsRect !== null &&
+      deadlineRect.left >= detailsRect.right - LAYOUT_EPSILON &&
+      Math.min(deadlineRect.bottom, detailsRect.bottom) - Math.max(deadlineRect.top, detailsRect.top) >
+        LAYOUT_EPSILON;
+    const deadlineBeneath =
+      deadlineRect !== null && detailsRect !== null && deadlineRect.top >= detailsRect.bottom - LAYOUT_EPSILON;
+    const deadlinePosition = deadlineSideBySide ? "right" : deadlineBeneath ? "below" : "overlapping";
+    const titleBoxes = title?.boxes ?? [];
+    const badgeRect = badge?.rect ?? null;
+    const badgeClearOfTitle =
+      badgeRect !== null &&
+      titleBoxes.length > 0 &&
+      titleBoxes.every(
+        (box) =>
+          box.right <= badgeRect.left + LAYOUT_EPSILON ||
+          box.bottom <= badgeRect.top + LAYOUT_EPSILON ||
+          box.top >= badgeRect.bottom - LAYOUT_EPSILON,
+      );
+    const titleInsideRow =
+      rowRect !== null &&
+      titleBoxes.length > 0 &&
+      titleBoxes.every(
+        (box) => box.left >= rowRect.left - LAYOUT_EPSILON && box.right <= rowRect.right + LAYOUT_EPSILON,
+      );
     return {
       width: options.width,
       theme: options.theme,
@@ -728,6 +798,14 @@ export class CollectionRow {
       day: day === null ? undefined : { label: day.label, day: day.day },
       calendarGap,
       calendarSeparated: calendarGap > 0 && calendar !== "" && day !== null,
+      relative: measured.relative.text,
+      relativeVisible: measured.relative.visible && measured.relative.rect !== null && measured.relative.rect.width > 0,
+      deadlineVisible,
+      deadlinePosition,
+      deadlineTrails: deadlineSideBySide,
+      badgeClearOfTitle,
+      titleFragments: title?.fragments ?? 0,
+      titleInsideRow,
     };
   }
 
@@ -842,10 +920,21 @@ export class CollectionRow {
             };
       const taskValue = taskContainer === null ? null : taskContainer.querySelector("[data-field-value]");
       const titleAnchor = taskValue === null ? null : taskValue.querySelector("a");
+      const titleBoxes =
+        titleAnchor === null
+          ? []
+          : Array.from(titleAnchor.getClientRects()).map((box) => ({
+              left: box.left,
+              top: box.top,
+              right: box.right,
+              bottom: box.bottom,
+              width: box.width,
+              height: box.height,
+            }));
       const title =
         titleAnchor === null
           ? null
-          : { anchor: rectOf(titleAnchor), fragments: titleAnchor.getClientRects().length };
+          : { anchor: rectOf(titleAnchor), fragments: titleAnchor.getClientRects().length, boxes: titleBoxes };
       const statusContainer = containerOf("Status");
       const statusValue = statusContainer === null ? null : statusContainer.querySelector("[data-field-value]");
       const badgeElement = statusValue === null ? null : statusValue.querySelector("[data-tone]");
@@ -858,12 +947,31 @@ export class CollectionRow {
               valueShrink: statusValue === null ? 1 : number(getComputedStyle(statusValue).flexShrink),
             };
       const dueContainer = containerOf("Due");
-      const factsElement =
-        dueContainer === null || dueContainer === row
+      const deadlineElement =
+        dueContainer === null ? null : dueContainer.parentElement;
+      const detailsElement =
+        deadlineElement === null || deadlineElement.parentElement === null
           ? null
-          : Array.from(row.children).find(
-              (child) => child !== rowtopElement && child.contains(dueContainer),
-            ) ?? dueContainer.parentElement;
+          : Array.from(deadlineElement.parentElement.children).find(
+              (child) => child !== deadlineElement && child.classList.contains("details"),
+            ) ?? null;
+      const relativeElement =
+        deadlineElement === null ? null : deadlineElement.querySelector("[data-deadline]");
+      const relative =
+        relativeElement === null
+          ? { text: "", rect: null, visible: false }
+          : {
+              text: (relativeElement.textContent ?? "").replace(/\s+/g, " ").trim(),
+              rect: rectOf(relativeElement),
+              visible: visible(relativeElement),
+            };
+      const factsElement = (() => {
+        const ownerContainer = containerOf("Owner");
+        const priorityContainer = containerOf("Priority");
+        const holder = ownerContainer ?? priorityContainer;
+        if (holder === null || holder.parentElement === null) return null;
+        return holder.parentElement === row ? holder : holder.parentElement;
+      })();
       const factsStyle = factsElement === null ? null : getComputedStyle(factsElement);
       const facts =
         factsElement === null || factsStyle === null
@@ -899,7 +1007,19 @@ export class CollectionRow {
               label: (dayElement.textContent ?? "").replace(/\s+/g, " ").trim(),
               day: dayElement.getAttribute("datetime") ?? "",
             };
-      return { fields, rowtop, title, badge, facts, glyph, day };
+      return {
+        fields,
+        row: rectOf(row),
+        details: rectOf(detailsElement),
+        deadline: rectOf(deadlineElement),
+        relative,
+        rowtop,
+        title,
+        badge,
+        facts,
+        glyph,
+        day,
+      };
     }, labels);
     const validated: Record<string, FieldMeasurement | null> = {};
     for (const [label, field] of Object.entries(raw.fields)) {
@@ -948,9 +1068,21 @@ export class DueGroup {
     return attrOf(this.element, "data-group");
   }
 
-  /** The heading a person reads over the group. */
+  /** The heading a person reads over the group, apart from its count chip. */
   get title(): string {
-    return visibleText(this.page.descendants(this.element).find((element) => element.tag === "h2"));
+    const heading = this.page.descendants(this.element).find((element) => element.tag === "h2");
+    return visibleText(this.page.within(heading, "data-group-title")[0]);
+  }
+
+  /** The numeric count the band prints in its chip beside the heading, or "" when it prints none. */
+  get printedCount(): string {
+    const chip = this.page.within(this.element, "data-group-count")[0];
+    return visibleText(chip);
+  }
+
+  /** The count the band's heading states as words, such as `2 tasks`. */
+  get countWords(): string {
+    return visibleText(this.page.within(this.element, "data-group-count-said")[0]);
   }
 
   /** The range caption beside the heading. */
@@ -1000,8 +1132,9 @@ export class DueGroup {
 
   /**
    * The group's own creation control, read beside its name: the anchor the band
-   * draws in its heading, never a title link inside a row it lists. A band that
-   * offers no action has none.
+   * draws in its heading, never a title link inside a row it lists. The Due
+   * page now keeps its one action beside the page heading, so a band that
+   * offers no action of its own answers none.
    */
   get actionElement(): PageElement | undefined {
     const rows = this.page.within(this.element, "data-record-id");
@@ -1015,11 +1148,38 @@ export class DueGroup {
     return found.length === 1 ? found[0] : undefined;
   }
 
-  /** The group's own Add task action, which both branches offer. */
+  /** The group's own Add task action, which only a band that draws one offers. */
   get add(): CollectionLink | undefined {
     const found = this.links.filter((link) => link.label === "Add task");
     return found.length === 1 ? found[0] : undefined;
   }
+}
+
+/**
+ * One calendar tile as a reader meets it: its own date, the words it shows in
+ * the tile (`Today` or the abbreviated weekday), its unpadded number, the
+ * accessible words naming the month, year and task count, the count itself, its
+ * decorative marker and whether it is highlighted as today.
+ */
+export interface CalendarTile {
+  readonly date: string;
+  readonly words: string;
+  readonly number: string;
+  readonly said: string;
+  readonly tasks: number;
+  readonly marker: boolean;
+  readonly today: boolean;
+  readonly month: string;
+}
+
+/** The Due page's rolling calendar panel: its heading, range, eight tiles and footer tallies. */
+export interface DueCalendar {
+  readonly heading: string;
+  readonly range: string;
+  readonly rangeDays: readonly string[];
+  readonly days: readonly CalendarTile[];
+  readonly total: string;
+  readonly dueToday: string;
 }
 
 /** One native select the page offers, by the label associated with it. */
@@ -1103,6 +1263,47 @@ export class DuePage {
   filter(label: string): FilterSelect | undefined {
     const found = this.filters.filter((entry) => entry.label === label);
     return found.length === 1 ? found[0] : undefined;
+  }
+
+  /** The page's rolling calendar panel, read from its own marked elements. */
+  get calendar(): DueCalendar {
+    const root = this.page.withAttr("data-due-calendar")[0];
+    const rangeElement = this.page.descendants(root).find((element) => attrOf(element, "data-calendar-range") !== undefined);
+    const tiles = this.page.within(root, "data-calendar-day").map((tile) => {
+      const time = this.page.descendants(tile).find((element) => element.tag === "time");
+      const wordsElement = this.page.descendants(time).find((element) => element.tag === "span");
+      const numberElement = this.page.descendants(time).find((element) => element.tag === "b");
+      const monthElement = this.page.descendants(tile).find((element) => attrOf(element, "class").includes("calendar-month"));
+      const said = visibleText(this.page.within(tile, "data-calendar-said")[0]);
+      const parsed = Number(attrOf(tile, "data-calendar-tasks"));
+      return {
+        date: attrOf(time, "datetime"),
+        words: visibleText(wordsElement),
+        number: visibleText(numberElement),
+        said,
+        tasks: Number.isFinite(parsed) ? parsed : 0,
+        marker: this.page.within(tile, "data-calendar-marker").length > 0,
+        today: attrOf(tile, "aria-current") === "date",
+        month: visibleText(monthElement),
+      };
+    });
+    return {
+      heading: visibleText(root === undefined ? undefined : this.page.descendants(root).find((element) => attrOf(element, "data-calendar-title") !== undefined)),
+      range: visibleText(rangeElement),
+      rangeDays: this.page
+        .descendants(rangeElement)
+        .filter((element) => element.tag === "time")
+        .map((element) => attrOf(element, "datetime")),
+      days: tiles,
+      total: visibleText(this.page.within(root, "data-calendar-total")[0]),
+      dueToday: visibleText(this.page.within(root, "data-calendar-due-today")[0]),
+    };
+  }
+
+  /** Every task-creation anchor in main, in document order, duplicates included. */
+  get taskActions(): readonly CollectionLink[] {
+    const main = this.page.elements.find((element) => element.tag === "main");
+    return linksIn(this.page, main).filter((link) => link.href === "/new/task" || link.href.startsWith("/new/task?"));
   }
 
   /** Every group the page draws, in document order. */

@@ -1,0 +1,6 @@
+{
+  "pr": 1382,
+  "pr_url": "https://github.com/PeterGreenAppliedAI/devmesh-client-ops/pull/1382",
+  "summary": "Rebuilt /due around Home's Due soon wording and shared rolling range, adding the eight-day featured calendar beside the native filter in one responsive summary, per-group counted panels with separately marked headings, a separate relative-deadline and exact-date block per row, and exactly one client-scoped Add task action beside the page heading; tests, the Due reader and ARCHITECTURE.md were updated with it.",
+  "tests_pass": true
+}

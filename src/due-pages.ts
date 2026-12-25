@@ -11,7 +11,8 @@
  *
  * The filter is a native GET form targeting `/due`: returning both controls to
  * All restores the full list, and the controls stay usable when a filter
- * matches nothing. The page offers no write action.
+ * matches nothing. One Add task action sits beside the page heading, scoped to
+ * the active client filter, and the page offers no write action.
  */
 import {
   addCalendarDays,
@@ -20,12 +21,12 @@ import {
   selectDueTasks,
 } from "./dashboard.ts";
 import { createStartHref } from "./create-start-pages.ts";
-import { escapeHtml, renderPage, secondaryAddLink, type Page } from "./html.ts";
+import { escapeHtml, link, primaryAddLink, renderPage, type Page } from "./html.ts";
 import { statusBadge, enumLabel, readableDate } from "./ui-values.ts";
 import { initialsOf } from "./dashboard.ts";
 import { layoutContextFor, type LayoutClient } from "./layout.ts";
 import type { Snapshot, Task } from "./store.ts";
-import { link, showValue, titleLink } from "./work-pages.ts";
+import { showValue, titleLink } from "./work-pages.ts";
 import { icon, priorityGlyph } from "./ui-icons.ts";
 
 /** The board convention for a task without a project. */
@@ -49,25 +50,71 @@ function field(labelText: string, value: string): string {
 
 /**
  * One stored calendar day as a semantic `time`: the machine date as the
- * `datetime` attribute and the shared readable text as its content, both
- * escaped. The row's date field, the introduction and both group captions use
- * this one helper, so a day reads the same everywhere on the page.
+ * `datetime` attribute and the readable words as its content, both escaped.
+ * The weekday is omitted only where a range or caption reads as one phrase
+ * (`22 Dec 2026 – 29 Dec 2026`), while the full weekday-bearing readable date
+ * stays the title and the row and introduction keep their own weekday.
  */
-function time(day: string): string {
-  return `<time datetime="${escapeHtml(day)}">${escapeHtml(readableDate(day))}</time>`;
+function time(day: string, withWeekday = true): string {
+  const readable = readableDate(day);
+  if (withWeekday) {
+    return `<time datetime="${escapeHtml(day)}">${escapeHtml(readable)}</time>`;
+  }
+  const words = readable.split(" ").slice(1).join(" ");
+  return `<time datetime="${escapeHtml(day)}" title="${escapeHtml(readable)}">${escapeHtml(words)}</time>`;
+}
+
+/** The inclusive rolling window spelled as one written range, spaced en dash. */
+function duesoonRange(today: string, lastDueSoon: string): string {
+  return `${time(today, false)} – ${time(lastDueSoon, false)}`;
+}
+
+/** UTC calendar-day ordinal of an already selected ISO day, in whole days. */
+function dayOrdinal(day: string): number {
+  const at = new Date(0);
+  at.setUTCFullYear(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1, Number(day.slice(8, 10)));
+  at.setUTCHours(0, 0, 0, 0);
+  return Math.round(at.getTime() / 86400000);
 }
 
 /**
- * One task row in the reference's three lines: the linked title with its status
- * badge opposite, the slash-separated ancestry of its actual client, engagement
- * and (optional) project as working links, then its owner with initials, its
- * priority and its calendar-marked due date at the right. The date is a
- * semantic `time` holding the stored calendar day with readable text, so a day
- * reads the same here as in the introduction and both group captions. Every
- * stored value is escaped and the title link points at the existing detail page,
- * with the task id encoded as one URL segment.
+ * The signed whole-day distance from the reference day to a stored calendar
+ * day, read from UTC midnight ordinals of the two literal ISO dates so no
+ * daylight-saving shift can change the count. Positive is ahead, negative is
+ * overdue and zero is today.
  */
-function renderTaskRow(task: Task, snapshot: Snapshot): string {
+function daysFrom(today: string, day: string): number {
+  return dayOrdinal(day) - dayOrdinal(today);
+}
+
+/**
+ * The relative deadline beside the exact date: the singular, plural and Today
+ * forms all derived from the signed calendar-day difference, never from
+ * elapsed local hours. An unrecognized or empty day has no relative wording.
+ */
+function relativeDeadline(today: string, day: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return "";
+  const delta = daysFrom(today, day);
+  if (delta === 0) return "Today";
+  if (delta < 0) {
+    const late = -delta;
+    return `${late} ${late === 1 ? "day" : "days"} overdue`;
+  }
+  return `In ${delta} ${delta === 1 ? "day" : "days"}`;
+}
+
+/**
+ * One task row: the details area holding the linked title with its status badge
+ * opposite, the slash-separated ancestry of its actual client, engagement and
+ * (optional) project as working links and its owner with initials and priority;
+ * then the deadline block with the relative wording above the calendar-marked
+ * exact stored day. The date is a semantic `time` holding the stored calendar
+ * day with readable text, so a day reads the same here as in the introduction
+ * and both group captions. Every stored value is escaped and the title link
+ * points at the existing detail page, with the task id encoded as one URL
+ * segment.
+ */
+function renderTaskRow(task: Task, snapshot: Snapshot, today: string): string {
   const dueDate = task.dueDate ?? "";
   const clientName = nameOf(snapshot.clients, task.clientId);
   const engagementName = nameOf(snapshot.engagements, task.engagementId);
@@ -101,49 +148,65 @@ function renderTaskRow(task: Task, snapshot: Snapshot): string {
       ? ""
       : `<span class="avatar" aria-hidden="true">${escapeHtml(initials)}</span>`;
   const owner = `${ownerTile}${field("Owner", showValue(task.owner))}`;
+  const relative = relativeDeadline(today, dueDate);
+  const relativeHtml =
+    relative === ""
+      ? ""
+      : `<strong class="deadline-word" data-deadline>${escapeHtml(relative)}</strong>`;
   return [
-    `<li class="row" data-row data-record-id="${escapeHtml(task.id)}">`,
+    `<li class="row due-row" data-row data-record-id="${escapeHtml(task.id)}">`,
+    `<div class="details">`,
     `<span class="rowtop"><span class="target" data-field-label="Task"><span class="field-label">Task</span> <span class="field-value" data-field-value="Task">${titleLink(
       `/tasks/${encodeURIComponent(task.id)}`,
       task.title,
     )}</span></span> ${field("Status", statusBadge(task.status))}</span>`,
     `<span class="ancestry">${ancestry.join(separator)}</span>`,
-    `<span class="facts">${owner} ${field("Priority", `${priorityGlyph(task.priority)} ${escapeHtml(enumLabel(task.priority))}`)} ${field(
-      "Due",
-      `<span class="glyph" data-icon="calendar">${icon("calendar")}</span>${time(dueDate)}`,
-    )}</span>`,
+    `<span class="facts">${owner} ${field("Priority", `${priorityGlyph(task.priority)} ${escapeHtml(enumLabel(task.priority))}`)}</span>`,
+    `</div>`,
+    `<div class="deadline">${relativeHtml}<span class="field date" data-field-label="Due"><span class="field-label">Due</span> <span class="field-value" data-field-value="Due"><span class="glyph" data-icon="calendar">${icon("calendar")}</span>${time(dueDate)}</span></span></div>`,
     `</li>`,
   ].join("");
 }
 
+/** The singular or plural count wording for one printed tally. */
+function countWording(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
 /**
- * One group band: its display name and applicable range at the left of the
- * reference's tinted heading rule, its own Add task action beside them, then
- * the rows -- or, for an empty group, the group's explanatory sentence. The
- * band takes its own `id` so the shared group-heading tint rules reach it, and
- * the action is offered in both branches, so an empty group still leads to its
- * own creation flow. `caption` is already-composed markup (the shared `time`
- * helper's output), so it is placed as given and never escaped a second time;
- * only the title and the empty sentence are plain text, escaped here.
+ * One group panel: a separately marked visible heading carrying its own numeric
+ * count chip, its applicable range caption, then the rows -- or, for an empty
+ * group, the group's explanatory sentence. The count is derived from the rows
+ * the panel draws in both branches, and the band keeps its own `id` so the
+ * shared group-heading tint rules reach it. `caption` is already-composed
+ * markup (the shared `time` helper's output), so it is placed as given and
+ * never escaped a second time; only the title and the empty sentence are plain
+ * text, escaped here.
  */
 function renderGroup(
   title: string,
   id: string,
   caption: string,
-  action: string,
   tasks: readonly Task[],
   snapshot: Snapshot,
   empty: string,
+  today: string,
 ): string {
-  const heading = `<div class="grouphead"><h2 data-group-heading="${escapeHtml(title)}"><i aria-hidden="true"></i>${escapeHtml(title)}</h2><p class="range" data-range="${escapeHtml(title)}">${caption}</p>${secondaryAddLink(action, "Add task")}</div>`;
+  const count = tasks.length;
+  const heading = [
+    `<div class="grouphead">`,
+    `<h2 data-group-heading="${escapeHtml(title)}"><i aria-hidden="true"></i><span class="group-title" data-group-title>${escapeHtml(title)}</span> <span class="count" data-group-count aria-hidden="true">${count}</span><span class="visually-hidden" data-group-count-said>${escapeHtml(countWording(count, "task", "tasks"))}</span></h2>`,
+    `<p class="range" data-range="${escapeHtml(title)}">${caption}</p>`,
+    `</div>`,
+  ].join("");
   if (tasks.length === 0) {
-    return `<section class="group due-group" id="${id}" data-group="${escapeHtml(title)}">${heading}<p data-group-empty="${escapeHtml(title)}">${escapeHtml(empty)}</p></section>`;
+    return `<section class="group due-group panel" id="${id}" data-group="${escapeHtml(title)}">${heading}<p data-group-empty="${escapeHtml(title)}">${escapeHtml(empty)}</p></section>`;
   }
   return [
-    `<section class="group due-group" id="${id}" data-group="${escapeHtml(title)}">`,
+    `<section class="group due-group panel" id="${id}" data-group="${escapeHtml(title)}">`,
     heading,
     `<ul class="rows due-list">`,
-    ...tasks.map((task) => renderTaskRow(task, snapshot)),
+    ...tasks.map((task) => renderTaskRow(task, snapshot, today)),
     `</ul></section>`,
   ].join("\n");
 }
@@ -182,6 +245,60 @@ function renderFilterForm(
   ].join("\n");
 }
 
+/** One calendar day tile: its weekday or Today, unpadded number, month note. */
+function renderCalendarDay(day: string, today: string, tasks: number): string {
+  const readable = readableDate(day);
+  const [weekday, number, month, year] = readable.split(" ");
+  const isToday = day === today;
+  const previous = addCalendarDays(day, -1);
+  const monthChanges = previous.slice(0, 7) !== day.slice(0, 7);
+  const dayNumber = Number(number);
+  const classes = ["calendar-day"];
+  if (isToday) classes.push("today");
+  if (monthChanges) classes.push("new-month");
+  const said = ` ${month} ${year}, ${tasks === 0 ? "no tasks" : countWording(tasks, "task", "tasks")}`;
+  // The date label starts on the tile's own text so a screen reader announcing
+  // the date hears the month and year beside the words and number it reads.
+  const monthNote =
+    monthChanges && !isToday
+      ? `<small class="calendar-month" aria-hidden="true">${escapeHtml(month ?? "")}</small>`
+      : "";
+  return [
+    `<li class="${classes.join(" ")}" data-calendar-day data-calendar-date="${escapeHtml(day)}" data-calendar-tasks="${tasks}"${isToday ? ' data-calendar-today aria-current="date"' : ""}${monthChanges ? " data-calendar-month" : ""}${tasks > 0 ? " data-calendar-occupied" : ""}>`,
+    `<time datetime="${escapeHtml(day)}" title="${escapeHtml(readable)}"><span>${isToday ? "Today" : escapeHtml(weekday ?? "")}</span><b>${escapeHtml(String(dayNumber))}</b>${monthNote}</time>`,
+    `<span class="visually-hidden" data-calendar-said>${escapeHtml(said)}</span>`,
+    tasks > 0 ? `<i class="calendar-marker" aria-hidden="true" data-calendar-marker></i>` : "",
+    `</li>`,
+  ].join("");
+}
+
+/** The day tiles of the rolling window, with the shared label and range. */
+function renderCalendar(today: string, lastDueSoon: string, tasks: readonly Task[]): string {
+  const byDay = new Map<string, number>();
+  for (const task of tasks) {
+    const day = task.dueDate ?? "";
+    if (day === "") continue;
+    byDay.set(day, (byDay.get(day) ?? 0) + 1);
+  }
+  const days: string[] = [];
+  for (let offset = 0; offset <= DUE_SOON_DAYS; offset += 1) {
+    days.push(addCalendarDays(today, offset));
+  }
+  const total = [...byDay.values()].reduce((sum, count) => sum + count, 0);
+  const todayCount = byDay.get(today) ?? 0;
+  const label = enumLabel("due_soon");
+  return [
+    `<section class="overview due-calendar" data-due-calendar aria-labelledby="due-calendar-title">`,
+    `<div class="overview-title"><span class="glyph" data-icon="calendar">${icon("calendar")}</span><h2 id="due-calendar-title" data-calendar-title>${escapeHtml(label)}</h2></div>`,
+    `<p class="calendar-range" data-calendar-range>${duesoonRange(today, lastDueSoon)}</p>`,
+    `<ol class="days" aria-label="Tasks by due date">`,
+    ...days.map((day) => renderCalendarDay(day, today, byDay.get(day) ?? 0)),
+    `</ol>`,
+    `<div class="overview-foot"><span data-calendar-total><i class="marker" aria-hidden="true"></i>${escapeHtml(countWording(total, "task due", "tasks due"))}</span><span data-calendar-due-today>${escapeHtml(`${todayCount} due today`)}</span></div>`,
+    `</section>`,
+  ].join("\n");
+}
+
 /** The distinct nonempty owners of the unfiltered selection, by stored string. */
 function ownerOptionsOf(groups: {
   readonly overdue: readonly Task[];
@@ -198,7 +315,9 @@ function ownerOptionsOf(groups: {
  * query by `get`, ignoring every other parameter. The unfiltered selection is
  * reused when both controls are clear, and the selector is asked again
  * otherwise, so a missing or empty value means All and an unknown nonempty
- * value still narrows the list to nothing.
+ * value still narrows the list to nothing. The page heading carries the one
+ * scoped Add task action; the calendar, filter and both groups all derive from
+ * the same selected tasks.
  */
 export function renderDuePage(
   snapshot: Snapshot,
@@ -228,27 +347,40 @@ export function renderDuePage(
     "task",
     matchedClient === undefined ? undefined : { kind: "client", id: matchedClient.id },
   );
-  const body = [
-    `<p data-due-introduction>Tasks needing attention as of ${time(today)}.</p>`,
+  const summary = [
+    `<div class="due-summary" data-due-summary>`,
     renderFilterForm(layout.clients, ownerOptionsOf(unfiltered), owner, clientId),
+    renderCalendar(today, lastDueSoon, selected.dueSoon),
+    `</div>`,
+  ].join("\n");
+  const body = [
+    summary,
     renderGroup(
       "Overdue",
       "overdue",
-      `Before ${time(today)}`,
-      creationHref,
+      `Before ${time(today, false)}`,
       selected.overdue,
       snapshot,
       "No tasks are overdue for this filter.",
+      today,
     ),
     renderGroup(
-      "Due this week",
+      enumLabel("due_soon"),
       "due-soon",
-      `${time(today)} to ${time(lastDueSoon)}`,
-      creationHref,
+      duesoonRange(today, lastDueSoon),
       selected.dueSoon,
       snapshot,
       "No tasks are due in this range for this filter.",
+      today,
     ),
   ].join("\n");
-  return renderPage("Due", body, layout);
+  return renderPage("Due", body, {
+    ...layout,
+    renderHeading: (h1Html: string) => [
+      `<div class="due-head">`,
+      `<div class="due-head-row">${h1Html}<p class="due-start">${primaryAddLink(creationHref, "Add task")}</p></div>`,
+      `<p class="due-intro" data-due-introduction>Tasks needing attention as of ${time(today)}.</p>`,
+      `</div>`,
+    ].join("\n"),
+  });
 }
