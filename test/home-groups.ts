@@ -795,8 +795,33 @@ async function tileLayout(view: BrowserPage, card: string): Promise<HomeTileLayo
           }
           return { text: text.trim(), lines: lines.size, words: text.replace(/\s+/g, " ").trim() };
         });
-        const between = (element.textContent ?? "").trim();
-        const dashShown = between.includes("\u2013");
+        // The separator is its own text node: it has to be painted with a
+        // positive rectangle that sits inside the tile, not merely present in
+        // the text content. Wrapping between the two dates stays allowed.
+        const separator = (() => {
+          const tile = element.closest("[data-card]");
+          const tileBox = tile === null ? null : tile.getBoundingClientRect();
+          const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+            const value = node.textContent ?? "";
+            const at = value.indexOf("\u2013");
+            if (at < 0) continue;
+            const span = document.createRange();
+            span.setStart(node, at);
+            span.setEnd(node, at + 1);
+            const rects = Array.from(span.getClientRects()).filter(
+              (rect) => rect.width > 0 && rect.height > 0,
+            );
+            if (rects.length === 0) continue;
+            const inside = tileBox !== null && rects.every((rect) =>
+              rect.left >= tileBox.left - 0.5 && rect.right <= tileBox.right + 0.5 &&
+              rect.top >= tileBox.top - 0.5 && rect.bottom <= tileBox.bottom + 0.5,
+            );
+            return { shown: true, inside };
+          }
+          return { shown: false, inside: false };
+        })();
+        const dashShown = separator.shown && separator.inside;
         const endpointsShown = lineCounts.every((one) => one.lines >= 1 && one.words !== "");
         return { lineCounts, dashShown, endpointsShown };
       })
