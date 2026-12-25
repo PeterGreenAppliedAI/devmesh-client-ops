@@ -15,7 +15,8 @@
 import { isEffectivelyArchived } from "./archive.ts";
 import { layoutContextFor } from "./layout.ts";
 import { readableDate, statusBadge } from "./ui-values.ts";
-import { archiveNotice } from "./archive-pages.ts";
+import { archiveNotice, visibleRecords } from "./archive-pages.ts";
+import { meetingHeadings } from "./meeting-labels.ts";
 import {
   escapeHtml,
   fieldErrorsFor,
@@ -1021,8 +1022,14 @@ export function meetingRoutes(store: Store): MeetingRoutes {
       facts.push({ label: "Status", value: statusBadge("archived") });
     }
     const notice = archiveNotice(snap, meeting);
+    // The compact heading compares exact stored titles across the meetings the
+    // workspace shows, so a namesake on another date still qualifies this page
+    // and a directly requested meeting keeps the same heading Home links to. A
+    // meeting hidden through an archived ancestor is absent from that visible
+    // collection and falls back to its stored title.
+    const headings = meetingHeadings(visibleRecords(snap, snap.meetings));
     return recordPage({
-      title: meeting.title,
+      title: headings.get(meeting.id) ?? meeting.title,
       family: "Meeting",
       icon: "meeting",
       facts,
