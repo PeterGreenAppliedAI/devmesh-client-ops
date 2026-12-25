@@ -773,7 +773,7 @@ describe("canonical origin and Host checks", () => {
       assert.match(sectionOf("Tasks due soon"), new RegExp(`href="/tasks/${waiting.id}"`));
       assert.ok(
         sectionOf("Tasks due soon").includes(
-          '<time datetime="2026-11-22" title="Sun 22 Nov 2026">22 Nov</time>\u2013<time datetime="2026-11-29" title="Sun 29 Nov 2026">29 Nov</time>',
+          '<time datetime="2026-11-22" title="Sun 22 Nov 2026">22 Nov 2026</time> \u2013 <time datetime="2026-11-29" title="Sun 29 Nov 2026">29 Nov 2026</time>',
         ),
       );
       // An open blocker is shown; the question on the archived client is not.

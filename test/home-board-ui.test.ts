@@ -504,7 +504,7 @@ describe("home rows: the same task facts as one compact row", () => {
       assert.deepEqual(homeRange(home, "Overdue tasks").days, ["2028-02-29", "2028-02-29"]);
       assert.equal(homeRange(home, "Overdue tasks").text, "29 Feb\u201329 Feb", "the overdue band names its own range compactly");
       assert.deepEqual(homeRange(home, "Tasks due soon").days, ["2028-03-01", "2028-03-08"]);
-      assert.equal(homeRange(home, "Tasks due soon").text, "1 Mar\u20138 Mar", "the due-soon band names its own range compactly");
+      assert.equal(homeRange(home, "Tasks due soon").text, "1 Mar 2028 \u2013 8 Mar 2028", "the due-soon band names its whole window in full dates");
       // Both in-range tasks are unfinished and their dates are inside the band.
       assert.deepEqual(homeIdsOf(home, "Tasks due soon"), [seeded.soonId, seeded.endOfWindowId]);
       assert.deepEqual(
@@ -522,7 +522,7 @@ describe("home rows: the same task facts as one compact row", () => {
       // The tiles count the whole selection, not the displayed rows.
       assert.deepEqual(homeCounts(home), [1, 2, 0], "the tiles count the whole selection");
       // Every summary tile reaches a fragment in this page, or stays inert.
-      assert.deepEqual(home.cards.map((one) => one.card), ["overdue", "due", "waiting"], "Overdue, Due this week, Waiting");
+      assert.deepEqual(home.cards.map((one) => one.card), ["overdue", "due", "waiting"], "Overdue, Due soon, Waiting");
       assert.equal(homeCard(home, "overdue")!.href, "#overdue");
       assert.equal(homeCard(home, "due")!.href, "#due-soon");
       assert.equal(homeCard(home, "waiting")!.href, "", "an empty Waiting tile is inert");
@@ -669,7 +669,7 @@ describe("home rows: the same task facts as one compact row", () => {
       assert.deepEqual(homeCounts(emptyHome), [0, 0, 0], "the three tiles print zero");
       assert.deepEqual(
         emptyHome.cards.map((one) => one.label),
-        ["Overdue task", "Due this week", "Waiting task"],
+        ["Overdue task", "Due soon", "Waiting task"],
         "each tile names its own tally",
       );
       assert.ok(!document.includes('class="due-summary"'), "no dated count line is drawn");
@@ -1463,7 +1463,7 @@ describe("home composition: one row per qualifying record in its first attention
       assert.deepEqual(homeRange(home, "Overdue tasks").days, ["2026-12-03", "2026-12-03"]);
       assert.equal(homeRange(home, "Overdue tasks").text, "3 Dec\u20133 Dec", "the overdue band names its own range compactly");
       assert.deepEqual(homeRange(home, "Tasks due soon").days, ["2026-12-04", "2026-12-11"]);
-      assert.equal(homeRange(home, "Tasks due soon").text, "4 Dec\u201311 Dec", "the due-soon band names its own range compactly");
+      assert.equal(homeRange(home, "Tasks due soon").text, "4 Dec 2026 \u2013 11 Dec 2026", "the due-soon band names its whole window in full dates");
     } finally {
       await server.close();
     }
@@ -1559,7 +1559,7 @@ describe("home tiles: three counts at the request-local day, each naming its wor
       const document = (await send(server.origin, { path: "/" })).body;
 
       const home = readHome(document);
-      assert.deepEqual(home.cards.map((one) => one.card), ["overdue", "due", "waiting"], "Overdue, Due this week, Waiting, in order");
+      assert.deepEqual(home.cards.map((one) => one.card), ["overdue", "due", "waiting"], "Overdue, Due soon, Waiting, in order");
       assert.deepEqual(homeCounts(home), [1, 2, 1], "each tile counts its whole selection");
       assert.equal(homeCard(home, "overdue")!.label, "Overdue task");
       assert.equal(homeCard(home, "overdue")!.hint, "Renew", "the overdue tile names its first task");
@@ -1568,10 +1568,79 @@ describe("home tiles: three counts at the request-local day, each naming its wor
 
       // Each tile's own destination resolves to the group that holds the work.
       assert.ok(cardLandsOn(home, homeCard(home, "overdue")!, renew.id), "Overdue lands on Renew");
-      assert.ok(cardLandsOn(home, homeCard(home, "due")!, call.id), "Due this week lands on Call");
-      assert.ok(cardLandsOn(home, homeCard(home, "due")!, review.id), "Due this week also holds Review");
-      assert.deepEqual(homeIdsOf(home, "Tasks due soon"), [call.id, review.id], "Due this week reads Call then Review");
+      assert.ok(cardLandsOn(home, homeCard(home, "due")!, call.id), "Due soon lands on Call");
+      assert.ok(cardLandsOn(home, homeCard(home, "due")!, review.id), "Due soon also holds Review");
+      assert.deepEqual(homeIdsOf(home, "Tasks due soon"), [call.id, review.id], "Due soon reads Call then Review");
       assert.ok(cardLandsOn(home, homeCard(home, "waiting")!, reply.id), "Waiting lands on Reply");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("shows a Due soon tile and its band on Tuesday 22 December 2026, beside Time this week's own week", async () => {
+    const server = await running({ now: clockAt("2026-12-22") });
+    try {
+      const client = await server.store.createClient({ name: "Northwind" });
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "Q1 plan" });
+      const base = { clientId: client.id, engagementId: engagement.id };
+      const call = await server.store.createTask({ ...base, title: "Call", status: "open", priority: "normal", dueDate: "2026-12-22" });
+      const review = await server.store.createTask({ ...base, title: "Review", status: "open", priority: "normal", dueDate: "2026-12-29" });
+      await server.store.createTask({ ...base, title: "Later", status: "open", priority: "normal", dueDate: "2026-12-30" });
+      const document = (await send(server.origin, { path: "/" })).body;
+
+      const home = readHome(document);
+      assert.deepEqual(homeCounts(home), [0, 2, 0], "only the two tasks inside the window are counted");
+      const due = homeCard(home, "due")!;
+      assert.equal(due.label, "Due soon", "the tile reuses the approved Due soon wording");
+      assert.equal(due.hint, "1 due today \u00b7 22 Dec 2026 \u2013 29 Dec 2026", "the tile names its subtotal and the full window");
+      assert.deepEqual(due.rangeDays, ["2026-12-22", "2026-12-29"], "the tile marks both endpoint days");
+      assert.equal(due.target, "due-soon", "the tile opens the Due soon band");
+      assert.equal(homeGroupOf(home, "Tasks due soon")!.heading, "Due soon", "the band carries the same wording");
+      assert.equal(homeRange(home, "Tasks due soon").text, "22 Dec 2026 \u2013 29 Dec 2026", "the band names the whole window");
+      assert.deepEqual(homeRange(home, "Tasks due soon").days, ["2026-12-22", "2026-12-29"], "both endpoints are semantic dates");
+      assert.deepEqual(homeIdsOf(home, "Tasks due soon"), [call.id, review.id], "Call then Review, later omitted");
+      assert.ok(cardLandsOn(home, due, call.id) && cardLandsOn(home, due, review.id), "the tile lands on both rows");
+
+      // The weekly time panel keeps its own Monday-Sunday report untouched.
+      const week = home.page.withAttr("data-week-panel").find((one) => attrOf(one, "data-week-panel") === "home");
+      assert.notEqual(week, undefined, "Home draws its own Time this week panel");
+      const heading = home.page.descendants(week).find((child) => child.tag === "h2");
+      assert.match(visibleText(heading), /Time this week/, "the panel keeps its heading");
+      const range = home.page.descendants(week).find((child) => child.attrs.some((entry) => entry.name === "data-week-range"));
+      assert.equal(visibleText(range), "21\u201327 Dec", "Time this week still names 21-27 Dec");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("rolls the Due soon window over the new year from Friday 25 December 2026 through 1 January 2027", async () => {
+    const server = await running({ now: clockAt("2026-12-25") });
+    try {
+      const client = await server.store.createClient({ name: "Northwind Advisory" });
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "Spring Planning Review" });
+      const base = { clientId: client.id, engagementId: engagement.id };
+      await server.store.createTask({ ...base, title: "Renew", status: "open", priority: "normal", dueDate: "2026-12-20" });
+      const today = await server.store.createTask({ ...base, title: "Confirm the workshop agenda", status: "in_progress", priority: "normal", dueDate: "2026-12-25" });
+      const waiting = await server.store.createTask({ ...base, title: "Wait for the signed scope", status: "waiting", priority: "high", dueDate: "2026-12-28" });
+      const blocker = await server.store.createItem({ ...base, kind: "blocker", title: "Wait for the signed scope", state: "open" });
+      const document = (await send(server.origin, { path: "/" })).body;
+
+      const home = readHome(document);
+      assert.deepEqual(homeCounts(home), [1, 2, 1], "one overdue, two in the window and one waiting");
+      const due = homeCard(home, "due")!;
+      assert.equal(due.label, "Due soon");
+      assert.equal(due.hint, "1 due today \u00b7 25 Dec 2026 \u2013 1 Jan 2027", "the rollover hint names both years");
+      assert.deepEqual(due.rangeDays, ["2026-12-25", "2027-01-01"], "the window crosses the year on both endpoints");
+      assert.equal(homeRange(home, "Tasks due soon").text, "25 Dec 2026 \u2013 1 Jan 2027", "the band matches the tile");
+      assert.deepEqual(homeRange(home, "Tasks due soon").days, ["2026-12-25", "2027-01-01"]);
+      assert.deepEqual(homeIdsOf(home, "Tasks due soon"), [today.id, waiting.id], "the dated waiting task is shown once, then the today task");
+      assert.equal(homeIdsOf(home, "Waiting tasks").length, 0, "the waiting task is deduplicated out of the Waiting band");
+      assert.equal(homeCard(home, "waiting")!.href, `#home-row-${waiting.id}`, "the Waiting tile lands on the deduplicated row");
+      assert.ok(cardLandsOn(home, homeCard(home, "waiting")!, waiting.id));
+      assert.equal(homeCard(home, "overdue")!.hint, "Renew", "the overdue tile names its task");
+      assert.deepEqual(homeIdsOf(home, "Open blockers"), [blocker.id], "the blocker keeps its own band");
+      assert.equal(homeCard(home, "overdue")!.target, "overdue");
+      assert.equal(homeCard(home, "due")!.target, "due-soon");
     } finally {
       await server.close();
     }

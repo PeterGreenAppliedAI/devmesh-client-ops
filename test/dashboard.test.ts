@@ -23,6 +23,7 @@ import {
   homeGridLayout,
   homeAgendaLayout,
   homeAgendaOf,
+  homeRange,
 } from "./home-groups.ts";
 import { browserStyles, renderedBox, LAYOUT_EPSILON, type BrowserFixture } from "./browser-styles.ts";
 
@@ -563,9 +564,8 @@ describe("dashboard rendering", () => {
       // The actual due date is a semantic time with the compact written day.
       assert.ok(overdue.includes('<time datetime="2026-11-21" title="Sat 21 Nov 2026">21 Nov</time>'));
       // The band names the real calendar range, each endpoint its own time.
-      assert.ok(
-        overdue.includes('<time datetime="2026-11-21" title="Sat 21 Nov 2026">21 Nov</time>\u2013<time datetime="2026-11-21" title="Sat 21 Nov 2026">21 Nov</time>'),
-      );
+      assert.deepEqual(homeRange(home, "Overdue tasks").days, ["2026-11-21", "2026-11-21"]);
+      assert.equal(homeRange(home, "Overdue tasks").text, "21 Nov\u201321 Nov", "the overdue band keeps its compact range");
       // Stored markup is escaped, never emitted raw.
       assert.ok(!document.includes("<Ltd>"));
       // A status badge carries its own shared tone, never a bare badge.
@@ -591,9 +591,15 @@ describe("dashboard rendering", () => {
         ],
         "the due-soon row names its actual client and engagement in order",
       );
-      assert.ok(
-        soon.includes('<time datetime="2026-11-22" title="Sun 22 Nov 2026">22 Nov</time>\u2013<time datetime="2026-11-29" title="Sun 29 Nov 2026">29 Nov</time>'),
-        "the due-soon band names its own inclusive range",
+      assert.deepEqual(
+        homeRange(home, "Tasks due soon").days,
+        ["2026-11-22", "2026-11-29"],
+        "the due-soon band names its own inclusive calendar range, each endpoint a semantic date",
+      );
+      assert.equal(
+        homeRange(home, "Tasks due soon").text,
+        "22 Nov 2026 \u2013 29 Nov 2026",
+        "the due-soon band writes both endpoints in full with a spaced en dash",
       );
       assert.ok(soon.includes('<time datetime="2026-11-25" title="Wed 25 Nov 2026">25 Nov</time>'));
 

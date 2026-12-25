@@ -744,36 +744,45 @@ function compactDay(day: string, today: string): string {
 }
 
 /**
- * The same compact day with its own spaces written as no-break spaces, for a
- * written range whose two endpoints must stay on one line: the day and its month
- * never wrap apart, and the dash between them never opens a second line. The
- * words still read `9 Dec`, so nothing about the day changes on the page.
+ * The inclusive due-soon window as one written calendar range, both endpoints
+ * spelled in full English with their year: each endpoint is its own semantic
+ * `time` carrying the stored ISO day and its weekday-less readable words, and
+ * the two are joined by a spaced en dash. The formatter is the one path the
+ * summary tile and the agenda caption share, so both always name the same
+ * rolling window.
  */
-function solidDay(day: string, today: string): string {
-  return compactDay(day, today).replace(
-    />([^<]+)<\/time>/,
-    (_whole, text: string) => `>${text.replace(/ /g, "\u00a0")}</time>`,
-  );
+function dueSoonRange(today: string): string {
+  const from = today;
+  const to = addCalendarDays(today, DUE_SOON_DAYS);
+  return `${rangeDay(from)} – ${rangeDay(to)}`;
+}
+
+/** One endpoint of a calendar range: its stored ISO day and its readable words. */
+function rangeDay(day: string): string {
+  const readable = readableDate(day);
+  const words = readable.split(" ").slice(1).join(" ");
+  return `<time datetime="${escapeHtml(day)}" title="${escapeHtml(readable)}">${escapeHtml(words)}</time>`;
 }
 
 /**
- * A section's two range endpoints as a compact written range, each endpoint its
- * own semantic `time` with the accessible full date in its title, derived from
- * the request-local day and the stored due dates the section's selection holds,
- * never from the selector's display string.
+ * A section's two range endpoints. A due-soon band names the whole rolling
+ * calendar window in full dates; every overdue band keeps its compact written
+ * range derived from the earliest overdue task and the day before today, never
+ * from the selector's display string.
  */
 function rangeMarkup(section: DashboardSection, context: RenderContext): string {
   if (section.range === null) return "";
-  let from = context.today;
-  let to = addCalendarDays(context.today, DUE_SOON_DAYS);
+  if (section.kind === "due_soon") {
+    return `<span class="range" data-field="range">${dueSoonRange(context.today)}</span>`;
+  }
   if (section.kind === "overdue") {
     const first = section.rows[0];
     const start = first === undefined ? undefined : context.tasks.get(first.id)?.dueDate;
     if (start === undefined || start === "") return "";
-    from = start;
-    to = addCalendarDays(context.today, -1);
+    const to = addCalendarDays(context.today, -1);
+    return `<span class="range" data-field="range">${compactDay(start, context.today)}–${compactDay(to, context.today)}</span>`;
   }
-  return `<span class="range" data-field="range">${compactDay(from, context.today)}–${compactDay(to, context.today)}</span>`;
+  return "";
 }
 
 /**
@@ -1386,7 +1395,7 @@ function tile(
 }
 
 /**
- * The three tiles, in Overdue, Due this week, Waiting order, all derived from
+ * The three tiles, in Overdue, Due soon, Waiting order, all derived from
  * the one selected dashboard. Each tile counts its whole selection, never the
  * deduplicated agenda, so a task displayed once still counts in both tiles it
  * qualifies for; the Due tile's today subtotal counts the selected rows whose
@@ -1402,12 +1411,8 @@ function tiles(
   const dueSoon = rowsOf("due_soon");
   const waiting = rowsOf("waiting_tasks");
   const dueToday = dueSoon.filter((row) => row.detail === context.today).length;
-  const lastDay = addCalendarDays(context.today, DUE_SOON_DAYS);
   const overdueHint = overdue.length === 0 ? "Nothing overdue" : escapeHtml(overdue[0].title);
-  const dueHint = `${dueToday} due today \u00b7 <span class="stat-range">${solidDay(
-    context.today,
-    context.today,
-  )}\u2013${solidDay(lastDay, context.today)}</span>`;
+  const dueHint = `${dueToday} due today \u00b7 <span class="stat-range" data-field="range" data-range="due-soon">${dueSoonRange(context.today)}</span>`;
   const waitingHint = agendaResult.waitingHint ?? "Nothing waiting";
   return [
     `<div class="stats">`,
@@ -1422,7 +1427,7 @@ function tiles(
     tile(
       "stat-due",
       dueSoon.length === 0 ? null : `#${GROUP_IDS.due_soon}`,
-      "Due this week",
+      GROUP_LABELS.due_soon ?? "Due soon",
       "calendar",
       dueSoon.length,
       dueHint,

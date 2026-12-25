@@ -1457,9 +1457,15 @@ describe("ui-style: reflow at the specified widths", () => {
       const document = reply.body;
       const home = readHome(document);
       assert.deepEqual(homeCounts(home), [0, 1, 1], "one open task due that day and one undated waiting task");
-      assert.deepEqual(home.cards.map((one) => one.label), ["Overdue task", "Due this week", "Waiting task"]);
+      assert.deepEqual(home.cards.map((one) => one.label), ["Overdue task", "Due soon", "Waiting task"]);
       assert.deepEqual(home.cards[0]!.hint, "Nothing overdue");
-      assert.equal(home.cards[1]!.hint, "1 due today \u00b7 9 Dec\u201316 Dec", "the due tile prints its subtotal and weekly range");
+      assert.equal(
+        home.cards[1]!.hint,
+        "1 due today \u00b7 9 Dec 2026 \u2013 16 Dec 2026",
+        "the due tile prints its subtotal and the full rolling calendar range",
+      );
+      assert.deepEqual(home.cards[1]!.rangeDays, ["2026-12-09", "2026-12-16"], "the tile marks both endpoint days");
+      assert.equal(home.cards[1]!.rangeText, "9 Dec 2026 \u2013 16 Dec 2026", "the tile's visible range text is complete");
       assert.equal(home.cards[2]!.hint, "Finance sign-off", "the waiting tile names its task");
       // The first row is inert; the second and third open their own groups.
       assert.equal(home.cards[0]!.href, "", "a zero tile carries no destination");
@@ -1597,8 +1603,14 @@ describe("ui-style: reflow at the specified widths", () => {
         assert.equal(featured.hint, "Nothing overdue", `${theme}: the empty hint reads as ordinary text`);
         assert.equal(featured.hintVisible, true, `${theme}: the empty hint is visible`);
         const due = layout.tiles[1]!;
-        assert.equal(due.rangeUnbroken, true, `${theme}: the weekly range carries no breakable space`);
-        assert.equal(due.rangeOnOneLine, true, `${theme}: both dates and the dash of the weekly range stay on one visible line`);
+        assert.deepEqual(due.rangeDays, ["2026-12-09", "2026-12-16"], `${theme}: the tile marks both endpoint days`);
+        assert.equal(due.rangeComplete, true, `${theme}: both complete dates and the spaced en dash are visible inside the tile`);
+        assert.equal(
+          due.rangeEndpointsWhole,
+          true,
+          `${theme}: each endpoint stays together on its own visible line, wrapping only between the two dates`,
+        );
+        assert.equal(due.rangeWords, "9 Dec 2026 \u2013 16 Dec 2026", `${theme}: the tile shows the complete calendar range`);
         // The populated agenda row stretches its own lines to the available width.
         assert.ok(phone.agenda.bodyInsetInside, `${theme}: the group contents carry the agenda inset`);
       }
