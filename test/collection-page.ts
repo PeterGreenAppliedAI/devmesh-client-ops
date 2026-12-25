@@ -1130,9 +1130,27 @@ export class DueGroup {
       .find((element) => element.tag === "h2");
   }
 
+  /**
+   * The group's own creation control, read beside its name: the anchor the band
+   * draws in its heading, never a title link inside a row it lists. The Due
+   * page now keeps its one action beside the page heading, so a band that
+   * offers no action of its own answers none.
+   */
+  get actionElement(): PageElement | undefined {
+    const rows = this.page.within(this.element, "data-record-id");
+    const inRow = (anchor: PageElement): boolean => rows.some((row) => anchor.ancestors.includes(row));
+    return this.page.links(this.element).filter((anchor) => !inRow(anchor))[0];
+  }
+
   /** The one row carrying that stored id inside this group, if it exists. */
   row(id: string): CollectionRow | undefined {
     const found = this.rows.filter((entry) => entry.id === id);
+    return found.length === 1 ? found[0] : undefined;
+  }
+
+  /** The group's own Add task action, which only a band that draws one offers. */
+  get add(): CollectionLink | undefined {
+    const found = this.links.filter((link) => link.label === "Add task");
     return found.length === 1 ? found[0] : undefined;
   }
 }
