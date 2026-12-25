@@ -144,7 +144,8 @@ function actionForm(
 /**
  * One timer bar: the live pulse, separated client and kind, the tabular clock,
  * the Pause and Stop native POST controls while active, the paused disclosure
- * with its frozen duration, Resume and Stop and review while paused, and the
+ * whose summary is just Paused while the shared frozen clock stays outside it,
+ * Resume and Stop and review while paused, and the
  * accessible idle dialog the fixed script opens when the session has been idle
  * past its threshold. Every stored value is escaped once with the shared HTML
  * helpers, including every quoted data attribute.
@@ -152,9 +153,12 @@ function actionForm(
 export function renderTimerBar(context: TimerContext): string {
   const state = context.paused ? "paused" : "active";
   const elapsed = formatElapsed(context.elapsedMs);
-  const totalSeconds = Math.floor(context.elapsedMs / 1000);
+  // One clamp for every derived value: the visible clock, the machine duration
+  // and the accessible label all read the same nonnegative whole seconds, so a
+  // negative or fractional elapsed value cannot disagree with itself.
+  const totalSeconds = Math.max(0, Math.floor(context.elapsedMs / 1000));
   const duration = `PT${Math.floor(totalSeconds / 3600)}H${Math.floor((totalSeconds % 3600) / 60)}M${totalSeconds % 60}S`;
-  const summary = `${Math.floor(context.elapsedMs / 60000)} minutes, ${totalSeconds % 60} seconds`;
+  const summary = `${Math.floor(totalSeconds / 60)} minutes, ${totalSeconds % 60} seconds`;
   const pause = TIME_ACTION_TARGETS["timer-pause"];
   const resume = TIME_ACTION_TARGETS["timer-resume"];
   const stop = TIME_ACTION_TARGETS["timer-stop"];
@@ -169,7 +173,7 @@ export function renderTimerBar(context: TimerContext): string {
     dataAttr("data-server-time-zone", context.serverTimeZone),
   ].join("");
   const controls = context.paused
-    ? `<details class="timer-paused" data-timer-paused open><summary>Paused <time datetime="${escapeHtml(duration)}" data-timer-frozen>${escapeHtml(elapsed)}</time></summary>` +
+    ? `<details class="timer-paused" data-timer-paused open><summary>Paused</summary>` +
       `<div class="timer-paused-actions">` +
       actionForm("resume", resume, "resume", "Resume timer", "Resume", "", context.startedAt) +
       actionForm(
@@ -229,6 +233,8 @@ export function renderTimerBar(context: TimerContext): string {
  * input is read from the bar's escaped attributes; the displayed clock is
  * recalculated from the initial active milliseconds and the clock difference
  * from the reference instant on each callback, paused displays stay frozen and
+ * every paint writes the visible clock, its machine duration and its accessible
+ * label from that one clamped whole-second value so they can never disagree;
  * run no idle check, and trusted in-app interaction is shared through one
  * storage key scoped to `startedAt`, initialized from the latest valid stored
  * interaction or the session start and falling back to memory when storage is
@@ -287,13 +293,14 @@ const TIMER_BAR_SCRIPT_LINES = [
   "var captured=startedMs;",
   "var lockAttempted=false;",
   "function pad(value){return (value<10?'0':'')+value;}",
-  "function format(ms){",
-  "  var total=Math.floor(Math.max(0,ms)/1000);",
+  "function wholeSeconds(ms){return Math.floor(Math.max(0,ms)/1000);}",
+  "function format(total){",
   "  var hours=Math.floor(total/3600);",
   "  var minutes=Math.floor((total%3600)/60);",
   "  var seconds=total%60;",
   "  return pad(hours)+':'+pad(minutes)+':'+pad(seconds);",
   "}",
+  "function formatSummary(total){return Math.floor(total/60)+' minutes, '+(total%60)+' seconds';}",
   "function elapsedMs(){",
   "  if(paused){return initialElapsed;}",
   "  return initialElapsed+(Date.now()-referenceMs);",
@@ -377,9 +384,10 @@ const TIMER_BAR_SCRIPT_LINES = [
   "  var ms=elapsedMs();",
   "  paintReplacement(ms);",
   "  if(clock===null){return;}",
-  "  clock.textContent=format(ms);",
-  "  var total=Math.floor(ms/1000);",
+  "  var total=wholeSeconds(ms);",
+  "  clock.textContent=format(total);",
   "  clock.setAttribute('datetime','PT'+Math.floor(total/3600)+'H'+Math.floor((total%3600)/60)+'M'+(total%60)+'S');",
+  "  clock.setAttribute('aria-label',formatSummary(total));",
   "}",
   "function refresh(){paint();evaluate();}",
   "function record(){",

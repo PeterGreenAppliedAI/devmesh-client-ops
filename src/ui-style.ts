@@ -120,22 +120,34 @@ export const TRANSCRIPT_STYLE_BYTES = Buffer.byteLength(TRANSCRIPT_STYLES.join("
  * their reachable 44 px targets.
  */
 const TIMER_STYLES = [
-  ".timer{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);flex:1 0 100%;order:3;min-width:0;padding:var(--space-2) var(--space-3);background:var(--info-bg);color:var(--info-text);border:1px solid var(--info-line);border-radius:var(--radius-panel)}",
-  ".timer .live{display:flex;align-items:center;gap:var(--space-2);min-width:0;flex:1 1 auto;overflow-wrap:anywhere}",
+  ".timer{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);flex:1 0 100%;order:3;min-width:0;padding:var(--space-2) var(--space-3);background:var(--info-bg);color:var(--info-text);border:1px solid var(--info-line);border-radius:var(--radius-control)}",
+  ".timer .live{display:flex;align-items:center;gap:var(--space-2);min-width:0;flex:1 1 auto;overflow-wrap:anywhere;font-size:var(--size-sm)}",
   ".timer .live strong{font-weight:var(--weight-bold);color:var(--text)}",
   ".timer .live>span:last-child{border-left:1px solid var(--info-line);padding-left:var(--space-2);font-weight:var(--weight-semibold);color:var(--info-text)}",
-  ".timer .pulse{display:inline-block;flex:none;width:8px;height:8px;border-radius:var(--radius-pill);background:var(--accent)}",
-  ".timer time{font-variant-numeric:tabular-nums;font-weight:var(--weight-bold);font-size:var(--size-md);letter-spacing:var(--tracking-heading);color:var(--text)}",
+  // The pulse is a ring drawn with a border rather than a shadow, so the
+  // masthead stays the one shadowed component in both schemes.
+  ".timer .pulse{display:inline-block;flex:none;width:8px;height:8px;border-radius:50%;background:var(--accent);border:3px solid var(--info-bg);outline:1px solid var(--info-line);outline-offset:2px}",
+  ".timer time{font-variant-numeric:tabular-nums;font-weight:var(--weight-bold);font-size:var(--size-md);letter-spacing:var(--tracking-heading);color:var(--text);white-space:normal}",
   ".timer-controls,.timer-paused-actions{display:flex;align-items:center;gap:var(--space-2);flex:0 0 auto}",
   ".timer-controls form,.timer-paused-actions form{margin:var(--space-0);max-width:none}",
-  ".timer-controls button,.timer-paused-actions button{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-1);margin-top:var(--space-0);min-width:44px;min-height:44px;padding:var(--space-2) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text);font-size:var(--size-sm);font-weight:var(--weight-semibold);line-height:var(--line-height)}",
+  // The paused actions keep their inline captions: they are wide, labelled
+  // controls on their own row. The active controls are isolated below so the
+  // compact glyph-only treatment can never reach the paused or idle buttons.
+  ".timer-paused-actions button{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-1);margin-top:var(--space-0);min-width:44px;min-height:44px;padding:var(--space-2) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text);font-size:var(--size-sm);font-weight:var(--weight-semibold);line-height:var(--line-height)}",
+  // One compact square target per active control: the glyph is centred in the
+  // full 44 px reachable target and the short caption is taken out of the flow
+  // until hover or keyboard focus, where it becomes a positioned caption over
+  // the page rather than a change in the button's own size or place.
+  ".timer-controls button{position:relative;display:inline-flex;align-items:center;justify-content:center;margin-top:var(--space-0);width:44px;min-width:44px;height:44px;min-height:44px;padding:var(--space-0);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text);font-size:var(--size-xs);font-weight:var(--weight-semibold);line-height:var(--line-height-tight)}",
+  ".timer-controls button>span{display:none}",
+  ".timer-controls button:is(:hover,:focus-visible)>span{display:block;position:absolute;top:calc(100% + 6px);left:50%;transform:translateX(-50%);padding:var(--space-1) var(--space-2);border-radius:var(--radius-control);background:var(--text);color:var(--surface);width:max-content;max-width:12rem;pointer-events:none;z-index:1}",
   ".timer-controls button:hover,.timer-paused-actions button:hover{background:var(--surface-muted)}",
+  ".timer-controls button:not(:focus-visible):hover{outline:1px solid var(--accent);outline-offset:-1px}",
   ".timer-controls .stop{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}",
   ".timer-controls .stop:hover{background:var(--accent);color:var(--on-accent)}",
   ".timer .ico{width:16px;height:16px;stroke:none;fill:currentColor}",
   ".timer-paused{display:block;flex:1 0 100%;min-width:0;margin:var(--space-1) var(--space-0) var(--space-0)}",
   ".timer-paused>summary{cursor:pointer;font-weight:var(--weight-semibold);color:var(--info-text);overflow-wrap:anywhere}",
-  ".timer-paused>summary>time{display:inline-block;margin-left:var(--space-1);font-size:var(--size-base)}",
   ".timer-paused-actions{margin-top:var(--space-2);flex-wrap:wrap}",
   ".timer [data-timer-idle]{width:min(490px,calc(100% - 28px));max-height:92dvh;overflow:auto;padding:var(--space-4);border:1px solid var(--divider);border-radius:var(--radius-panel);background:var(--surface);color:var(--text)}",
   ".timer [data-timer-idle]::backdrop{background:var(--navline)}",
@@ -147,7 +159,16 @@ const TIMER_STYLES = [
   ".timer-idle-actions button.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}",
   ".timer-idle-actions button:hover{background:var(--surface-muted)}",
   ".timer-idle-actions form{margin:var(--space-0);max-width:none}",
-  "@media (min-width:901px){.masthead .timer{flex:0 1 auto;order:0;min-width:0;max-width:100%;padding:var(--space-1) var(--space-2) var(--space-1) var(--space-4);border-radius:var(--radius-control)}.masthead .timer time{font-size:var(--size-md)}}",
+  // The 901 px switch brings the bar back onto the masthead row between
+  // Location and New record: the surrounding space is balanced by the bar's own
+  // gap and padding rather than by widening the shared header controls.
+  "@media (min-width:901px){.masthead .timer{flex:0 1 auto;order:0;min-width:0;max-width:100%;padding:var(--space-1) var(--space-2) var(--space-1) var(--space-4);border-radius:var(--radius-control);gap:var(--space-3)}.masthead .timer time{font-size:var(--size-md)}}",
+  // On a phone the bar keeps its own full-width row below the header controls:
+  // the client and kind stack beside the pulse when space is tight, the clock
+  // and the two active targets keep their room, and long names and the paused
+  // actions wrap instead of pushing the row wider than the screen.
+  "@media (max-width:900px){.timer{gap:var(--space-2);padding:var(--space-2) var(--space-3)}.timer .live{flex:1 1 8rem}.timer time{flex:0 0 auto}.timer-paused-actions .ico{display:none}}",
+  "@media (max-width:420px){.timer .live{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-1) var(--space-2);flex-basis:100%}.timer .live>span:last-child{grid-column:2;border-left-style:none;padding-left:var(--space-0)}.timer time{margin-left:auto}}",
 ];
 
 /**
