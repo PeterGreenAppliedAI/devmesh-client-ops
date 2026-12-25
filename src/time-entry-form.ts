@@ -1237,6 +1237,18 @@ export function renderManualAmountCard(
       ),
     )
     .join("");
+  // The scriptless current rounding rules sit beside the live hook: the pending
+  // prompt and each compatible engagement's own readable rule, indexed from the
+  // same option markers as the source and help spans so generated CSS never
+  // carries a record name or id.
+  const ruleSpans =
+    `<span class="te-rule te-rule-pending" data-current-rule="pending" hidden>${escapeHtml(PENDING_RULE_LABEL)}</span>` +
+    options.engagements
+      .map(
+        (engagement, index) =>
+          `<span class="te-rule te-rule-e${index}" data-current-rule="engagement"${dataAttr("data-engagement-id", engagement.id)} hidden>${escapeHtml(ROUNDING_RULE_LABELS[engagement.roundingRule] ?? engagement.roundingRule)}</span>`,
+      )
+      .join("");
   const generated: string[] = [];
   const manualScope = `form.te-editor-manual[data-mode="manual"]:not([data-saved-manual])`;
   const scope = `${manualScope}:not([data-live="true"])`;
@@ -1252,6 +1264,16 @@ export function renderManualAmountCard(
   // revealed by the scoped selection rules below. A live editor leaves the
   // spans to their own `hidden` attributes, which paintEngagement updates.
   generated.push(`${scope} .te-pre{display:none}`);
+  // The scriptless rule spans and current rounded value are hidden in the live
+  // editor, where the fixed script writes the existing hooks instead. Without
+  // JavaScript the pending rule and dash show until the original compatible
+  // pair is still checked.
+  generated.push(`${manualScope} .te-rule,${manualScope} .te-hours-scriptless{display:none}`);
+  generated.push(`${scope} [data-preview-rule],${scope} [data-preview-hours]{display:none}`);
+  generated.push(`${scope} .te-rule-pending{display:inline}`);
+  generated.push(`${scope} .te-hours-scriptless{display:inline}`);
+  generated.push(`${scope} .te-hours-value{display:none}`);
+  generated.push(`${scope} .te-hours-dash{display:inline}`);
   generated.push(`${scope} .te-pre-empty[hidden],${scope} .te-pre[hidden]{display:none}`);
   const allEngagements = options.engagements.map((_, index) => `.te-opt-e${index}:checked`).join(",");
   const noneChecked = options.engagements.length === 0 ? "" : `:not(:has(${allEngagements}))`;
@@ -1326,6 +1348,8 @@ export function renderManualAmountCard(
     const matched = `${scope}:has(.te-opt-c${owner}:checked):has(.te-opt-e${index}:checked)`;
     generated.push(`${matched} .te-ref-e${index}{display:inline}`);
     generated.push(`${matched} .te-help-e${index}{display:inline}`);
+    generated.push(`${matched} .te-rule-e${index}{display:inline}`);
+    generated.push(`${matched} .te-rule:not(.te-rule-e${index}){display:none}`);
     generated.push(`${matched} .te-choose,${matched} .te-other,${matched} .te-ref:not(.te-ref-e${index}){display:none}`);
     for (const [other] of options.clients.entries()) {
       if (other === owner) continue;
@@ -1374,6 +1398,19 @@ export function renderManualAmountCard(
       );
     }
   }
+  // The current rounded value is the server's figure only while the original
+  // compatible client and engagement pair stays checked; clearing or replacing
+  // the pair falls back to the dash, so a previous engagement's hours never
+  // appear as the new selection's result. The labelled submitted hours remain
+  // in their own historical grouping.
+  if (compatible !== undefined) {
+    const owner = clientIndex.get(compatible.clientId);
+    if (owner !== undefined) {
+      const hoursKeep = `${scope}:has(.te-sel-c${owner}:checked):has(.te-sel-e${compatibleIndex}:checked)`;
+      generated.push(`${hoursKeep} .te-hours-value{display:inline}`);
+      generated.push(`${hoursKeep} .te-hours-dash{display:none}`);
+    }
+  }
   // The submitted block's duration, rounding rule and explanation always stay
   // readable, but its multiplier and total are a calculation, so they follow the
   // same placement and rate guards as the amount row: clearing an override hides
@@ -1417,9 +1454,10 @@ export function renderManualAmountCard(
     `<div class="te-conversion"${submittedDescribedBy}>` +
     `<div><span>Actual time</span><b data-preview-minutes>${escapeHtml(previewMinutesText(minutes))}</b></div>` +
     icon("arrow") +
-    `<div><span>Rounded</span><b data-preview-hours>${escapeHtml(previewHoursText(decision))}</b></div>` +
+    `<div><span>Rounded</span><b data-preview-hours>${escapeHtml(previewHoursText(decision))}</b>` +
+    `<b class="te-hours-scriptless" data-current-hours hidden><span class="te-hours-value">${escapeHtml(previewHoursText(decision))}</span><span class="te-hours-dash">—</span></b></div>` +
     `</div>` +
-    `<p class="te-hint" data-preview-rule-row${submittedDescribedBy}><span data-preview-rule>${escapeHtml(ruleLabel)}</span><span aria-hidden="true" data-engagement-sep> · </span>${engagementLinks}</p>` +
+    `<p class="te-hint" data-preview-rule-row${submittedDescribedBy}><span data-preview-rule>${escapeHtml(ruleLabel)}</span>${ruleSpans}<span aria-hidden="true" data-engagement-sep> · </span>${engagementLinks}</p>` +
     submitted +
     `<div class="te-rate-block">` +
     `<div class="te-rate-head">` +

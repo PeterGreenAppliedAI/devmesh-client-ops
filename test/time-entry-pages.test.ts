@@ -471,6 +471,11 @@ async function readScriptlessCard(page: BrowserPage): Promise<{
   readonly submittedAmount: string;
   readonly sourceVisible: boolean;
   readonly source: string;
+  readonly currentRule: string;
+  readonly currentHours: string;
+  readonly link: string | null;
+  readonly helpVisible: boolean;
+  readonly help: string;
   readonly rate: string;
 }> {
   const visible = async (selector: string): Promise<boolean> => {
@@ -486,6 +491,33 @@ async function readScriptlessCard(page: BrowserPage): Promise<{
   const neutralVisible = await visible("[data-amount-neutral]");
   const submittedVisible = await visible("[data-submitted-calc]");
   const sourceVisible = await visible("[data-rate-source]");
+  const helpLocator = page.locator("[data-rate-help]").first();
+  const helpVisible = (await helpLocator.count()) > 0 && (await helpLocator.isVisible());
+  const ruleRow = await page.locator("[data-preview-rule-row]").first().evaluate((node) => {
+    const root = node as HTMLElement;
+    const shown = (element: Element): boolean =>
+      (element as HTMLElement).getClientRects().length > 0 &&
+      getComputedStyle(element).display !== "none" &&
+      (element.parentElement === null || getComputedStyle(element.parentElement).display !== "none");
+    const texts = Array.from(root.querySelectorAll("[data-current-rule], [data-preview-rule]"))
+      .filter((element) => shown(element))
+      .map((element) => (element as HTMLElement).innerText.replace(/\s+/g, " ").trim())
+      .filter((text) => text !== "");
+    const anchors = Array.from(root.querySelectorAll("a"))
+      .filter((anchor) => shown(anchor))
+      .map((anchor) => (anchor as HTMLElement).innerText.replace(/\s+/g, " ").trim());
+    const picked = anchors.length === 0 ? "" : anchors.join(" · ");
+    return { rule: texts.join(" ").trim(), link: picked };
+  });
+  const hoursValue = page.locator("[data-current-hours] .te-hours-value").first();
+  const hoursDash = page.locator("[data-current-hours] .te-hours-dash").first();
+  const visibleHours = async (): Promise<string> => {
+    const valueShown = (await hoursValue.count()) > 0 && (await hoursValue.isVisible());
+    if (valueShown) return (await hoursValue.innerText()).replace(/\s+/g, " ").trim();
+    const dashShown = (await hoursDash.count()) > 0 && (await hoursDash.isVisible());
+    return dashShown ? (await hoursDash.innerText()).replace(/\s+/g, " ").trim() : "";
+  };
+  const currentHours = await visibleHours();
   const liveMultiplier = await textOf("[data-preview-row] [data-preview-multiplier]");
   const liveAmount = await textOf("[data-preview-row] [data-preview-amount]");
   const neutralText = neutralVisible ? await textOf("[data-amount-neutral]") : "";
@@ -506,6 +538,11 @@ async function readScriptlessCard(page: BrowserPage): Promise<{
     submittedAmount: await submitted("[data-submitted-amount]"),
     sourceVisible,
     source: sourceVisible ? await textOf("[data-rate-source]") : "",
+    currentRule: ruleRow.rule,
+    currentHours,
+    link: ruleRow.link === "" ? null : ruleRow.link,
+    helpVisible,
+    help: helpVisible ? (await helpLocator.innerText()).replace(/\s+/g, " ").trim() : "",
     rate: await page.locator("[data-rate-input]").first().inputValue(),
   };
 }
@@ -4678,3 +4715,211 @@ const UNAVAILABLE_PROJECT_REASON =
 function occurrences(haystack: string, needle: string): number {
   return haystack.split(needle).length - 1;
 }
+
+describe("scriptless selection-aware billing guidance", () => {
+  it("D1: a scriptless Birch refusal keeps pending guidance, follows Survey and saves the inherited draft", async () => {
+    const { store, base } = await startApp({ seed: seedBirchSite });
+    const ledger = () => store.snapshot().timeEntries ?? [];
+    assert.equal(ledger().length, 0, "the ledger starts empty");
+    const details: Record<string, string> = {
+      clientId: "client-1",
+      engagementId: "",
+      projectId: "",
+      date: "2026-12-18",
+      minutes: "20",
+      kind: "prep",
+      type: "billable",
+      description: "Planning",
+      rate: "",
+      action: "draft",
+    };
+    const refused = await send(base, { method: "POST", path: "/new/time-entry", form: details });
+    assert.equal(refused.status, 400, "an empty engagement is refused");
+    const page = new Page(refused.body);
+    const scope = editorScope(page, "manual");
+    assert.equal(
+      namedControl(page, scope, "engagementId").reason,
+      "Choose an engagement for this client.",
+      "the engagement message is associated with Engagement",
+    );
+    assert.equal(namedControl(page, scope, "description").value, "Planning", "the entered details are retained");
+    assert.equal(namedControl(page, scope, "minutes").value, "20", "the entered minutes are retained");
+    assert.equal(namedControl(page, scope, "rate").value, "", "the rate stays empty");
+    assert.equal(ledger().length, 0, "the refusal writes nothing");
+
+    const pendingRead = await withScriptlessPage(async (browser) => {
+      await openScriptless(refused.body, browser);
+      const pending = await readScriptlessCard(browser);
+      const serialized = await serializeEditor(browser, "draft");
+      return { pending, serialized };
+    });
+    assert.equal(pendingRead.pending.currentRule, "Choose an engagement to see its rounding rule.", "the pending rule is shown");
+    assert.equal(pendingRead.pending.source, "Choose an engagement to see its rate.", "the pending source is shown");
+    assert.equal(pendingRead.pending.link, null, "no engagement link shows while unresolved");
+    assert.equal(pendingRead.pending.neutralVisible, false, "the pending row stands in without the neutral row");
+    assert.equal(pendingRead.pending.liveVisible, true, "the pending placement shows its own row");
+    assert.equal(pendingRead.pending.multiplier, "—", "the pending row claims no multiplier");
+    assert.equal(pendingRead.pending.amount, "—", "the pending row claims no amount");
+    assert.equal(pendingRead.pending.submittedMinutes, "20 min", "the submitted minutes stay labelled");
+    assert.equal(pendingRead.pending.submittedHours, "—", "the submitted rounded hours are withheld");
+    assert.equal(pendingRead.pending.submittedRule, "Choose an engagement to see its rounding rule.", "the submitted rule is pending");
+    assert.equal(pendingRead.pending.submittedAmount, "—", "the submitted total is withheld");
+
+    const retried = await send(base, { method: "POST", path: "/new/time-entry", form: pendingRead.serialized.controls });
+    assert.equal(retried.status, 400, "the unchanged retry is refused again");
+    assert.equal(ledger().length, 0, "the unchanged retry keeps the ledger empty");
+    const retryRead = await withScriptlessPage(async (browser) => {
+      await openScriptless(retried.body, browser);
+      return await readScriptlessCard(browser);
+    });
+    assert.equal(retryRead.currentRule, "Choose an engagement to see its rounding rule.", "the retry keeps the pending rule");
+    assert.equal(retryRead.source, "Choose an engagement to see its rate.", "the retry keeps the pending source");
+
+    const chosen = await withScriptlessPage(async (browser) => {
+      await openScriptless(retried.body, browser);
+      await browser.locator('[data-placement-select="engagement"]').first().selectOption("engagement-1");
+      const card = await readScriptlessCard(browser);
+      const serialized = await serializeEditor(browser, "draft");
+      return { card, serialized };
+    });
+    assert.equal(chosen.card.currentRule, "Exact minutes", "Survey shows its own rounding rule");
+    assert.equal(chosen.card.source, "Client rate · $120.00 per hour Birch Studio", "the source names the inherited client rate");
+    assert.equal(chosen.card.link, "Survey", "Survey's own link is visible");
+    assert.match(chosen.card.help, /Leave blank to use this rate: Client rate · \$120\.00 per hour from Birch Studio\./u, "the help names the inherited rate");
+    assert.equal(chosen.card.neutralVisible, true, "the charge stays neutral before resubmission");
+    assert.equal(chosen.card.submittedRule, "Choose an engagement to see its rounding rule.", "the pending history is unchanged");
+
+    const saved = await send(base, { method: "POST", path: chosen.serialized.action, form: chosen.serialized.controls });
+    assert.equal(saved.status, 303, "the chosen engagement saves");
+    assert.equal(saved.headers.location, "/time", "the draft redirects to the ledger");
+    const entries = ledger();
+    assert.equal(entries.length, 1, "exactly one draft is stored");
+    const entry = entries[0]!;
+    assert.equal(entry.engagementId, "engagement-1");
+    assert.equal(entry.state, "draft");
+    assert.equal(entry.minutes, 20);
+    assert.equal((entry as unknown as Record<string, unknown>)["rateInherited"], true, "the draft inherits the client rate");
+    assert.equal(entry.rate, 120);
+    assert.equal(entry.amount, 40);
+  });
+
+  it("keeps the scriptless rule, rate and link in step through a client, foreign and replacement selection", async () => {
+    const { base } = await startApp({ seed: seedSecondClientSite });
+    const fresh = await send(base, { path: "/new/time-entry" });
+    assert.equal(fresh.status, 200, "the Log time page is served");
+    const cleared = await withScriptlessPage(async (browser) => {
+      await openScriptless(fresh.body, browser);
+      await browser.locator('[data-placement-select="client"]').first().selectOption("client-1");
+      await browser.locator('[data-placement-select="engagement"]').first().selectOption("engagement-1");
+      await browser.locator('[data-placement-select="client"]').first().selectOption("");
+      return await readScriptlessCard(browser);
+    });
+    assert.equal(cleared.currentRule, "Choose an engagement to see its rounding rule.", "clearing the client restores the pending rule");
+    assert.equal(cleared.link, null, "no engagement link shows without a client");
+    assert.equal(cleared.help.includes("Choose an engagement to see its applicable rate."), true, "the rate prompt remains");
+
+    const foreign = await withScriptlessPage(async (browser) => {
+      await openScriptless(fresh.body, browser);
+      await browser.locator('[data-placement-select="client"]').first().selectOption("client-1");
+      await browser.locator('[data-placement-select="engagement"]').first().selectOption("engagement-3");
+      return await readScriptlessCard(browser);
+    });
+    assert.equal(foreign.currentRule, "Choose an engagement to see its rounding rule.", "a foreign engagement keeps the pending rule");
+    assert.equal(foreign.link, null, "a foreign engagement exposes no link");
+
+    const replaced = await withScriptlessPage(async (browser) => {
+      await openScriptless(fresh.body, browser);
+      await browser.locator('[data-placement-select="client"]').first().selectOption("client-2");
+      await browser.locator('[data-placement-select="engagement"]').first().selectOption("engagement-3");
+      return await readScriptlessCard(browser);
+    });
+    assert.equal(replaced.currentRule, "Nearest half hour", "the replacement shows its own rule");
+    assert.equal(replaced.source, "Engagement rate · $200.00 per hour Support", "the replacement names its own rate");
+    assert.equal(replaced.link, "Support", "the replacement exposes its own link");
+    assert.match(replaced.help, /Leave blank to use this rate: Engagement rate · \$200\.00 per hour from Support\./u, "the replacement's help names its rate");
+  });
+
+  it("D2: a scriptless date refusal follows Annual and saves the confirmed half-hour entry", async () => {
+    const { store, base } = await startApp({ seed: seedRetainerSite });
+    const ledger = () => store.snapshot().timeEntries ?? [];
+    const refused = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: {
+        clientId: "client-1",
+        engagementId: "engagement-1",
+        projectId: "",
+        date: "",
+        minutes: "20",
+        kind: "prep",
+        type: "billable",
+        description: "Planning",
+        rate: "",
+        action: "confirm",
+      },
+    });
+    assert.equal(refused.status, 400, "an empty Date is refused");
+    const page = new Page(refused.body);
+    const scope = editorScope(page, "manual");
+    assert.equal(namedControl(page, scope, "date").reason, "time entry.date must be a YYYY-MM-DD date", "the Date error is associated with Date");
+    assert.equal(namedControl(page, scope, "description").value, "Planning", "the entered details are retained");
+    assert.equal(ledger().length, 0, "the refusal writes nothing");
+
+    const spring = await withScriptlessPage(async (browser) => {
+      await openScriptless(refused.body, browser);
+      return await readScriptlessCard(browser);
+    });
+    assert.equal(spring.currentRule, "Nearest quarter hour", "Spring's rule is shown");
+    assert.equal(spring.submittedRule, "Nearest quarter hour", "the submitted rule is labelled");
+    assert.equal(spring.submittedHours, "0.25 h", "the submitted rounded hours are labelled");
+    assert.equal(spring.submittedAmount, "$25.00", "the submitted total is labelled");
+    assert.equal(spring.currentHours, "0.25 h", "the current rounded value shows the submitted figure");
+    assert.equal(spring.link, "Spring Planning Review", "Spring's link is visible");
+    assert.equal(spring.neutralVisible, false, "the charge stays calculated while the pair is kept");
+
+    const cleared = await withScriptlessPage(async (browser) => {
+      await openScriptless(refused.body, browser);
+      await browser.locator('[data-placement-select="engagement"]').first().selectOption("");
+      return await readScriptlessCard(browser);
+    });
+    assert.equal(cleared.currentRule, "Choose an engagement to see its rounding rule.", "clearing restores the pending rule");
+    assert.equal(cleared.currentHours, "—", "clearing withdraws the current rounded value");
+    assert.equal(cleared.neutralVisible, true, "clearing shows the neutral charge");
+    assert.equal(cleared.neutralText, "Check entry details —", "the neutral charge reads its own wording");
+    assert.equal(cleared.link, null, "clearing hides the engagement link");
+    assert.equal(cleared.submittedRule, "Nearest quarter hour", "the submitted rule still describes Spring");
+    assert.equal(cleared.submittedHours, "0.25 h", "the submitted hours still describe Spring");
+
+    const annual = await withScriptlessPage(async (browser) => {
+      await openScriptless(refused.body, browser);
+      await browser.locator('[data-placement-select="engagement"]').first().selectOption("engagement-2");
+      const card = await readScriptlessCard(browser);
+      const serialized = await serializeEditor(browser, "confirm");
+      return { card, serialized };
+    });
+    assert.equal(annual.card.currentRule, "Nearest half hour", "Annual's rule is shown immediately");
+    assert.equal(annual.card.link, "Annual Advisory Retainer", "Annual's link is visible");
+    assert.equal(annual.card.source, "Engagement rate · $200.00 per hour Annual Advisory Retainer", "Annual's rate source is shown");
+    assert.equal(annual.card.neutralVisible, true, "the current charge stays neutral before resubmission");
+    assert.equal(annual.card.currentHours, "—", "the previous hours are not presented as the new selection's result");
+
+    const saved = await send(base, {
+      method: "POST",
+      path: annual.serialized.action,
+      form: { ...annual.serialized.controls, date: "2026-12-18" },
+    });
+    assert.equal(saved.status, 303, "the confirmed entry saves");
+    assert.equal(saved.headers.location, "/time", "the entry redirects to the ledger");
+    const entries = ledger();
+    assert.equal(entries.length, 1, "one entry is stored");
+    const entry = entries[0]!;
+    assert.equal(entry.engagementId, "engagement-2");
+    assert.equal(entry.state, "confirmed");
+    assert.equal(entry.description, "Planning");
+    assert.equal(entry.minutes, 20);
+    assert.equal(entry.roundingRule, "half_hour");
+    assert.equal((entry as unknown as Record<string, unknown>)["rateInherited"], true, "the entry inherits Annual's rate");
+    assert.equal(entry.rate, 200);
+    assert.equal(entry.amount, 100);
+  });
+});
