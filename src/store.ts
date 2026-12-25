@@ -98,7 +98,11 @@ import {
   selectInvoicePreview,
   type InvoiceStampReview,
 } from "./invoice-memo.ts";
-import { stopDetails } from "./timer-math.ts";
+import {
+  activeMilliseconds,
+  REVIEW_THRESHOLD_MILLISECONDS,
+  stopDetails,
+} from "./timer-math.ts";
 import {
   parseRunningTimer,
   pauseTimerRecord,
@@ -1615,8 +1619,35 @@ function parseState(text: string): State {
   return state;
 }
 
+/**
+ * The private snapshot the store hands its own renderer: the public snapshot
+ * plus a frozen, id-keyed over-twelve-hour review decision for every stopped
+ * timer draft. The lookup is attached non-enumerably, so Object.keys and JSON
+ * serialization see the public shape alone and no pause evidence escapes.
+ */
+type ReviewSnapshot = Snapshot & {
+  readonly timerReviewById?: Readonly<Record<string, boolean>>;
+};
+
 function snapshotOf(state: State): Snapshot {
-  return deepFreeze({
+  const reviewById: Record<string, boolean> = {};
+  for (const entry of state.timeEntries) {
+    if (entry.startedAt === undefined || entry.endedAt === undefined) continue;
+    const pauses = (entry.pauseHistory ?? []).map(
+      (pause) =>
+        [
+          new Date(pause[0]).getTime(),
+          pause[1] === null ? null : new Date(pause[1]).getTime(),
+        ] as const,
+    );
+    const active = activeMilliseconds(
+      new Date(entry.startedAt).getTime(),
+      new Date(entry.endedAt).getTime(),
+      pauses,
+    );
+    reviewById[entry.id] = active > REVIEW_THRESHOLD_MILLISECONDS;
+  }
+  const snapshot = {
     clients: clone(state.clients),
     engagements: clone(state.engagements),
     projects: clone(state.projects),
@@ -1635,7 +1666,14 @@ function snapshotOf(state: State): Snapshot {
     // state through it.
     timeEntries: clone(state.timeEntries.map(projectTimeEntry)),
     runningTimer: state.runningTimer === null ? null : clone(state.runningTimer),
+  } as ReviewSnapshot;
+  Object.defineProperty(snapshot, "timerReviewById", {
+    value: Object.freeze(reviewById),
+    enumerable: false,
+    writable: false,
+    configurable: false,
   });
+  return deepFreeze(snapshot);
 }
 
 /** The parent links every work record shares. */
