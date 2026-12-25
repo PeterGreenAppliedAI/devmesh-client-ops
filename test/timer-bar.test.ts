@@ -23,6 +23,7 @@ import {
   renderFormError,
   renderPage,
   trustedScriptHash,
+  type FieldSpec,
 } from "../src/html.ts";
 import {
   layoutContextFor,
@@ -36,6 +37,9 @@ import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
 import { withDetachedPage, type BrowserPage } from "./browser-styles.ts";
+import { readForm, type FormPage } from "./form-page.ts";
+import { attrOf, visibleText, type PageElement } from "./page-reader.ts";
+import { readShell, type ShellPage } from "./shell-page.ts";
 
 const START = "2026-12-21T09:00:00.000Z";
 const REFERENCE = "2026-12-21T09:42:18.000Z";
@@ -972,11 +976,33 @@ describe("timer bar: trusted script and escaping", () => {
 
     // A corrected form rebuilt from a refused submission keeps the same bar,
     // the same trusted script and the same shallow hash exception.
-    const hiddenParent = [{ name: "clientId", hidden: true, value: "client-1" }];
-    const correctedLayout = layoutContextForFormError(hiddenParent, "/engagements/new", snapshot, timer);
+    const engagementFields: readonly FieldSpec[] = [
+      { name: "clientId", label: "Client", hidden: true, value: "client-1" },
+      { name: "name", label: "Name", required: true },
+    ];
+    const engagementError = new FormError(
+      "Name is required",
+      { name: "" },
+      [{ field: "name", message: "Name is required", value: "" }],
+      engagementFields,
+      "/engagements/new",
+    );
+    const correctedLayout = layoutContextForFormError(
+      engagementError.fields,
+      engagementError.action,
+      snapshot,
+      timer,
+    );
+    assert.deepEqual(
+      correctedLayout.timer,
+      timer,
+      "a corrected form keeps the complete prepared timer context",
+    );
+    assert.equal(correctedLayout.timer?.reference, REFERENCE, "the corrected timer keeps the supplied 09:42:18 reference");
+    assert.equal(correctedLayout.timer?.elapsedMs, 2538000, "the corrected timer keeps the 42 minutes 18 seconds elapsed");
+    assert.equal(correctedLayout.timer?.paused, false, "the corrected timer stays unpaused");
     assert.equal(correctedLayout.timer?.startedAt, START, "a corrected form keeps the prepared timer context");
-    const failure = new FormError("Name is required", { name: "" }, [], [], TIME_ACTION_TARGETS["settings"]);
-    const corrected = renderFormError(failure, "Check the form", correctedLayout);
+    const corrected = renderFormError(engagementError, "Check the form", correctedLayout);
     assert.equal(corrected.html.includes("data-timer"), true, "the corrected form still renders the bar");
     assert.equal(
       corrected.headers["Content-Security-Policy"]?.includes(`'${expectedScriptHash()}'`),
@@ -984,5 +1010,210 @@ describe("timer bar: trusted script and escaping", () => {
       "the corrected form authorizes exactly the trusted script hash",
     );
     assert.equal(corrected.html.includes(`<script>${TIMER_BAR_SCRIPT}</script>`), true, "the corrected form carries the trusted script bytes");
+
+    const correctedShell = readShell(corrected.html);
+    assert.deepEqual(
+      correctedShell.ancestry(),
+      [{ label: "North", href: "/clients/client-1" }],
+      "the corrected engagement form links the validated client parent",
+    );
+    assert.deepEqual(
+      correctedShell.currentWorkspaces(),
+      ["/clients", "/clients"],
+      "the corrected engagement form marks the Clients section current in both copies",
+    );
+    assert.deepEqual(
+      correctedShell.currentShortcuts(),
+      ["/clients/client-1", "/clients/client-1"],
+      "the corrected engagement form marks North as the active client",
+    );
+    const correctedForm = readForm(correctedShell.main().outer);
+    assert.equal(correctedForm.action, "/engagements/new", "the retry form posts back to the engagement create route");
+    assert.equal(correctedForm.value("clientId"), "client-1", "the retry form keeps the validated hidden parent");
+    assert.equal(correctedForm.alert, "Name is required", "the retry form shows the blank Name refusal");
+    const engagementName = correctedForm.control("name");
+    assert.equal(engagementName?.label, "Name", "the Name control is labelled");
+    assert.equal(engagementName?.required, true, "the Name control is required");
+    assert.equal(engagementName?.value, "", "the blank submitted Name is kept");
+    assert.equal(engagementName?.invalid, true, "the blank Name is marked invalid");
+
+    const engagementTimers = runningTimers(correctedShell);
+    assert.equal(engagementTimers.length, 1, "the corrected engagement form shows one Running timer region");
+    assert.equal(attrOf(engagementTimers[0], "data-state"), "active", "the corrected session stays active");
+    assert.equal(attrOf(engagementTimers[0], "data-reference"), REFERENCE, "the bar reads the prepared reference instant");
+    assert.equal(attrOf(engagementTimers[0], "data-started-at"), START, "the bar keeps the original session identity");
+    assert.equal(attrOf(engagementTimers[0], "data-elapsed-ms"), "2538000", "the bar states 42 minutes 18 seconds elapsed");
+    assertTimerReads(correctedShell, engagementTimers[0], { client: "North", kind: "Research", clock: "00:42:18" });
+    assert.deepEqual(
+      timerAction(correctedShell, engagementTimers[0], "pause"),
+      { name: "Pause timer", target: TIME_ACTION_TARGETS["timer-pause"], startedAt: START },
+      "Pause carries the original session identity to the guarded pause target",
+    );
+    assert.deepEqual(
+      timerAction(correctedShell, engagementTimers[0], "stop"),
+      { name: "Stop timer and review draft", target: TIME_ACTION_TARGETS["timer-stop"], startedAt: START },
+      "Stop carries the original session identity to the guarded stop target",
+    );
+  });
+
+  it("keeps the paused timer through a corrected project form rebuilt from its hidden engagement", async () => {
+    const { snapshot } = await seededTimer({ pauseAt: REFERENCE });
+    const timer = timerContextFor(snapshot, new Date(PROJECT_REFERENCE));
+    assert.ok(timer !== undefined, "the paused session has a timer context");
+    assert.equal(timer.paused, true, "the prepared context is paused");
+    assert.equal(timer.reference, PROJECT_REFERENCE, "the prepared context keeps the supplied 10:00 reference");
+    assert.equal(timer.elapsedMs, 2538000, "the prepared context keeps the frozen 42 minutes 18 seconds");
+
+    const error = projectCorrection();
+    const layout = layoutContextForFormError(error.fields, error.action, snapshot, timer);
+    assert.deepEqual(layout.timer, timer, "the corrected project form keeps the complete prepared timer context");
+    assert.equal(layout.timer?.reference, PROJECT_REFERENCE, "the corrected timer keeps the 10:00 reference");
+    assert.equal(layout.timer?.paused, true, "the corrected timer stays paused");
+    assert.equal(layout.timer?.startedAt, START, "the corrected timer keeps the original session start");
+    assert.equal(layout.timer?.elapsedMs, 2538000, "the corrected timer keeps the frozen 42 minutes 18 seconds");
+
+    const corrected = renderFormError(error, "Check the form", layout);
+    const correctedShell = readShell(corrected.html);
+    assertProjectRetry(correctedShell, readForm(correctedShell.main().outer));
+
+    const timers = runningTimers(correctedShell);
+    assert.equal(timers.length, 1, "the corrected project form shows one Running timer region");
+    assert.equal(attrOf(timers[0], "data-state"), "paused", "the corrected session stays paused");
+    assert.equal(attrOf(timers[0], "data-reference"), PROJECT_REFERENCE, "the bar reads the supplied 10:00 reference");
+    assert.equal(attrOf(timers[0], "data-started-at"), START, "the bar keeps the original session identity");
+    assertTimerReads(correctedShell, timers[0], { client: "North", kind: "Research", clock: "00:42:18" });
+    assert.deepEqual(
+      timerAction(correctedShell, timers[0], "resume"),
+      { name: "Resume timer", target: TIME_ACTION_TARGETS["timer-resume"], startedAt: START },
+      "Resume carries the original session identity to the guarded resume target",
+    );
+    assert.deepEqual(
+      timerAction(correctedShell, timers[0], "stop"),
+      { name: "Stop and review timer", target: TIME_ACTION_TARGETS["timer-stop"], startedAt: START },
+      "Stop and review carries the original session identity to the guarded stop target",
+    );
+  });
+
+  it("renders the project correction without any timer outside a request scope", async () => {
+    const { snapshot } = await seededTimer({ pauseAt: REFERENCE });
+    assert.ok(snapshot.runningTimer !== undefined && snapshot.runningTimer !== null, "the seeded session is still running in the snapshot");
+    const error = projectCorrection();
+    const layout = layoutContextForFormError(error.fields, error.action, snapshot);
+    assert.equal(layout.timer, undefined, "an omitted timer argument adds no timer at all outside a request scope");
+
+    const corrected = renderFormError(error, "Check the form", layout);
+    const correctedShell = readShell(corrected.html);
+    assertProjectRetry(correctedShell, readForm(correctedShell.main().outer));
+    assert.equal(runningTimers(correctedShell).length, 0, "the scriptless correction renders no Running timer region");
+    assert.equal(corrected.html.includes("data-timer"), false, "the scriptless correction carries no timer markup");
+    assert.equal(corrected.html.includes("<script"), false, "the scriptless correction carries no timer script");
+    assert.equal(
+      corrected.headers["Content-Security-Policy"]?.includes("script-src"),
+      false,
+      "the scriptless correction authorizes no script",
+    );
+    assert.deepEqual(corrected.headers, PAGE_HEADERS, "the scriptless correction keeps the ordinary page headers");
   });
 });
+
+/** The reference instant the paused project correction is prepared at, distinct from the pause instant. */
+const PROJECT_REFERENCE = "2026-12-21T10:00:00.000Z";
+
+/** The project create correction a refused blank-name submission produces. */
+function projectCorrection(): FormError {
+  const fields: readonly FieldSpec[] = [
+    { name: "engagementId", label: "Engagement", hidden: true, value: "engagement-1" },
+    { name: "name", label: "Name", required: true },
+    { name: "objectives", label: "Objectives", type: "textarea", optional: true },
+  ];
+  return new FormError(
+    "Name is required",
+    { name: "", objectives: "Prepare launch" },
+    [{ field: "name", message: "Name is required", value: "" }],
+    fields,
+    "/projects/new",
+  );
+}
+
+/** Every Running timer region of one rendered document, found by its accessible name. */
+function runningTimers(shell: ShellPage): PageElement[] {
+  return shell.page
+    .withAttr("data-timer")
+    .filter((element) => element.tag === "section" && attrOf(element, "aria-label") === "Running timer");
+}
+
+/** The shared facts of a corrected project form: its breadcrumb, active client, section and retry values. */
+function assertProjectRetry(shell: ShellPage, form: FormPage): void {
+  assert.deepEqual(
+    shell.ancestry(),
+    [
+      { label: "North", href: "/clients/client-1" },
+      { label: "Build", href: "/engagements/engagement-1" },
+    ],
+    "the corrected project form links North then Build",
+  );
+  assert.deepEqual(
+    shell.currentWorkspaces(),
+    ["/clients", "/clients"],
+    "the corrected project form marks the Clients section current in both copies",
+  );
+  assert.deepEqual(
+    shell.currentShortcuts(),
+    ["/clients/client-1", "/clients/client-1"],
+    "the corrected project form marks North as the active client",
+  );
+  assert.equal(form.action, "/projects/new", "the retry form posts back to the project create route");
+  assert.equal(form.alert, "Name is required", "the retry form shows the blank Name refusal");
+  assert.equal(form.value("engagementId"), "engagement-1", "the retry form keeps the validated hidden parent");
+  const name = form.control("name");
+  assert.equal(name?.label, "Name", "the Name control is labelled");
+  assert.equal(name?.required, true, "the Name control is required");
+  assert.equal(name?.value, "", "the blank submitted Name is kept");
+  assert.equal(name?.invalid, true, "the blank Name is marked invalid");
+  assert.equal(form.control("objectives")?.label, "Objectives (optional)", "the Objectives textarea is labelled");
+  assert.equal(form.value("objectives"), "Prepare launch", "the retry form keeps the submitted objectives");
+}
+
+/** The bar's named client, kind and elapsed clock, read from the region's own controls. */
+function assertTimerReads(
+  shell: ShellPage,
+  region: PageElement,
+  words: { readonly client: string; readonly kind: string; readonly clock: string },
+): void {
+  const descendants = shell.page.descendants(region);
+  assert.ok(
+    descendants.some((element) => element.tag === "strong" && visibleText(element) === words.client),
+    `the bar names ${words.client}`,
+  );
+  assert.ok(
+    descendants.some((element) => element.tag === "span" && visibleText(element) === words.kind),
+    `the bar names ${words.kind}`,
+  );
+  const clock = shell.page.within(region, "data-timer-clock")[0];
+  assert.ok(clock !== undefined, "the bar carries its elapsed clock");
+  assert.equal(visibleText(clock), words.clock, "the bar states the elapsed duration");
+}
+
+/** One timer action form of a Running timer region: its control's name, destination and session identity. */
+function timerAction(
+  shell: ShellPage,
+  region: PageElement,
+  action: string,
+): { readonly name: string; readonly target: string; readonly startedAt: string } {
+  const forms = shell.page
+    .within(region, "data-timer-action")
+    .filter((element) => element.tag === "form" && attrOf(element, "data-timer-action") === action);
+  assert.equal(forms.length, 1, `the Running timer carries one ${action} form`);
+  const submit = shell.page
+    .descendants(forms[0])
+    .find((element) => element.tag === "button" && attrOf(element, "type") === "submit");
+  assert.ok(submit !== undefined, `the ${action} form carries its submit control`);
+  const startedAt = shell.page
+    .descendants(forms[0])
+    .find((element) => element.tag === "input" && attrOf(element, "name") === "startedAt");
+  return {
+    name: attrOf(submit, "aria-label") || visibleText(submit),
+    target: attrOf(forms[0], "action"),
+    startedAt: attrOf(startedAt, "value"),
+  };
+}
