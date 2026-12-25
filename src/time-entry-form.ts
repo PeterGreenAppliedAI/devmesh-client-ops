@@ -300,6 +300,7 @@ function renderPlacementMarkup(
   unavailable: UnavailableChoices | undefined,
   marks = false,
   manual = false,
+  timerStartCorrection = false,
 ): string {
   const options = placementOptions(input.snapshot);
   const errors = input.errors ?? [];
@@ -367,6 +368,27 @@ function renderPlacementMarkup(
     );
   }
   const conflict = unavailable?.conflict;
+  const chosenClient = options.clients.find((client) => client.id === selection.clientId);
+  const visibleEngagements =
+    chosenClient === undefined
+      ? []
+      : options.engagements.filter((engagement) => engagement.clientId === chosenClient.id);
+  const requiresEngagement = timerStartCorrection && chosenClient !== undefined && visibleEngagements.length > 1;
+  let engagementSelection = selection.engagementId;
+  if (timerStartCorrection && engagementSelection !== "") {
+    const compatible = visibleEngagements.some((engagement) => engagement.id === engagementSelection);
+    if (!compatible) engagementSelection = "";
+  }
+  let projectSelection = selection.projectId;
+  if (timerStartCorrection && projectSelection !== "") {
+    const compatibleEngagement = visibleEngagements.find((engagement) => engagement.id === engagementSelection);
+    const projectCompatible =
+      compatibleEngagement !== undefined &&
+      options.projects.some(
+        (project) => project.id === projectSelection && project.engagementId === compatibleEngagement.id,
+      );
+    if (!projectCompatible) projectSelection = "";
+  }
   const clientIndex = new Map(options.clients.map((client, index) => [client.id, index]));
   const clientOptions = [
     `<option value=""${selection.clientId === "" ? " selected" : ""}>Choose a client</option>`,
@@ -377,59 +399,62 @@ function renderPlacementMarkup(
   ].join("");
   const retainedEngagement =
     unavailable?.engagement === undefined ? "" : unavailableChoiceOption(unavailable.engagement);
+  const emptyEngagementPrompt = requiresEngagement
+    ? "Choose an engagement"
+    : selection.clientId === ""
+      ? "Choose a client first"
+      : "Client only";
   const engagementOptions = [
-    `<option value=""${selection.engagementId === "" ? " selected" : ""}>${selection.clientId === "" ? "Choose a client first" : "Client only"}</option>`,
+    `<option value=""${engagementSelection === "" ? " selected" : ""}>${emptyEngagementPrompt}</option>`,
     retainedEngagement,
     ...options.engagements.map((engagement, index) => {
       const disabled = selection.clientId !== "" && engagement.clientId !== selection.clientId;
       const rate = engagement.applicableRate === null ? "" : String(engagement.applicableRate);
-      const marksAttr = marks ? ` class="te-opt-e${index}${engagement.id === selection.engagementId ? ` te-sel-e${index}` : ""}"` : "";
+      const marksAttr = marks ? ` class="te-opt-e${index}${engagement.id === engagementSelection ? ` te-sel-e${index}` : ""}"` : "";
       return (
-        `<option value="${escapeHtml(engagement.id)}"${marksAttr}${dataAttr("data-client", engagement.clientId)}${dataAttr("data-name", engagement.label)}${dataAttr("data-rate", rate)}${dataAttr("data-rate-source-kind", engagement.rateSource ?? "")}${dataAttr("data-rule", engagement.roundingRule)}${engagement.id === selection.engagementId ? " selected" : ""}${disabled ? " disabled hidden" : ""}>${escapeHtml(engagement.label)}</option>`
+        `<option value="${escapeHtml(engagement.id)}"${marksAttr}${dataAttr("data-client", engagement.clientId)}${dataAttr("data-name", engagement.label)}${dataAttr("data-rate", rate)}${dataAttr("data-rate-source-kind", engagement.rateSource ?? "")}${dataAttr("data-rule", engagement.roundingRule)}${engagement.id === engagementSelection ? " selected" : ""}${disabled ? " disabled hidden" : ""}>${escapeHtml(engagement.label)}</option>`
       );
     }),
   ].join("");
   const retainedProject =
     unavailable?.project === undefined ? "" : unavailableChoiceOption(unavailable.project);
   const projectOptions = [
-    `<option value=""${selection.projectId === "" ? " selected" : ""}>Engagement only</option>`,
+    `<option value=""${projectSelection === "" ? " selected" : ""}>Engagement only</option>`,
     retainedProject,
     ...options.projects.map((project) => {
       const conflicted = conflict !== undefined && conflict.projectId === project.id;
       const disabled =
         conflicted
           ? false
-          : selection.engagementId !== "" && project.engagementId !== selection.engagementId;
+          : engagementSelection !== "" && project.engagementId !== engagementSelection;
       const conflictAttr = conflicted ? dataAttr("data-conflict", conflict.message) : "";
       return (
-        `<option value="${escapeHtml(project.id)}"${dataAttr("data-engagement", project.engagementId)}${dataAttr("data-client", project.clientId)}${dataAttr("data-name", project.label)}${conflictAttr}${project.id === selection.projectId ? " selected" : ""}${disabled ? " disabled hidden" : ""}>${escapeHtml(project.label)}</option>`
+        `<option value="${escapeHtml(project.id)}"${dataAttr("data-engagement", project.engagementId)}${dataAttr("data-client", project.clientId)}${dataAttr("data-name", project.label)}${conflictAttr}${project.id === projectSelection ? " selected" : ""}${disabled ? " disabled hidden" : ""}>${escapeHtml(project.label)}</option>`
       );
     }),
   ].join("");
   const clientControl =
     `<select id="${escapeHtml(controlId(prefix, "clientId"))}" name="clientId" data-placement-select="client">${clientOptions}</select>`;
   const engagementControl =
-    `<select id="${escapeHtml(controlId(prefix, "engagementId"))}" name="engagementId" data-placement-select="engagement">${engagementOptions}</select>`;
+    `<select id="${escapeHtml(controlId(prefix, "engagementId"))}" name="engagementId" data-placement-select="engagement"${requiresEngagement ? " required" : ""}>${engagementOptions}</select>`;
   const projectControl =
     `<select id="${escapeHtml(controlId(prefix, "projectId"))}" name="projectId" data-placement-select="project">${projectOptions}</select>`;
-  const chosenClient = options.clients.find((client) => client.id === selection.clientId);
-  const visibleEngagements = options.engagements.filter((engagement) => engagement.clientId === selection.clientId);
   let prerequisite = "";
   if (selection.clientId !== "") {
-    if (visibleEngagements.length === 0) {
-      prerequisite = `Add an engagement for ${chosenClient?.name ?? selection.clientId} before logging this time.`;
-    } else if (visibleEngagements.length > 1 && selection.engagementId === "") {
-      prerequisite = `Choose an engagement for ${chosenClient?.name ?? selection.clientId}.`;
+    if (chosenClient === undefined) {
+      prerequisite = "Choose an available client.";
+    } else if (visibleEngagements.length === 0) {
+      prerequisite = `Add an engagement for ${chosenClient.label} before logging this time.`;
+    } else if (visibleEngagements.length > 1 && engagementSelection === "") {
+      prerequisite = `Choose an engagement for ${chosenClient.label}.`;
     }
   }
-  const timerEngagement =
-    selection.clientId === ""
-      ? undefined
-      : visibleEngagements.find((engagement) => engagement.id === selection.engagementId);
+  const timerEngagement = visibleEngagements.find((engagement) => engagement.id === engagementSelection);
+  const engagementLabel = requiresEngagement ? "Engagement (required)" : "Engagement";
   return (
     `<div class="te-placement">` +
     labelled(prefix, "clientId", "Client", clientControl, errors, "te-field te-wide") +
-    labelled(prefix, "engagementId", "Engagement", engagementControl, errors, "te-field te-placement-field", true) +
+    labelled(prefix, "engagementId", engagementLabel, engagementControl, errors, "te-field te-placement-field", !requiresEngagement) +
     labelled(prefix, "projectId", "Project", projectControl, errors, "te-field te-placement-field", true) +
     `<p class="te-prerequisite" data-placement-prerequisite${prerequisite === "" ? " hidden" : ""}>${escapeHtml(prerequisite)}</p>` +
     timerRateInset(timerEngagement, prerequisite) +
@@ -480,8 +505,18 @@ export function renderPlacementControls(
     readonly engagementId: string;
     readonly projectId: string;
   },
+  context?: {
+    readonly timerStartCorrection?: boolean;
+  },
 ): string {
-  return renderPlacementMarkup(input, selection, undefined);
+  return renderPlacementMarkup(
+    input,
+    selection,
+    undefined,
+    false,
+    false,
+    context?.timerStartCorrection === true,
+  );
 }
 
 /**

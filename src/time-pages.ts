@@ -48,6 +48,7 @@ import {
   renderManualEditor,
   type EditorInput,
 } from "./time-entry-form.ts";
+import { placementOptions } from "./time-placement-options.ts";
 import { visibleEntryFor } from "./time-routes.ts";
 import { rateBoundFields, replacementWarning } from "./time-components.ts";
 import type { TimeEntryView } from "./time-entries.ts";
@@ -387,6 +388,50 @@ function correctedField(
   );
 }
 
+/** Join choice labels in stored order with an Oxford-free English conjunction. */
+function readableChoices(labels: readonly string[]): string {
+  if (labels.length <= 1) return labels.join("");
+  if (labels.length === 2) return `${labels[0]} and ${labels[1]}`;
+  return `${labels.slice(0, -1).join(", ")} and ${labels.slice(-1)[0]}`;
+}
+
+/**
+ * The readable summary of a Start timer placement refusal: the resolver's
+ * ambiguous-client sentence becomes an instruction built from the visible
+ * client and its visible engagements in stored order, and a refusal naming a
+ * submitted selector that is no longer visible becomes the available-choice
+ * instruction. Every other refusal is shown unchanged. The labels are escaped
+ * once by `renderFormSummary`.
+ */
+function timerCorrectionSummary(snapshot: Snapshot, error: FormError): string {
+  const values = error.values;
+  const options = placementOptions(snapshot);
+  const clientId = values.clientId ?? "";
+  const engagementId = values.engagementId ?? "";
+  const projectId = values.projectId ?? "";
+  const ambiguous = /^Choose an engagement for .+ from .+\.$/u;
+  if (ambiguous.test(error.message) && clientId !== "" && engagementId === "" && projectId === "") {
+    const client = options.clients.find((candidate) => candidate.id === clientId);
+    if (client !== undefined) {
+      const labels = options.engagements
+        .filter((engagement) => engagement.clientId === clientId)
+        .map((engagement) => engagement.label);
+      if (labels.length > 0) {
+        return `Choose an engagement for ${client.label}. The choices are ${readableChoices(labels)}.`;
+      }
+    }
+  }
+  if (/^Unknown client /u.test(error.message) && clientId !== "") {
+    const visible = options.clients.some((client) => client.id === clientId);
+    if (!visible) return "Choose an available client.";
+  }
+  if (/^Unknown engagement /u.test(error.message) && engagementId !== "") {
+    const visible = options.engagements.some((engagement) => engagement.id === engagementId);
+    if (!visible) return "Choose an available engagement.";
+  }
+  return error.message;
+}
+
 /** The corrected Start timer form, with populated placement controls and values. */
 function correctedStartForm(
   snapshot: Snapshot,
@@ -404,6 +449,7 @@ function correctedStartForm(
   const placement = renderPlacementControls(
     { snapshot, now, prefix, errors, summary: error.message, values },
     selection,
+    { timerStartCorrection: true },
   );
   const kind = values.kind ?? DEFAULT_TIMER_KIND;
   const kindOptions = TIMER_KINDS.map(
@@ -415,7 +461,7 @@ function correctedStartForm(
     session !== undefined && values.startedAt === session.startedAt ? replacementWarning(session) : "";
   return (
     `<form method="post" action="${escapeHtml(TIME_ACTION_TARGETS["timer-start"])}" class="tw-form" data-form data-time-error-form="timer-start"${dataAttr("data-instance", prefix)} novalidate>` +
-    renderFormSummary(error.message, errors, error.fields) +
+    renderFormSummary(timerCorrectionSummary(snapshot, error), errors, error.fields) +
     `<div class="tw-pop-body">` +
     `<div class="tw-placement-hook" data-time-editor data-mode="manual"${dataAttr("data-instance", prefix)}>${placement}</div>` +
     correctedField(prefix, "kind", "Kind", `<select id="${escapeHtml(`${prefix}-kind`)}" name="kind" data-field="kind">${kindOptions}</select>`, errors) +
