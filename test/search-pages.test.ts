@@ -18,6 +18,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import type { Locator } from "playwright-core";
 import { registerRoutes } from "../src/index.ts";
 import { startServer, type RouteRequest, type Routes, type StartedServer } from "../src/server.ts";
 import { escapeHtml } from "../src/html.ts";
@@ -36,6 +37,21 @@ import {
 } from "../src/search-pages.ts";
 import { get, renderedPassages, splitLink, unescapeHtml } from "./fixtures/transcript-http.ts";
 import { readSearch, type SearchHit } from "./collection-page.ts";
+import {
+  browserStyles,
+  computedPixel,
+  focusedStyle,
+  LAYOUT_EPSILON,
+  launchChromium,
+  renderedBox,
+  VIEWPORT_HEIGHT,
+  type Box,
+  type BrowserPage,
+} from "./browser-styles.ts";
+import { Page as ParsedPage, visibleText } from "./page-reader.ts";
+import { readShell } from "./shell-page.ts";
+
+const browserFixture = browserStyles();
 
 const roots: string[] = [];
 after(() => {
@@ -202,6 +218,114 @@ async function seedEveryFamily(store: Store): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// Reading the live Search form
+// ---------------------------------------------------------------------------
+
+/** The Search form's visible label, named field and submit button, in the live page. */
+async function searchFormParts(
+  page: BrowserPage,
+  what: string,
+): Promise<{ readonly form: Locator; readonly label: Locator; readonly field: Locator; readonly button: Locator }> {
+  const form = page.locator("[data-search-form]");
+  assert.equal(await form.count(), 1, `${what}: the page carries one Search form`);
+  const field = form.getByRole("textbox", { name: "Search the workspace", exact: true });
+  assert.equal(await field.count(), 1, `${what}: the field is named Search the workspace`);
+  const fieldId = await field.getAttribute("id");
+  assert.ok(fieldId !== null && fieldId !== "", `${what}: the field carries the id its label names`);
+  const label = form.locator(`label[for="${fieldId}"]`);
+  assert.equal(await label.count(), 1, `${what}: the visible label is associated with the field`);
+  assert.equal((await label.innerText()).trim(), "Search the workspace", `${what}: the label reads Search the workspace`);
+  const button = form.getByRole("button", { name: "Search", exact: true });
+  assert.equal(await button.count(), 1, `${what}: the form carries one Search button`);
+  return { form, label, field, button };
+}
+
+/** One rendered Search form: its boxes, the field-to-button gap and the focus outline's reach. */
+interface SearchFormMeasurement {
+  readonly label: Box;
+  readonly field: Box;
+  readonly button: Box;
+  readonly verticalGap: number;
+  readonly horizontalOffset: number;
+  readonly focusExtent: number;
+  readonly viewportWidth: number;
+}
+
+/**
+ * Measure the live Search form. In the stacked phone layout the label, field
+ * and button share one left edge in that vertical order with the field's
+ * keyboard outline clearing the button; in the wider layout the field and
+ * button share a bottom-aligned row with the 24 px separation.
+ */
+async function measureSearchControls(
+  page: BrowserPage,
+  what: string,
+  mode: "stacked" | "row",
+): Promise<SearchFormMeasurement> {
+  const { label, field, button } = await searchFormParts(page, what);
+  const labelBox = await renderedBox(label, `${what}: label`);
+  const fieldBox = await renderedBox(field, `${what}: field`);
+  const buttonBox = await renderedBox(button, `${what}: button`);
+  const verticalGap = buttonBox.top - fieldBox.bottom;
+  const horizontalOffset = buttonBox.left - fieldBox.left;
+  const where = `${what}: horizontal offset ${horizontalOffset}px, vertical gap ${verticalGap}px`;
+  const focused = await focusedStyle(
+    page,
+    field,
+    ["outline-style", "outline-width", "outline-offset"],
+    `${where}: field`,
+  );
+  assert.equal(focused["outline-style"], "solid", `${where}: the field draws its keyboard focus outline`);
+  const focusExtent =
+    computedPixel(focused["outline-width"]!, `${where}: outline width`) +
+    computedPixel(focused["outline-offset"]!, `${where}: outline offset`);
+  const viewportWidth = await page.evaluate(() => window.innerWidth);
+  for (const [name, box] of [["label", labelBox], ["field", fieldBox], ["button", buttonBox]] as const) {
+    assert.ok(
+      box.left >= -LAYOUT_EPSILON && box.right <= viewportWidth + LAYOUT_EPSILON,
+      `${where}: the ${name} fits inside the ${viewportWidth}px viewport (${box.left}..${box.right})`,
+    );
+  }
+  for (const [name, box] of [["label", labelBox], ["field", fieldBox]] as const) {
+    assert.ok(
+      Math.abs(box.left - fieldBox.left) <= LAYOUT_EPSILON,
+      `${where}: the ${name} shares the field's left edge (${box.left} vs ${fieldBox.left})`,
+    );
+  }
+  assert.ok(labelBox.bottom <= fieldBox.top + LAYOUT_EPSILON, `${where}: the label sits above the field`);
+  if (mode === "stacked") {
+    assert.ok(
+      Math.abs(buttonBox.left - fieldBox.left) <= LAYOUT_EPSILON,
+      `${where}: the Search button starts flush left with the field (${buttonBox.left} vs ${fieldBox.left})`,
+    );
+    assert.ok(buttonBox.top >= fieldBox.bottom - LAYOUT_EPSILON, `${where}: the Search button sits below the field`);
+    assert.ok(
+      verticalGap - focusExtent >= 1,
+      `${where}: the field's ${focusExtent}px focus outline leaves visible clearance before the button (${verticalGap - focusExtent}px)`,
+    );
+  } else {
+    assert.ok(
+      Math.abs(buttonBox.bottom - fieldBox.bottom) <= LAYOUT_EPSILON,
+      `${where}: the button shares the field's bottom-aligned row (${buttonBox.bottom} vs ${fieldBox.bottom})`,
+    );
+    assert.ok(
+      buttonBox.left >= fieldBox.right - LAYOUT_EPSILON,
+      `${where}: the button sits to the right of the field (${buttonBox.left} vs ${fieldBox.right})`,
+    );
+    const columnGap = buttonBox.left - fieldBox.right;
+    assert.ok(
+      Math.abs(columnGap - 24) <= LAYOUT_EPSILON,
+      `${where}: the wider row keeps the 24px separation (${columnGap}px)`,
+    );
+  }
+  assert.ok(
+    await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    `${where}: the page does not overflow horizontally`,
+  );
+  return { label: labelBox, field: fieldBox, button: buttonBox, verticalGap, horizontalOffset, focusExtent, viewportWidth };
+}
+
+// ---------------------------------------------------------------------------
 // The acceptance cases
 // ---------------------------------------------------------------------------
 
@@ -212,9 +336,19 @@ describe("search: the destination, its form and its guidance", () => {
       const reply = await send(app.origin, { path: "/search" });
       assert.equal(reply.status, 200, reply.body);
       assert.match(String(reply.headers["content-type"]), /^text\/html; charset=utf-8/);
-      assert.match(reply.body, /<title>Search<\/title>/);
-      assert.match(reply.body, /<h1>Search<\/h1>/);
-      assert.match(reply.body, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/);
+      assert.equal(
+        visibleText(new ParsedPage(reply.body).elements.find((element) => element.tag === "title")),
+        "Search",
+        "the document title names Search",
+      );
+      const shell = readShell(reply.body);
+      assert.deepEqual(shell.headings(), ["Search"], "the main heading names Search");
+      assert.equal(shell.soleHeading().heading.tag, "h1", "the one title is the page's first-level heading");
+      const skip = shell.skipLink();
+      assert.equal(skip.label, "Skip to main content", "the skip link names its job");
+      assert.equal(skip.href, "#main", "the skip link targets the main landmark");
+      assert.equal(skip.target?.id, "main", "the skip link's destination exists in the document");
+      assert.equal(skip.target?.tag, "main", "the skip link reaches the main landmark");
       assert.match(String(reply.headers["content-security-policy"]), /default-src 'none'/);
       const page = readSearch(reply.body);
       assert.equal(page.formAction, "/search", "the form targets /search");
@@ -226,6 +360,206 @@ describe("search: the destination, its form and its guidance", () => {
       assert.equal(page.noResults, "");
       assert.deepEqual(page.headings, [], "no result group is rendered");
     } finally {
+      await app.close();
+    }
+  });
+
+  it("keeps the Search field and button on one bottom-aligned row at 1366 px in both themes", async () => {
+    const app = await running();
+    try {
+      for (const theme of ["light", "dark"] as const) {
+        await browserFixture.withPage(
+          { origin: app.origin, path: "/search" },
+          { width: 1366, theme },
+          async (page) => {
+            const layout = await measureSearchControls(page, `1366px ${theme} /search`, "row");
+            const read = readSearch(await page.content());
+            assert.equal(read.queryLabel, "Search the workspace");
+            assert.equal(read.submitLabel, "Search");
+            assert.equal(read.query, "", "the wider row still opens empty");
+            assert.ok(layout.button.left > layout.field.right, "the button sits beside the field");
+          },
+        );
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("D1 stacks the label, field and Search button at 390 px in both themes and after a blank submission", async () => {
+    const app = await running();
+    try {
+      const initialGaps: number[] = [];
+      const blankGaps: number[] = [];
+      for (const theme of ["light", "dark"] as const) {
+        await browserFixture.withPage(
+          { origin: app.origin, path: "/search" },
+          { width: 390, theme },
+          async (page) => {
+            const initial = await measureSearchControls(page, `390px ${theme} /search`, "stacked");
+            const parts = await searchFormParts(page, `390px ${theme} initial /search`);
+            assert.equal(await parts.field.inputValue(), "", "the query field starts empty");
+            assert.equal(await parts.field.isEditable(), true, "the query field is editable");
+            const read = readSearch(await page.content());
+            assert.equal(read.queryLabel, "Search the workspace");
+            assert.equal(read.submitLabel, "Search");
+            assert.equal(read.prompt, SEARCH_PROMPT, "the initial guidance is shown");
+            initialGaps.push(initial.verticalGap);
+
+            const [navigation] = await Promise.all([
+              page.waitForNavigation({ waitUntil: "load" }),
+              parts.field.press("Enter"),
+            ]);
+            assert.ok(navigation !== null, "Enter submits the native GET form");
+            assert.equal(navigation!.status(), 200, "the blank submission answers 200");
+            assert.equal(new URL(page.url()).pathname, "/search", "Enter submits to /search");
+            const submitted = await measureSearchControls(page, `390px ${theme} blank /search`, "stacked");
+            const after = readSearch(await page.content());
+            assert.equal(after.query, "", "the blank query leaves the field empty");
+            assert.equal(after.prompt, SEARCH_PROMPT, "the blank query shows the guidance");
+            blankGaps.push(submitted.verticalGap);
+          },
+        );
+      }
+      assert.ok(
+        Math.abs(initialGaps[0]! - initialGaps[1]!) <= LAYOUT_EPSILON,
+        `the light and dark initial gaps agree (${initialGaps.join(" vs ")}px)`,
+      );
+      for (const [index, gap] of blankGaps.entries()) {
+        assert.ok(
+          Math.abs(gap - initialGaps[index]!) <= LAYOUT_EPSILON,
+          `theme ${index}: the blank submission keeps the initial gap (${gap} vs ${initialGaps[index]})`,
+        );
+      }
+      for (const [index, theme] of (["light", "dark"] as const).entries()) {
+        await browserFixture.withPage(
+          { origin: app.origin, path: "/search" },
+          { width: 320, theme },
+          async (page) => {
+            const narrow = await measureSearchControls(page, `320px ${theme} /search`, "stacked");
+            assert.ok(
+              Math.abs(narrow.verticalGap - initialGaps[index]!) <= LAYOUT_EPSILON,
+              `320px ${theme}: the narrower viewport keeps the 390px gap (${narrow.verticalGap} vs ${initialGaps[index]})`,
+            );
+          },
+        );
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("D2 keeps the collision fixture's Search button flush left with the standard gap at 390 px in both themes", async () => {
+    const app = await running();
+    try {
+      const referenceGaps: number[] = [];
+      for (const theme of ["light", "dark"] as const) {
+        await browserFixture.withPage(
+          { origin: app.origin, path: "/search" },
+          { width: 390, theme },
+          async (page) => {
+            const reference = await measureSearchControls(page, `390px ${theme} standard /search`, "stacked");
+            referenceGaps.push(reference.verticalGap);
+          },
+        );
+      }
+      await app.store.createClient({ name: "Collision Client" });
+      await app.store.createClient({ name: "Collision Client" });
+      for (const [index, theme] of (["light", "dark"] as const).entries()) {
+        await browserFixture.withPage(
+          { origin: app.origin, path: "/search" },
+          { width: 390, theme },
+          async (page) => {
+            const collision = await measureSearchControls(page, `390px ${theme} collision /search`, "stacked");
+            const read = readSearch(await page.content());
+            assert.equal(read.queryLabel, "Search the workspace");
+            assert.equal(read.submitLabel, "Search");
+            assert.ok(
+              Math.abs(collision.verticalGap - referenceGaps[index]!) <= LAYOUT_EPSILON,
+              `390px ${theme}: the collision gap ${collision.verticalGap}px matches the standard ${referenceGaps[index]}px`,
+            );
+          },
+        );
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("D3 keeps the scriptless Search form stacked and aligned for missing and A&B queries at 390 px", async () => {
+    const app = await running();
+    const browser = await launchChromium();
+    try {
+      const seeded = await seedAmpersand(app.store);
+      const context = await browser.newContext({
+        javaScriptEnabled: false,
+        colorScheme: "light",
+        viewport: { width: 390, height: VIEWPORT_HEIGHT },
+      });
+      try {
+        const page = await context.newPage();
+        const served = await page.goto(new URL("/search", app.origin).href, { waitUntil: "load" });
+        assert.ok(served !== null, "the scriptless /search page answers");
+        assert.equal(served!.status(), 200, "the scriptless /search page answers 200");
+        const initial = await measureSearchControls(page, "390px scriptless initial /search", "stacked");
+
+        const first = await searchFormParts(page, "390px scriptless initial /search");
+        await first.field.fill("zzzznothing");
+        const [missing] = await Promise.all([
+          page.waitForNavigation({ waitUntil: "load" }),
+          first.button.click(),
+        ]);
+        assert.ok(missing !== null, "the Search button submits the native GET form without JavaScript");
+        assert.equal(missing!.status(), 200, "the no-results submission answers 200");
+        const missingRead = readSearch(await page.content());
+        assert.equal(missingRead.query, "zzzznothing", "the submitted query fills the field");
+        assert.equal(missingRead.noResults, SEARCH_NO_RESULTS, "the exact no-results sentence is shown");
+        const noResults = await measureSearchControls(page, "390px scriptless no-results /search", "stacked");
+        assert.ok(
+          Math.abs(noResults.verticalGap - initial.verticalGap) <= LAYOUT_EPSILON,
+          `the no-results gap ${noResults.verticalGap}px keeps the initial ${initial.verticalGap}px`,
+        );
+
+        const second = await searchFormParts(page, "390px scriptless no-results /search");
+        await second.field.fill("Delivery");
+        await second.field.fill("A&B");
+        const [matched] = await Promise.all([
+          page.waitForNavigation({ waitUntil: "load" }),
+          second.button.click(),
+        ]);
+        assert.ok(matched !== null, "the A&B Search submission navigates without JavaScript");
+        assert.equal(matched!.status(), 200, "the A&B submission answers 200");
+        const url = new URL(page.url());
+        assert.equal(url.pathname, "/search", "the form navigates to /search");
+        assert.equal(url.search, "?q=A%26B", "the query state is /search?q=A%26B");
+        const matchedParts = await searchFormParts(page, "390px scriptless A&B /search");
+        assert.equal(await matchedParts.field.inputValue(), "A&B", "the live field retains A&B");
+        const matchedRead = readSearch(await page.content());
+        assert.equal(matchedRead.query, "A&B");
+        assert.equal(matchedRead.prompt, "", "the blank-query guidance is not shown");
+        assert.deepEqual(matchedRead.headings, ["Clients", "Tasks"], "the matching families show");
+        const clients = matchedRead.group("Clients")!;
+        const tasks = matchedRead.group("Tasks")!;
+        assert.deepEqual(
+          clients.rows.map((row) => [row.title, row.href]),
+          [["A&B <West>", `/clients/${seeded.clientId}`]],
+          "the Clients title link names A&B <West> and its stored id",
+        );
+        assert.deepEqual(
+          tasks.rows.map((row) => [row.title, row.href]),
+          [["A&B", `/tasks/${seeded.taskId}`]],
+          "the Tasks title link names A&B and its stored id",
+        );
+        const matchedLayout = await measureSearchControls(page, "390px scriptless A&B /search", "stacked");
+        assert.ok(
+          Math.abs(matchedLayout.verticalGap - initial.verticalGap) <= LAYOUT_EPSILON,
+          `the A&B gap ${matchedLayout.verticalGap}px keeps the initial ${initial.verticalGap}px`,
+        );
+      } finally {
+        await context.close();
+      }
+    } finally {
+      await browser.close();
       await app.close();
     }
   });

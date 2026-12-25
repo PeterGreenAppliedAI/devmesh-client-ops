@@ -1114,10 +1114,17 @@ export const UI_STYLE = [
   ".search-group>.rows>li.row>.field:first-child{flex:1 1 100%}",
   // The labelled GET search form takes the shared panel surface, so its field,
   // caption and submit control line up with the result cards beneath it.
-  ".search-filter{display:flex;flex-wrap:wrap;align-items:flex-end;gap:var(--space-1) var(--space-3);max-width:100%;margin:var(--space-0) 0 var(--space-4);padding:var(--space-3) var(--space-4);min-width:0}",
+  // The horizontal separation between the field and the button lives in the
+  // column gap alone (24 px, --space-6), so a button that wraps below the field
+  // still starts flush left with it. From the 420 px phone breakpoint down the
+  // field takes its own full row and the stacked button adds 8 px above itself
+  // (--space-2) to the 4 px row gap, leaving 12 px between the two controls so
+  // the field's 5 px keyboard focus outline keeps visible clearance.
+  ".search-filter{display:flex;flex-wrap:wrap;align-items:flex-end;gap:var(--space-1) var(--space-6);max-width:100%;margin:var(--space-0) 0 var(--space-4);padding:var(--space-3) var(--space-4);min-width:0}",
   ".search-filter>label{margin:var(--space-0);flex:1 1 100%}",
   ".search-filter>input{flex:1 1 14rem;min-width:0;margin:var(--space-0)}",
-  ".search-filter>button{flex:0 1 auto;width:fit-content;margin:var(--space-0) var(--space-0) var(--space-0) var(--space-3)}",
+  ".search-filter>button{flex:0 1 auto;width:fit-content;margin:var(--space-0)}",
+  "@media (max-width:420px){.search-filter>input{flex-basis:100%}.search-filter>button{margin-top:var(--space-2)}}",
   "[data-search-prompt],[data-search-empty]{margin:var(--space-3) var(--space-0);min-width:0;overflow-wrap:anywhere}",
   // One compact archived row: the record's own linked title beside its shared
   // Archived badge and, for a meeting, its readable date, then the explanation,
