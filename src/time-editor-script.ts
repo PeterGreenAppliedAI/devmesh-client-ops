@@ -699,7 +699,7 @@ const TIME_EDITOR_SCRIPT_LINES = [
   "    if(isFinite(startMs)){startMs=startMs+startOffsetMs;}",
   "    var endMs=localInstant(day,time);",
   "    var limitMs=localInstant(limitDate,limitTime);",
-  "    var valid=isFinite(startMs)&&isFinite(endMs)&&endMs>startMs&&(!isFinite(limitMs)||endMs<=limitMs);",
+  "    var valid=isFinite(startMs)&&isFinite(endMs)&&endMs>=startMs&&(!isFinite(limitMs)||endMs<=limitMs);",
   "    if(!valid){",
   "      if(minutesInput!==null){minutesInput.value='';minutesInput.disabled=true;}",
   "      if(note!==null){note.hidden=false;}",

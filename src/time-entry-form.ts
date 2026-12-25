@@ -1567,7 +1567,7 @@ export function renderTimerSessionControls(input: EditorInput, entry: TimeEntryV
     (input.snapshot as ReviewSnapshot).timerReviewById?.[entry.id] ??
     entry.minutes > OVER_12_HOURS_MINUTES;
   const dateControl =
-    `<input id="${escapeHtml(controlId(prefix, "endDate"))}" type="date" name="endDate" value="${escapeHtml(dateValue)}" data-end-date>`;
+    `<input id="${escapeHtml(controlId(prefix, "endDate"))}" type="date" name="endDate" value="${escapeHtml(dateValue)}" min="${escapeHtml(startDay)}" max="${escapeHtml(limitDay)}" data-end-date>`;
   const timeControl =
     `<input id="${escapeHtml(controlId(prefix, "endTime"))}" type="time" name="endTime" value="${escapeHtml(timeValue)}" min="${escapeHtml(startDay === limitDay ? startTime : "00:00")}" max="${escapeHtml(limitDay === savedEndDay ? savedEndTime : "23:59")}" data-end-time>`;
   const startControl =

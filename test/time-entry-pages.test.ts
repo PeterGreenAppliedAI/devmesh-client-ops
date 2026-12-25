@@ -3203,6 +3203,71 @@ describe("the dedicated Time entry pages", () => {
     return app;
   }
 
+  /**
+   * One independent app with the correction site and the overnight stopped-timer
+   * draft `time-1`: started at local December 18 2026 23:00 and stopped at local
+   * December 19 2026 01:00 with the description `Overnight session`. The clock is
+   * left at local December 20 2026 09:00, so the saved end is the correction
+   * window's upper bound and the start day and the limit day differ.
+   */
+  async function overnightStoppedTimer(): Promise<App> {
+    const app = await startApp({ seed: seedCorrectionSite });
+    app.clock.set(new Date(2026, 11, 18, 23, 0, 0).toISOString());
+    const started = await send(app.base, {
+      method: "POST",
+      path: "/time/timer/start",
+      form: { projectId: "project-1", kind: "build", startedAt: "" },
+    });
+    assert.equal(started.status, 303, "the overnight timer starts");
+    const startedAt = app.store.snapshot().runningTimer!.startedAt;
+    app.clock.set(new Date(2026, 11, 19, 1, 0, 0).toISOString());
+    const stopped = await send(app.base, {
+      method: "POST",
+      path: "/time/timer/stop",
+      form: { startedAt, description: "Overnight session" },
+    });
+    assert.equal(stopped.status, 303, "the overnight timer stops into a draft");
+    const draft = storedEntry(app.store, "time-1")!;
+    assert.equal(draft.state, "draft", "the stopped timer is a draft");
+    assert.equal(draft.source, "timer");
+    assert.equal(draft.startedAt, new Date(2026, 11, 18, 23, 0, 0).toISOString());
+    assert.equal(draft.endedAt, new Date(2026, 11, 19, 1, 0, 0).toISOString());
+    assert.equal(draft.minutes, 120);
+    app.clock.set(new Date(2026, 11, 20, 9, 0, 0).toISOString());
+    return app;
+  }
+
+  /** What the browser's own End date control exposes inside one timer scope. */
+  interface EndDateReading {
+    readonly value: string;
+    readonly min: string;
+    readonly max: string;
+    readonly valid: boolean;
+    readonly underflow: boolean;
+    readonly overflow: boolean;
+    readonly timeMin: string;
+    readonly timeMax: string;
+  }
+
+  /** Read the native End date and End time bounds of one editor scope. */
+  async function readEndWindow(page: BrowserPage, scope: string): Promise<EndDateReading> {
+    return await page.locator(scope).first().evaluate((node) => {
+      const root = node as HTMLElement;
+      const date = root.querySelector("[data-end-date]") as HTMLInputElement;
+      const time = root.querySelector("[data-end-time]") as HTMLInputElement;
+      return {
+        value: date.value,
+        min: date.min,
+        max: date.max,
+        valid: date.checkValidity(),
+        underflow: date.validity.rangeUnderflow,
+        overflow: date.validity.rangeOverflow,
+        timeMin: time.min,
+        timeMax: time.max,
+      };
+    });
+  }
+
   it("D1: an uninterrupted 12-hour, 30-second draft shows 720 min and the visible warning on /time/time-1", async () => {
     const { store, base } = await longStoppedTimer(21, 0, 30, false);
     assert.equal(storedEntry(store, "time-1")!.minutes, 720, "the stopped draft saves 720 whole minutes");
@@ -3340,6 +3405,63 @@ describe("the dedicated Time entry pages", () => {
     assert.equal(saved.minutes, 22);
     assert.equal(saved.hours, 0.25);
     assert.equal(saved.amount, 25);
+  });
+
+  it("D1: previews an end equal to the saved start as one minute and confirms it", async () => {
+    const { store, base } = await stoppedTimerWithStart(0);
+    const edited = await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openLive(page, base, "/time/time-1");
+      const form = page.locator('form[data-time-editor][data-mode="timer"]').first();
+      await form.locator("[data-end-time]").fill("09:00");
+      const changed = await readTimer(page);
+      const serialized = await serializeTimer(page, "confirmed");
+      return { changed, serialized };
+    });
+    assert.equal(edited.changed.endTime, "09:00");
+    assert.equal(edited.changed.minutesDisabled, true, "derived Minutes is excluded while the end matches the start");
+    assert.equal(edited.changed.minutes, "1", "an end equal to the start derives the one-minute minimum");
+    assert.equal(edited.changed.previewMinutes, "1 min");
+    assert.equal(edited.changed.previewHours, "0.25 h");
+    assert.equal(edited.changed.previewAmount, "$25.00");
+    assert.equal(edited.changed.noteHidden, false, "the correction note explains the derived minutes");
+    assert.equal(edited.changed.warningHidden, true, "one minute does not show the over-12-hour warning");
+    assert.equal(edited.serialized.action, "/time/time-1");
+    assert.equal(edited.serialized.controls.state, "confirmed");
+    assert.equal(edited.serialized.controls.minutes, undefined, "disabled Minutes is not submitted");
+    assert.equal(edited.serialized.controls.endTime, "09:00");
+    assert.equal(edited.serialized.controls.endDate, "2026-12-18");
+
+    const reply = await send(base, {
+      method: "POST",
+      path: edited.serialized.action,
+      form: edited.serialized.controls,
+    });
+    assert.equal(reply.status, 303, "an end equal to the saved start is accepted");
+    assert.equal(reply.headers.location, "/time");
+    const saved = storedEntry(store, "time-1")!;
+    assert.equal(saved.state, "confirmed");
+    assert.equal(saved.minutes, 1, "the stored entry records the one-minute minimum");
+    assert.equal(saved.endedAt, saved.startedAt, "the confirmed end equals the saved start");
+    assert.equal(saved.endedAt, localInstant(9, 0, 0));
+  });
+
+  it("D1: keeps an end before a delayed saved start invalid without deriving minutes", async () => {
+    const { store, base } = await stoppedTimerWithStart(30);
+    const before = JSON.stringify(storedEntry(store, "time-1"));
+    const seen = await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openLive(page, base, "/time/time-1");
+      const form = page.locator('form[data-time-editor][data-mode="timer"]').first();
+      await form.locator("[data-end-time]").fill("09:00");
+      return await readTimer(page);
+    });
+    assert.equal(seen.endTime, "09:00");
+    assert.equal(seen.minutesDisabled, true, "an invalid changed end disables Minutes");
+    assert.equal(seen.minutes, "", "an end before the saved start derives no minutes");
+    assert.equal(seen.previewMinutes, "—");
+    assert.equal(seen.previewHours, "—");
+    assert.equal(seen.previewAmount, "—");
+    assert.equal(seen.noteHidden, false);
+    assert.equal(JSON.stringify(storedEntry(store, "time-1")), before, "the invalid preview writes nothing");
   });
 
   it("D1: confirms the exact action=confirm payload of the precise start fixture", async () => {
@@ -3502,6 +3624,207 @@ describe("the dedicated Time entry pages", () => {
     });
     assert.equal(again.status, 400, "the refused zero is refused again");
     assert.equal(JSON.stringify(storedEntry(store, "time-1")), before, "the ledger stays unchanged");
+  });
+
+  it("D2: bounds the overnight End date control to its correction window and keeps both boundary days valid", async () => {
+    const { store, base } = await overnightStoppedTimer();
+    const seen = await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openLive(page, base, "/time/time-1");
+      const form = page.locator('form[data-time-editor][data-mode="timer"]').first();
+      const initial = await readEndWindow(page, 'form[data-time-editor][data-mode="timer"]');
+      await form.locator("[data-end-date]").fill("2026-12-18");
+      const startDay = await readEndWindow(page, 'form[data-time-editor][data-mode="timer"]');
+      await form.locator("[data-end-date]").fill("2026-12-19");
+      const endDay = await readEndWindow(page, 'form[data-time-editor][data-mode="timer"]');
+      return { initial, startDay, endDay };
+    });
+    assert.equal(seen.initial.value, "2026-12-19", "the control opens on the saved end day");
+    assert.equal(seen.initial.min, "2026-12-18", "the start day is the inclusive End date minimum");
+    assert.equal(seen.initial.max, "2026-12-19", "the saved end day is the inclusive End date maximum");
+    assert.equal(seen.initial.valid, true, "the saved end day inside the window is valid");
+    assert.equal(seen.initial.timeMin, "00:00", "an end on the limit day may use any time");
+    assert.equal(seen.initial.timeMax, "01:00", "the limit day stops the End time at the saved end minute");
+    assert.equal(seen.startDay.value, "2026-12-18");
+    assert.equal(seen.startDay.valid, true, "the start day boundary is valid");
+    assert.equal(seen.startDay.underflow, false);
+    assert.equal(seen.startDay.overflow, false);
+    assert.equal(seen.startDay.timeMin, "23:00", "the start day stops the End time at the start minute");
+    assert.equal(seen.startDay.timeMax, "23:59", "the start day is not the limit day");
+    assert.equal(seen.endDay.value, "2026-12-19");
+    assert.equal(seen.endDay.valid, true, "the end day boundary is valid");
+    assert.equal(seen.endDay.timeMax, "01:00", "returning to the limit day restores its End time maximum");
+    assert.equal(storedEntry(store, "time-1")!.endedAt, new Date(2026, 11, 19, 1, 0, 0).toISOString());
+  });
+
+  it("D3: refuses out-of-window End dates natively and recovers on a permitted day", async () => {
+    const { store, base } = await overnightStoppedTimer();
+    const before = JSON.stringify(storedEntry(store, "time-1"));
+    const seen = await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openLive(page, base, "/time/time-1");
+      const form = page.locator('form[data-time-editor][data-mode="timer"]').first();
+      const scope = 'form[data-time-editor][data-mode="timer"]';
+      await form.locator("[data-end-date]").fill("2026-12-17");
+      const early = await readEndWindow(page, scope);
+      await form.locator("[data-end-date]").fill("2026-12-20");
+      const late = await readEndWindow(page, scope);
+      await form.locator("[data-end-date]").fill("2026-12-19");
+      const restored = await readEndWindow(page, scope);
+      return { early, late, restored };
+    });
+    assert.equal(seen.early.value, "2026-12-17", "the submitted early day stays displayed");
+    assert.equal(seen.early.valid, false, "a day before the start is invalid");
+    assert.equal(seen.early.underflow, true, "a day before the start fails with range underflow");
+    assert.equal(seen.early.overflow, false);
+    assert.equal(seen.late.value, "2026-12-20", "the submitted late day stays displayed");
+    assert.equal(seen.late.valid, false, "a day after the limit is invalid");
+    assert.equal(seen.late.overflow, true, "a day after the limit fails with range overflow");
+    assert.equal(seen.late.underflow, false);
+    assert.equal(seen.restored.value, "2026-12-19");
+    assert.equal(seen.restored.valid, true, "returning to the permitted day restores validity");
+    assert.equal(seen.restored.underflow, false);
+    assert.equal(seen.restored.overflow, false);
+    assert.equal(JSON.stringify(storedEntry(store, "time-1")), before, "the native bounds write nothing");
+  });
+
+  it("D2/D3: bounds a same-day End date to one day and keeps that day valid", async () => {
+    const { base } = await stoppedTimerWithStart(0);
+    const seen = await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openLive(page, base, "/time/time-1");
+      const form = page.locator('form[data-time-editor][data-mode="timer"]').first();
+      const scope = 'form[data-time-editor][data-mode="timer"]';
+      const initial = await readEndWindow(page, scope);
+      await form.locator("[data-end-date]").fill("2026-12-19");
+      const nextDay = await readEndWindow(page, scope);
+      await form.locator("[data-end-date]").fill("2026-12-17");
+      const priorDay = await readEndWindow(page, scope);
+      await form.locator("[data-end-date]").fill("2026-12-18");
+      const sameDay = await readEndWindow(page, scope);
+      return { initial, nextDay, priorDay, sameDay };
+    });
+    assert.equal(seen.initial.min, "2026-12-18", "the start day is the minimum");
+    assert.equal(seen.initial.max, "2026-12-18", "a same-day window bounds the maximum to that day too");
+    assert.equal(seen.initial.valid, true);
+    assert.equal(seen.nextDay.valid, false, "the day after a same-day window is invalid");
+    assert.equal(seen.nextDay.overflow, true);
+    assert.equal(seen.priorDay.valid, false, "the day before a same-day window is invalid");
+    assert.equal(seen.priorDay.underflow, true);
+    assert.equal(seen.sameDay.valid, true, "the one permitted day is valid");
+    assert.equal(seen.sameDay.timeMin, "09:00", "the same-day End time starts at the saved start minute");
+    assert.equal(seen.sameDay.timeMax, "10:00", "the same-day End time stops at the saved end minute");
+  });
+
+  it("D2: the earlier rendering clock lowers the overnight End date maximum to the current day", async () => {
+    const { store, base, clock } = await overnightStoppedTimer();
+    clock.set(new Date(2026, 11, 18, 23, 30, 0).toISOString());
+    const seen = await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openLive(page, base, "/time/time-1");
+      const scope = 'form[data-time-editor][data-mode="timer"]';
+      const initial = await readEndWindow(page, scope);
+      const form = page.locator(scope).first();
+      await form.locator("[data-end-date]").fill("2026-12-19");
+      const laterDay = await readEndWindow(page, scope);
+      return { initial, laterDay };
+    });
+    assert.equal(seen.initial.min, "2026-12-18");
+    assert.equal(seen.initial.max, "2026-12-18", "the earlier of the saved end and now bounds the End date maximum");
+    assert.equal(seen.initial.value, "2026-12-19", "the saved end day stays displayed as stored");
+    assert.equal(seen.laterDay.valid, false, "the stored end day now lies beyond the correction window");
+    assert.equal(seen.laterDay.overflow, true);
+    assert.equal(storedEntry(store, "time-1")!.endedAt, new Date(2026, 11, 19, 1, 0, 0).toISOString());
+  });
+
+  it("D2: the compact review of the overnight draft carries the same End date bounds", async () => {
+    const { base } = await overnightStoppedTimer();
+    const seen = await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openLive(page, base, "/time");
+      await page.locator('[data-draft-review="time-1"]').click();
+      const scope = "#time-1";
+      const initial = await readEndWindow(page, scope);
+      const date = page.locator(scope).first().locator("[data-end-date]");
+      await date.fill("2026-12-17");
+      const early = await readEndWindow(page, scope);
+      await date.fill("2026-12-20");
+      const late = await readEndWindow(page, scope);
+      await date.fill("2026-12-19");
+      const restored = await readEndWindow(page, scope);
+      return { initial, early, late, restored };
+    });
+    assert.equal(seen.initial.min, "2026-12-18");
+    assert.equal(seen.initial.max, "2026-12-19");
+    assert.equal(seen.initial.valid, true, "the compact review's End date opens valid");
+    assert.equal(seen.early.underflow, true, "the compact review refuses a day before the start");
+    assert.equal(seen.late.overflow, true, "the compact review refuses a day after the limit");
+    assert.equal(seen.restored.valid, true, "the compact review recovers on a permitted day");
+  });
+
+  it("D2: replays a refused out-of-window End date with its bounds kept and confirms a valid retry", async () => {
+    const { store, base } = await overnightStoppedTimer();
+    const before = JSON.stringify(storedEntry(store, "time-1"));
+    const refused = await send(base, {
+      method: "POST",
+      path: "/time/time-1",
+      form: {
+        id: "time-1",
+        endDate: "2026-12-20",
+        endTime: "01:00",
+        description: "Overnight session",
+        state: "confirmed",
+      },
+    });
+    assert.equal(refused.status, 400, "an end after the correction window is refused");
+    assert.equal(JSON.stringify(storedEntry(store, "time-1")), before, "the refused end leaves the draft unchanged");
+    const replayed = await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await page.route(`${base}/**`, async (route) => {
+        const url = new URL(route.request().url());
+        if (url.pathname === "/time/time-1") {
+          await route.fulfill({ status: 400, body: refused.body, contentType: "text/html; charset=utf-8" });
+          return;
+        }
+        if (url.pathname === UI_STYLESHEET_PATH) {
+          await route.fulfill({ status: 200, contentType: "text/css; charset=utf-8", body: UI_STYLE });
+          return;
+        }
+        await route.abort();
+      });
+      await page.goto(`${base}/time/time-1`, { waitUntil: "load" });
+      const scope = 'form[data-time-editor][data-mode="timer"]';
+      const initial = await readEndWindow(page, scope);
+      const shown = await readTimer(page);
+      const form = page.locator(scope).first();
+      await form.locator("[data-end-date]").fill("2026-12-19");
+      await form.locator("[data-end-time]").fill("00:30");
+      const corrected = await readTimer(page);
+      const retry = await readEndWindow(page, scope);
+      const serialized = await serializeTimer(page, "confirmed");
+      return { initial, shown, corrected, retry, serialized };
+    });
+    assert.equal(replayed.initial.value, "2026-12-20", "the submitted out-of-window date survives the refusal");
+    assert.equal(replayed.initial.min, "2026-12-18", "the replayed End date keeps its minimum");
+    assert.equal(replayed.initial.max, "2026-12-19", "the replayed End date keeps its maximum");
+    assert.equal(replayed.initial.valid, false, "the replayed out-of-window date is natively invalid");
+    assert.equal(replayed.initial.overflow, true);
+    assert.equal(replayed.shown.endTime, "01:00", "the submitted end time survives too");
+    assert.equal(replayed.shown.previewMinutes, "—", "the refused end previews no duration");
+    assert.equal(replayed.shown.minutesDisabled, true, "the refused end disables Minutes");
+    assert.equal(JSON.stringify(storedEntry(store, "time-1")), before, "opening the replay writes nothing");
+    assert.equal(replayed.retry.valid, true, "the corrected date inside the window is valid");
+    assert.equal(replayed.corrected.previewMinutes, "90 min", "the corrected overnight end previews its duration");
+    assert.equal(replayed.corrected.previewHours, "1.5 h");
+    assert.equal(replayed.corrected.previewAmount, "$150.00");
+    assert.equal(replayed.serialized.controls.endDate, "2026-12-19");
+    assert.equal(replayed.serialized.controls.endTime, "00:30");
+    assert.equal(replayed.serialized.controls.minutes, undefined, "disabled Minutes is not submitted");
+    const retried = await send(base, {
+      method: "POST",
+      path: replayed.serialized.action,
+      form: replayed.serialized.controls,
+    });
+    assert.equal(retried.status, 303, "a valid retry inside the window saves");
+    assert.equal(retried.headers.location, "/time");
+    const saved = storedEntry(store, "time-1")!;
+    assert.equal(saved.state, "confirmed");
+    assert.equal(saved.minutes, 90);
+    assert.equal(saved.endedAt, new Date(2026, 11, 19, 0, 30, 0).toISOString());
   });
 
   it("D1: the /time Start timer explains the Survey client rate, follows Build, and a refused ambiguous start replays its correction form", async () => {
