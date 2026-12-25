@@ -1733,7 +1733,7 @@ function engagementShowPage(
     ].join("\n"),
   };
 
-  const meetings = engagementMeetings(store, clientId, engagementId);
+  const meetings = labelledMeetingHistory(engagementMeetings(store, clientId, engagementId), snapshot);
   // The engagement history is inclusive: its engagement-only meetings and its
   // projects' meetings, each once, in the dated tile rows the client profile
   // draws with their named pencil.
@@ -1864,7 +1864,7 @@ function projectShowPage(
     ].join("\n"),
   };
 
-  const meetings = projectMeetings(store, clientId, engagementId, projectId);
+  const meetings = labelledMeetingHistory(projectMeetings(store, clientId, engagementId, projectId), snapshot);
   const meetingSectionContent: PageSection = {
     title: "Meetings",
     icon: "meeting",
