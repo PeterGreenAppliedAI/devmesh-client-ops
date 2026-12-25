@@ -2800,14 +2800,16 @@ describe("workspace lists: collision-qualified meetings and clients", () => {
       }
 
       // Following each row's own detail link opens that meeting's record, whose
-      // heading is the stored title, untouched.
+      // heading carries the same compact per-meeting number the list draws,
+      // without the list's parent suffix.
       for (const row of list.rows) {
         const detail = await send(app.origin, { path: row.href });
         assert.equal(detail.status, 200, `${row.href} opens the meeting the row names`);
-        assert.deepEqual(headingsOf(detail.body), ["Review"],
-          `${row.href} heads the stored title alone`);
+        const compact = row.id === "meeting-2" ? "Review (Meeting #2)" : "Review (Meeting #1)";
+        assert.deepEqual(headingsOf(detail.body), [compact],
+          `${row.href} heads the compact numbered title for its own meeting`);
         assert.ok(!detail.body.includes(row.title),
-          `${row.href} never stores or displays the qualified presentation label as its title`);
+          `${row.href} never stores or displays the list's parent-qualified label as its title`);
       }
 
       // Sorting by Title still compares the stored titles and then the ids, so

@@ -21,6 +21,8 @@
  */
 import { activityAge } from "./activity-age.ts";
 import { isEffectivelyArchived, type ArchiveState } from "./archive.ts";
+import { visibleRecords } from "./archive-pages.ts";
+import { meetingHeadings } from "./meeting-labels.ts";
 import { selectRecentActivity, type ActivityEvent, type ActivityTargetKind } from "./activity.ts";
 import { createStartHref } from "./create-start-pages.ts";
 import {
@@ -649,6 +651,13 @@ interface RenderContext {
   readonly engagements: ReadonlyMap<string, Engagement>;
   readonly projects: ReadonlyMap<string, Project>;
   readonly meetings: ReadonlyMap<string, Meeting>;
+  /**
+   * The compact page heading of every visible meeting, keyed by stored meeting
+   * id: the stored title alone when it is unique in the visible workspace and
+   * `Title (Meeting #N)` when an exact namesake exists on any date. Home's
+   * activity rows link this heading so the feed and the destination page agree.
+   */
+  readonly meetingHeadings: ReadonlyMap<string, string>;
   /** The ids whose exact stored name occurs on two visible records of one family. */
   readonly collidingClients: ReadonlySet<string>;
   readonly collidingEngagements: ReadonlySet<string>;
@@ -1098,13 +1107,16 @@ function renderActivityRow(row: DashboardRow, event: ActivityEvent, context: Ren
   const kind = row.targetKind ?? "task";
   const { hierarchy, targetIndex } = activityHierarchyOf(row, event, context);
   // A client, engagement or project target names itself through the hierarchy's
-  // own display label, so a coincident level is qualified; a task, item or
-  // meeting keeps its stored title. Its ancestry is every level before the
+  // own display label, so a coincident level is qualified; a meeting is named by
+  // the compact heading looked up from its stored target id — the event's own id
+  // is a journal id — so the same numbered title the detail page serves is the
+  // link's text; a task or item keeps its stored title. Its ancestry is the
   // target when the target is a level, or the whole hierarchy for a leaf, whose
   // optional project appears only when the hierarchy is ambiguous.
+  const leafTitle = kind === "meeting" ? context.meetingHeadings.get(event.targetId) ?? row.title : row.title;
   const target = titleLink(
     row.href,
-    targetIndex >= 0 ? hierarchy.labels[targetIndex]! : row.title,
+    targetIndex >= 0 ? hierarchy.labels[targetIndex]! : leafTitle,
   );
   const ancestors =
     targetIndex >= 0
@@ -1504,6 +1516,7 @@ export function renderDashboard(
     engagements: byId(snapshot.engagements),
     projects: byId(snapshot.projects),
     meetings: byId(snapshot.meetings),
+    meetingHeadings: meetingHeadings(visibleRecords(snapshot, snapshot.meetings)),
     collidingClients: collisionIds(activeClients),
     collidingEngagements: collisionIds(visibleEngagements),
     collidingProjects: collisionIds(visibleProjects),

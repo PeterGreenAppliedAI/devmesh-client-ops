@@ -1,8 +1,15 @@
 /**
- * Presentation labels for a displayed collection of meetings: the shared rule
- * that qualifies otherwise identical meetings — same stored title on the same
- * stored date — with the stable meeting and parent numbers a visitor needs to
- * tell them apart before opening or editing one.
+ * Presentation labels for meetings: two helpers that qualify otherwise
+ * identical meetings with the stable meeting number a visitor needs to tell
+ * them apart before opening or editing one.
+ *
+ * `meetingLabels` is the dated list label: it treats two meetings as identical
+ * only when their stored title and stored date both match, and appends the
+ * parent (`Project #M` or `Engagement #M`) the list row would otherwise omit.
+ * `meetingHeadings` is the compact page heading: it compares the exact stored
+ * title across the whole visible workspace, ignoring the date, because Home's
+ * activity timestamp is not a calendar date and a direct detail GET has no list
+ * to compare against.
  *
  * The helper stores nothing and mutates nothing: it reads the caller's already
  * visible meetings in their existing order plus the request's snapshot, and
@@ -14,6 +21,28 @@
  */
 import type { Meeting, Snapshot } from "./store.ts";
 import { collisionIds, numberedLabel } from "./record-labels.ts";
+
+/**
+ * The compact page heading of every meeting in one visible workspace
+ * collection, keyed by its stored id, in the order the caller supplied. Two
+ * meetings collide when their exact, case-sensitive stored titles match,
+ * whatever their dates: a singleton maps to its own stored title and a
+ * colliding meeting to `Title (Meeting #N)`. The result is plain text, with no
+ * parent context and no markup, so the callers' existing escaping boundaries
+ * carry it into a link or a heading. Visibility belongs to the caller: pass the
+ * collection the page actually shows.
+ */
+export function meetingHeadings(meetings: readonly Meeting[]): ReadonlyMap<string, string> {
+  const collisions = collisionIds(meetings.map(({ id, title }) => ({ id, name: title })));
+  const headings = new Map<string, string>();
+  for (const meeting of meetings) {
+    headings.set(
+      meeting.id,
+      collisions.has(meeting.id) ? numberedLabel("Meeting", meeting.id, meeting.title) : meeting.title,
+    );
+  }
+  return headings;
+}
 
 /**
  * The display label of every meeting in one displayed collection, keyed by its
