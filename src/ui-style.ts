@@ -1821,14 +1821,13 @@ export const UI_STYLE = [
   ".due-calendar .overview-title .glyph .ico{width:22px;height:22px;color:var(--on-nav)}",
   ".due-calendar h2{margin:var(--space-0);font-size:var(--size-md);color:var(--on-nav);min-width:0;overflow-wrap:anywhere}",
   ".calendar-range{margin:var(--space-0);font-size:var(--size-base);color:var(--on-nav);min-width:0;overflow-wrap:anywhere}",
-  ".calendar-range time{white-space:nowrap}",
   ".due-calendar .days{list-style:none;display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:var(--space-1);margin:var(--space-2) 0;padding:var(--space-0);text-align:center;min-width:0}",
   ".due-calendar .days>li{padding:var(--space-2) var(--space-0);border-radius:var(--radius-control);color:var(--on-nav);min-width:0}",
   ".due-calendar .days time{display:grid;justify-items:center;font-size:var(--size-sm);color:var(--on-nav);min-width:0}",
   ".due-calendar .days b{font-size:var(--size-md);line-height:var(--line-height-tight);color:var(--on-nav);font-variant-numeric:tabular-nums}",
   ".due-calendar .days .calendar-month{display:block;font-size:var(--size-xs);font-weight:var(--weight-semibold);line-height:1;color:var(--on-nav)}",
   ".due-calendar .days .calendar-day.today{background:var(--surface);color:var(--accent)}",
-  ".due-calendar .days .calendar-day.today time,.due-calendar .days .calendar-day.today b{color:inherit;font-weight:var(--weight-bold)}",
+  ".due-calendar .days .calendar-day.today time,.due-calendar .days .calendar-day.today b{color:var(--accent);font-weight:var(--weight-bold)}",
   // A marker paints only the dates that carry a task; it is decorative and
   // hidden once the tile shows none.
   ".due-calendar .days .calendar-marker,.overview-foot .marker{display:block;width:7px;height:7px;margin:var(--space-1) auto 0;border-radius:var(--radius-pill);background:var(--on-nav)}",
@@ -1846,7 +1845,6 @@ export const UI_STYLE = [
   ".due-group>.grouphead>h2{display:flex;align-items:center;gap:var(--space-2);margin:var(--space-0);font-size:var(--size-lg);font-weight:var(--weight-bold);min-width:0;overflow-wrap:anywhere}",
   ".due-group>.grouphead>h2>i{width:7px;height:7px;border-radius:var(--radius-pill);background:var(--accent);flex:0 0 auto}",
   ".due-group>.grouphead>.range{font-size:var(--size-sm);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
-  ".due-group>.grouphead>.range time{white-space:nowrap}",
   // The printed count is a round chip beside the group name, its own tint pair
   // per group, so the tally reads apart from the words it counts.
   ".due-group>.grouphead .count{display:inline-grid;place-items:center;min-width:25px;height:25px;padding:var(--space-0) var(--space-1);border-radius:var(--radius-pill);font-size:var(--size-sm);font-weight:var(--weight-bold);background:var(--info-bg);color:var(--info-text);font-variant-numeric:tabular-nums}",
@@ -1882,11 +1880,10 @@ export const UI_STYLE = [
   ".due-row>.deadline>.field[data-field-label=Due]{font-size:var(--size-xs);color:var(--muted);min-width:0}",
   ".due-row>.deadline>.field[data-field-label=Due] .field-value{display:inline-flex;align-items:center;column-gap:var(--space-1);min-width:0;overflow-wrap:anywhere}",
   ".due-row>.deadline>.field[data-field-label=Due] .glyph{flex-grow:0;flex-shrink:0;display:inline-flex;align-items:center}",
-  ".due-row>.deadline>.field[data-field-label=Due] time{white-space:nowrap}",
   // At a desktop width the calendar takes the right of the summary, the Filter
   // panel the left; below it the calendar leads, the filter follows.
   "@media (min-width:901px){.due-summary{grid-template-columns:minmax(0,min(48%,32rem)) minmax(0,1fr);gap:var(--space-6);align-items:start}.due-filter{grid-column:1;grid-row:1}.due-calendar{grid-column:2;grid-row:1}}",
-  "@media (max-width:1210px){.due-summary{grid-template-columns:minmax(0,42%) minmax(0,1fr);gap:var(--space-4)}.due-calendar{padding-inline:var(--space-4)}.due-calendar .days{gap:1px}.due-calendar .days time{font-size:var(--size-xs)}}",
+  "@media (max-width:1210px){.due-summary{grid-template-columns:minmax(0,42%) minmax(0,1fr);gap:var(--space-4)}.due-calendar{padding-inline:var(--space-4)}.due-calendar .days{gap:var(--space-1)}.due-calendar .days time{font-size:var(--size-xs)}}",
   "@media (max-width:1030px){.due-summary{grid-template-columns:minmax(0,1fr)}.due-calendar{grid-row:1;gap:var(--space-1);padding:var(--space-4)}.due-calendar .days{margin:var(--space-2) 0}.due-list>li.due-row{grid-template-columns:minmax(0,1fr);gap:var(--space-2)}.due-row>.deadline{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;border-left:var(--space-0) solid var(--divider);padding:var(--space-0);font-size:var(--size-sm)}}",
   "@media (max-width:660px){.due-calendar .days b{font-size:var(--size-md);line-height:var(--line-height-tight)}.due-calendar .days>li{padding:var(--space-2) var(--space-0)}.calendar-range{font-size:var(--size-sm)}.due-group>.grouphead{padding:var(--space-3)}.due-list>li.due-row{padding:var(--space-3)}.due-row>.deadline{border-top:1px solid var(--divider);padding-top:var(--space-2)}.due-calendar .overview-foot{padding-top:var(--space-2)}}",
   "@media (max-width:380px){.due-calendar{padding-inline:var(--space-2)}.due-calendar .days{grid-template-columns:1.25fr repeat(7,minmax(0,1fr))}.due-calendar .days time{font-size:var(--size-xs)}}",
