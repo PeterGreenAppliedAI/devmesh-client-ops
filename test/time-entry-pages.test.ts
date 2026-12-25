@@ -3164,6 +3164,138 @@ describe("the dedicated Time entry pages", () => {
     assert.equal(saved.endedAt, localInstant(10, 0, 45), "the original end seconds are kept");
   });
 
+  /**
+   * One stopped-timer draft `time-1` on the correction site: started at local
+   * 09:00:00, optionally paused from 12:00:00 to 12:00:30, and stopped at the
+   * given local end. The clock is left at the stop instant.
+   */
+  async function longStoppedTimer(
+    endHour: number,
+    endMinute: number,
+    endSecond: number,
+    pause: boolean,
+    startSecond = 0,
+  ): Promise<App> {
+    const app = await startApp({ seed: seedCorrectionSite });
+    app.clock.set(localInstant(9, 0, startSecond));
+    const started = await send(app.base, {
+      method: "POST",
+      path: "/time/timer/start",
+      form: { projectId: "project-1", kind: "build", startedAt: "" },
+    });
+    assert.equal(started.status, 303, "the timer starts");
+    const startedAt = app.store.snapshot().runningTimer!.startedAt;
+    if (pause) {
+      app.clock.set(localInstant(12, 0, 0));
+      const paused = await send(app.base, { method: "POST", path: "/time/timer/pause", form: { startedAt } });
+      assert.equal(paused.status, 303, "the timer pauses");
+      app.clock.set(localInstant(12, 0, 30));
+      const resumed = await send(app.base, { method: "POST", path: "/time/timer/resume", form: { startedAt } });
+      assert.equal(resumed.status, 303, "the timer resumes");
+    }
+    app.clock.set(localInstant(endHour, endMinute, endSecond));
+    const stopped = await send(app.base, {
+      method: "POST",
+      path: "/time/timer/stop",
+      form: { startedAt, description: "Long session" },
+    });
+    assert.equal(stopped.status, 303, "the timer stops into a draft");
+    return app;
+  }
+
+  it("D1: an uninterrupted 12-hour, 30-second draft shows 720 min and the visible warning on /time/time-1", async () => {
+    const { store, base } = await longStoppedTimer(21, 0, 30, false);
+    assert.equal(storedEntry(store, "time-1")!.minutes, 720, "the stopped draft saves 720 whole minutes");
+    let readWarning = "";
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openLive(page, base, "/time/time-1");
+      const seen = await readTimer(page);
+      assert.equal(seen.previewMinutes, "720 min", "the displayed minutes are 720");
+      assert.equal(seen.warningHidden, false, "the warning is shown after initialization");
+      const warning = page.locator("[data-timer-warning]");
+      assert.equal(await warning.isVisible(), true, "the warning is visible in the browser");
+      readWarning = (await warning.locator("[data-timer-warning-text]").innerText()).trim();
+    });
+    assert.equal(readWarning, "Timer ran over 12 hours. Check the end time before confirming.");
+  });
+
+  it("D2: a paused 12-hour, 30-second draft shows 720 min with the warning hidden on /time/time-1", async () => {
+    const { store, base } = await longStoppedTimer(21, 0, 30, true);
+    assert.equal(storedEntry(store, "time-1")!.minutes, 720, "the paused draft saves 720 whole minutes");
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openLive(page, base, "/time/time-1");
+      const seen = await readTimer(page);
+      assert.equal(seen.previewMinutes, "720 min", "the displayed minutes are 720");
+      assert.equal(seen.warningHidden, true, "the warning is hidden for exactly twelve active hours");
+      assert.equal(await page.locator("[data-timer-warning]").isVisible(), false, "the warning is not visible in the browser");
+    });
+  });
+
+  it("D3: a changed end previews elapsed milliseconds before flooring and keeping the strict threshold", async () => {
+    const { store, base } = await longStoppedTimer(21, 2, 0, false, 30);
+    assert.equal(storedEntry(store, "time-1")!.minutes, 721, "the interrupted-free 12 h 01 m 30 s session saves 721 minutes after flooring");
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openLive(page, base, "/time/time-1");
+      const initial = await readTimer(page);
+      assert.equal(initial.previewMinutes, "721 min", "the saved session previews its 721 minutes");
+      assert.equal(initial.warningHidden, false, "the saved over-12-hour decision is visible");
+      assert.equal(initial.noteHidden, true, "the saved end carries no correction note");
+      await page.locator("[data-end-time]").fill("21:01");
+      await page.locator("[data-end-time]").dispatchEvent("input");
+      const longer = await readTimer(page);
+      assert.equal(longer.previewMinutes, "720 min", "12 h 00 m 30 s previews 720 whole minutes");
+      assert.equal(longer.minutes, "720", "the derived value is floored");
+      assert.equal(longer.minutesDisabled, true, "the derived Minutes control is disabled");
+      assert.equal(longer.warningHidden, false, "the warning is visible above 43,200,000 elapsed milliseconds");
+      assert.equal(longer.noteHidden, false, "the correction note explains the derived minutes");
+      assert.equal(
+        (await page.locator("[data-timer-warning-text]").innerText()).trim(),
+        "Timer ran over 12 hours. Check the end time before confirming.",
+      );
+      await page.locator("[data-end-time]").fill("21:00");
+      await page.locator("[data-end-time]").dispatchEvent("input");
+      const shorter = await readTimer(page);
+      assert.equal(shorter.previewMinutes, "719 min", "12 h 00 m - 30 s previews 719 whole minutes");
+      assert.equal(shorter.warningHidden, true, "the warning is hidden at 719 minutes");
+      assert.equal(await page.locator("[data-timer-warning]").isVisible(), false);
+      await page.locator("[data-end-time]").fill("21:02");
+      await page.locator("[data-end-time]").dispatchEvent("input");
+      const restored = await readTimer(page);
+      assert.equal(restored.previewMinutes, "721 min", "restoring the saved end restores the saved preview");
+      assert.equal(restored.minutes, "721", "restoring the saved end restores the saved Minutes");
+      assert.equal(restored.minutesDisabled, false, "the saved Minutes control is editable again");
+      assert.equal(restored.noteHidden, true, "the correction note hides on the saved end");
+      assert.equal(restored.warningHidden, false, "restoring the saved end restores the saved warning decision");
+    });
+  });
+
+  it("shows the snapshot's saved warning decision in the compact review at /time#time-1", async () => {
+    const over = await longStoppedTimer(21, 0, 30, false);
+    const exact = await longStoppedTimer(21, 0, 30, true);
+    const readCompact = async (app: App) =>
+      await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+        await openLive(page, app.base, "/time");
+        await page.locator('[data-draft-review="time-1"]').click();
+        const scope = page.locator("#time-1");
+        return {
+          hash: new URL(page.url()).hash,
+          minutes: await scope.locator('[data-field="minutes"]').inputValue(),
+          warningVisible: await scope.locator("[data-timer-warning]").isVisible(),
+          warningText: (await scope.locator("[data-timer-warning-text]").innerText()).trim(),
+        };
+      });
+    const shown = await readCompact(over);
+    assert.equal(shown.hash, "#time-1", "the compact review opens the entry's own fragment");
+    assert.equal(shown.minutes, "720", "the compact review shows the saved 720 minutes");
+    assert.equal(shown.warningVisible, true, "the over-12-hour warning is visible in the compact review");
+    assert.equal(shown.warningText, "Timer ran over 12 hours. Check the end time before confirming.");
+    const hidden = await readCompact(exact);
+    assert.equal(hidden.minutes, "720");
+    assert.equal(hidden.warningVisible, false, "the paused exact twelve-hour draft hides the warning in the compact review");
+    void over.store;
+    void exact.store;
+  });
+
   it("D1: previews the precise start seconds of a changed end and confirms the serialized form", async () => {
     const { store, base } = await stoppedTimerWithStart(30);
     const edited = await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
