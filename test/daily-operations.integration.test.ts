@@ -864,9 +864,17 @@ describe("F2 daily operations integration", () => {
       // with the range text.
       const dueSoon = homeGroup(home.body, "Tasks due soon");
       assert.deepEqual(idsLinked(dueSoon, "/tasks"), [ids.tasks[5], ids.tasks[2], ids.tasks[4]]);
+      const dueRange = dueSoon.slice(dueSoon.indexOf('data-field="range"'));
+      for (const endpoint of [TODAY, day(7)]) {
+        const words = readableDate(endpoint).split(" ").slice(1).join(" ");
+        assert.ok(
+          dueRange.includes(`<time datetime="${endpoint}" title="${readableDate(endpoint)}">${words}</time>`),
+          `the due-soon band names ${endpoint} as one semantic full date`,
+        );
+      }
       assert.ok(
-        dueSoon.includes(`${compactDay(TODAY)}\u2013${compactDay(day(7))}`),
-        "the due-soon band names its own inclusive range",
+        dueRange.includes(`>${readableDate(TODAY).split(" ").slice(1).join(" ")}</time> \u2013 <time`),
+        "the due-soon band joins its two full dates with a spaced en dash",
       );
       assert.ok(!dueSoon.includes(`href="/tasks/${ids.done}"`), "a done task is never due");
       // Open blockers: the engagement-scoped blocker only (not the closed one).

@@ -101,6 +101,10 @@ export interface HomeCard {
   /** The card's visible text with its number left out, such as `Overdue task`. */
   readonly label: string;
   readonly hint: string;
+  /** The exact ISO days its marked range names, in order, or none. */
+  readonly rangeDays: readonly string[];
+  /** The words that same range shows, e.g. `22 Dec 2026 – 29 Dec 2026`. */
+  readonly rangeText: string;
   readonly outer: string;
 }
 
@@ -286,6 +290,15 @@ export function homeDay(row: HomeRow, name = "date"): string {
   return homeField(row, name).datetime;
 }
 
+/** The element a tile or band marked as its calendar range, and the dates inside it. */
+function markedRange(page: Page, scope: PageElement): { element: PageElement | undefined; times: readonly PageElement[] } {
+  const element = page.descendants(scope).find((child) => attrOf(child, "data-field") === "range");
+  return {
+    element,
+    times: page.descendants(element).filter((child) => child.tag === "time"),
+  };
+}
+
 /**
  * Read one rendered Home page: its summary cards, its agenda groups and their
  * rows, its companion panels, the activity feed's initial rows and disclosed
@@ -304,6 +317,8 @@ export function readHome(html: string): Home {
       hint: visibleText(
         page.descendants(element).find((child) => attrOf(child, "data-field") === "hint"),
       ),
+      rangeDays: markedRange(page, element).times.map((child) => attrOf(child, "datetime")),
+      rangeText: visibleText(markedRange(page, element).element),
       outer: element.outer,
     };
   });
@@ -523,10 +538,14 @@ export interface HomeTileLayout {
   readonly hint: string;
   /** True when the visible hint is shown to the reader. */
   readonly hintVisible: boolean;
-  /** True when the weekly range's words carry no breakable space, so it never splits. */
-  readonly rangeUnbroken: boolean;
-  /** True when every date and the dash of the weekly range occupy one visible line. */
-  readonly rangeOnOneLine: boolean;
+  /** True when both endpoints and their separator are visible inside the tile. */
+  readonly rangeComplete: boolean;
+  /** True when each endpoint's own words stay together on one visible line. */
+  readonly rangeEndpointsWhole: boolean;
+  /** The exact ISO days the tile's marked range names, in order. */
+  readonly rangeDays: readonly string[];
+  /** The words that marked range shows, e.g. `22 Dec 2026 – 29 Dec 2026`. */
+  readonly rangeWords: string;
   /** How many tracks of the summary strip this tile occupies, `1` for a plain tile. */
   readonly spannedTracks: number;
   /** The tile's own rendered rectangle. */
@@ -687,7 +706,7 @@ async function tileLayout(view: BrowserPage, card: string): Promise<HomeTileLayo
   const count = tile.locator("[data-count]");
   const hint = tile.locator('[data-field="hint"]');
   const contour = tile.locator("svg.contour");
-  const range = tile.locator(".stat-range");
+  const range = tile.locator('[data-field="range"]');
   const labelBox = positiveBox(await renderedBox(label, `${what} label`), `${what} label`);
   const countBox = positiveBox(await renderedBox(count, `${what} count`), `${what} count`);
   const hintBox = positiveBox(await renderedBox(hint, `${what} hint`), `${what} hint`);
@@ -750,39 +769,41 @@ async function tileLayout(view: BrowserPage, card: string): Promise<HomeTileLayo
     art.paths > 0 && paintedPaths === art.paths;
 
   const hasRange = (await range.count()) === 1;
-  const rangeText = hasRange ? (await range.innerText()).trim() : "";
-  const rangeUnbroken = rangeText !== "" && !/[ \t\n]/.test(rangeText.replace(/\u00a0/g, ""));
-  const fragments = hasRange ? await range.evaluate((element) => {
-    const text = element.textContent ?? "";
-    const fragments: { readonly text: string; readonly rects: readonly DOMRect[] }[] = [];
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-    const range = document.createRange();
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      const value = node.textContent ?? "";
-      if (value.trim() === "") continue;
-      range.selectNodeContents(node);
-      fragments.push({ text: value, rects: Array.from(range.getClientRects(), (rect) => rect) });
-    }
-    return { text, fragments: fragments.map((one) => ({ text: one.text, rects: one.rects.map((rect) => ({ top: rect.top, bottom: rect.bottom, width: rect.width })) })) };
-  }) : { text: "", fragments: [] };
-  const collapse = (text: string): string => text.replace(/\s+/g, " ").trim();
-  if (hasRange) {
-    assert.ok(
-      collapse(fragments.text).replace(/\u00a0/g, " ") === collapse(rangeText),
-      `${what}: the range reads its own words, got ${JSON.stringify(fragments.text)}`,
-    );
-  }
-  const lines: { top: number; bottom: number }[] = [];
-  for (const fragment of fragments.fragments) {
-    assert.ok(fragment.rects.length > 0, `${what}: the range's ${JSON.stringify(fragment.text)} is rendered`);
-    for (const rect of fragment.rects) {
-      assert.ok(rect.width > LAYOUT_EPSILON && rect.bottom - rect.top > LAYOUT_EPSILON, `${what}: the range's ${JSON.stringify(fragment.text)} has a visible rectangle`);
-      lines.push({ top: rect.top, bottom: rect.bottom });
-    }
-  }
-  const rangeOnOneLine = lines.length > 0 && lines.every((line) =>
-    Math.abs(line.top - lines[0]!.top) <= LAYOUT_EPSILON && Math.abs(line.bottom - lines[0]!.bottom) <= LAYOUT_EPSILON,
-  );
+  const rangeWords = hasRange ? (await range.innerText()).replace(/\s+/g, " ").trim() : "";
+  const rangeWordsInTile = hasRange ? (await hint.innerText()).includes(rangeWords) : false;
+  const rangeDays = hasRange
+    ? await range.locator("time").evaluateAll((elements) => elements.map((one) => one.getAttribute("datetime") ?? ""))
+    : [];
+  // Each endpoint is its own semantic date: its own words must be laid out
+  // inside the hint, unbroken on one visible line, with a visible separator
+  // between them. Wrapping between the endpoints is allowed on a phone.
+  const endpointGeometry = hasRange
+    ? await range.evaluate((element) => {
+        const times = Array.from(element.querySelectorAll("time"));
+        const lineCounts = times.map((time) => {
+          const text = time.textContent ?? "";
+          const walker = document.createTreeWalker(time, NodeFilter.SHOW_TEXT);
+          const lines = new Set<string>();
+          for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+            if ((node.textContent ?? "").trim() === "") continue;
+            const span = document.createRange();
+            span.selectNodeContents(node);
+            for (const rect of Array.from(span.getClientRects())) {
+              if (rect.width <= 0 || rect.height <= 0) continue;
+              lines.add(`${Math.round(rect.top)}:${Math.round(rect.bottom)}`);
+            }
+          }
+          return { text: text.trim(), lines: lines.size, words: text.replace(/\s+/g, " ").trim() };
+        });
+        const between = (element.textContent ?? "").trim();
+        const dashShown = between.includes("\u2013");
+        const endpointsShown = lineCounts.every((one) => one.lines >= 1 && one.words !== "");
+        return { lineCounts, dashShown, endpointsShown };
+      })
+    : { lineCounts: [] as { text: string; lines: number; words: string }[], dashShown: false, endpointsShown: false };
+  const rangeComplete = hasRange && rangeWordsInTile && endpointGeometry.dashShown &&
+    endpointGeometry.endpointsShown && endpointGeometry.lineCounts.length === 2;
+  const rangeEndpointsWhole = rangeComplete && endpointGeometry.lineCounts.every((one) => one.lines === 1);
 
   return {
     card,
@@ -800,8 +821,10 @@ async function tileLayout(view: BrowserPage, card: string): Promise<HomeTileLayo
     countInk: countCss["color"] ?? "",
     hint: hintText,
     hintVisible,
-    rangeUnbroken,
-    rangeOnOneLine,
+    rangeComplete,
+    rangeEndpointsWhole,
+    rangeDays,
+    rangeWords,
     spannedTracks: 1,
     box,
   };
