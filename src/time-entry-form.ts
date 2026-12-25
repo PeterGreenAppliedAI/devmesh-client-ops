@@ -80,6 +80,8 @@ const OVER_12_HOURS_MINUTES = 720;
 
 /** The fallback rule when an engagement has none; the store uses the same. */
 const DEFAULT_ROUNDING_RULE: RoundingRule = "quarter_hour";
+/** The rounding prompt shown while no compatible engagement is selected. */
+const PENDING_RULE_LABEL = "Choose an engagement to see its rounding rule.";
 
 /** What mode one editor renders: a new manual entry, a stopped timer or a review. */
 export type TimeEditorMode = "manual" | "timer" | "review" | "dialog";
@@ -1151,19 +1153,24 @@ export function renderManualAmountCard(
     (engagement) => engagement.id === selection.compatibleEngagementId && engagement.clientId === selection.clientId,
   );
   const compatible = compatibleIndex === -1 ? undefined : options.engagements[compatibleIndex];
-  const ruleLabel = ROUNDING_RULE_LABELS[state.rule] ?? state.rule;
+  // An unresolved placement is pending: no rounding rule, derived hours, price
+  // or unpriced conclusion is claimed until a compatible engagement is chosen.
+  const pending = compatible === undefined;
+  const ruleLabel = pending ? PENDING_RULE_LABEL : ROUNDING_RULE_LABELS[state.rule] ?? state.rule;
   const minutes = state.minutes;
   const settings: RateLimits = input.snapshot.settings ?? {};
   const priceIntervals =
     state.rateText === "" ? rateIntervals({}) : rateIntervals(settings);
-  const decision = previewDecision({
-    rule: state.rule,
-    minutes,
-    minutesIntervals: minuteIntervals(),
-    price: state.rateValue,
-    priceInvalid: state.rateText !== "" && state.rateValue === null,
-    priceIntervals,
-  });
+  const decision: PreviewDecision = pending
+    ? { minutes: false, hours: null, amount: null, rate: null, state: "unavailable" }
+    : previewDecision({
+        rule: state.rule,
+        minutes,
+        minutesIntervals: minuteIntervals(),
+        price: state.rateValue,
+        priceInvalid: state.rateText !== "" && state.rateValue === null,
+        priceIntervals,
+      });
   const hours = decision.hours;
   const amountText = previewAmountText(decision);
   const multiplier = previewMultiplierText(decision, priceLabel);
@@ -1338,17 +1345,26 @@ export function renderManualAmountCard(
   // so clearing it withdraws the charge immediately. Invalid-rate and
   // invalid-duration submissions emit no calculated guard and keep the neutral
   // row.
-  const guards = options.engagements.map((_, index) => `:not(:has(.te-opt-e${index}:checked))`).join("");
   const keepBase = `form.te-editor-manual[data-mode="manual"]:not([data-saved-manual]):not([data-live="true"]):has([data-rate-input]:placeholder-shown)`;
   const liveGuards: string[] = [];
-  if (state.rateText === "") {
+  if (pending) {
+    // A pending, unresolved placement shows its dash-only readout for as long as
+    // no compatible client and engagement pair is checked: the dashes claim no
+    // price, so a literal rate, a missing client or a foreign engagement keeps
+    // the same neutral figures. Choosing a compatible pair withdraws it.
+    const pairless = options.engagements
+      .map((engagement, index) => {
+        const owner = clientIndex.get(engagement.clientId);
+        return owner === undefined
+          ? ""
+          : `:not(:has(.te-opt-c${owner}:checked):has(.te-opt-e${index}:checked))`;
+      })
+      .join("");
+    liveGuards.push(`${scope}${pairless}`);
+  } else if (state.rateText === "") {
     if (compatible !== undefined) {
       const owner = clientIndex.get(compatible.clientId);
       liveGuards.push(`${keepBase}:has(.te-sel-c${owner}:checked):has(.te-sel-e${compatibleIndex}:checked)`);
-    } else if (selection.clientId !== "" && clientIndex.has(selection.clientId)) {
-      liveGuards.push(`${keepBase}:has(.te-sel-c${clientIndex.get(selection.clientId)}:checked)${guards}`);
-    } else {
-      liveGuards.push(`${keepBase}${noClient}${guards}`);
     }
   } else if (decision.state === "priced" && compatible !== undefined) {
     const owner = clientIndex.get(compatible.clientId);

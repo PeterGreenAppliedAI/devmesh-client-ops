@@ -703,12 +703,15 @@ interface BrowserAmountState {
   readonly minutes: string;
   readonly hours: string;
   readonly rule: string;
+  readonly ruleRow: string;
   readonly rate: string;
   readonly multiplier: string;
   readonly amount: string;
   readonly state: string;
   readonly source: string;
   readonly sourceVisible: boolean;
+  readonly help: string;
+  readonly helpVisible: boolean;
   readonly links: readonly { readonly name: string; readonly href: string; readonly visible: boolean }[];
 }
 
@@ -722,6 +725,11 @@ async function readAmountCard(page: BrowserPage): Promise<BrowserAmountState> {
     const rateInput = root.querySelector("[data-rate-input]") as HTMLInputElement | null;
     const sourceNode = root.querySelector("[data-rate-source]");
     const source = sourceNode === null ? "" : (sourceNode as HTMLElement).innerText.replace(/\s+/g, " ").trim();
+    const helpNode = root.querySelector("[data-rate-help]");
+    const helpVisible = helpNode !== null && helpNode.getClientRects().length > 0;
+    const help = helpVisible ? (helpNode as HTMLElement).innerText.replace(/\s+/g, " ").trim() : "";
+    const ruleRowNode = root.querySelector("[data-preview-rule-row]");
+    const ruleRow = (ruleRowNode as HTMLElement | null)?.innerText.replace(/\s+/g, " ").trim() ?? "";
     const links = Array.from(root.querySelectorAll("a")).map((anchor) => ({
       name: (anchor.textContent ?? "").trim(),
       href: anchor.getAttribute("href") ?? "",
@@ -731,12 +739,15 @@ async function readAmountCard(page: BrowserPage): Promise<BrowserAmountState> {
       minutes: text("[data-preview-minutes]"),
       hours: text("[data-preview-hours]"),
       rule: text("[data-preview-rule]"),
+      ruleRow,
       rate: rateInput === null ? "" : rateInput.value,
       multiplier: text("[data-preview-multiplier]"),
       amount: text("[data-preview-amount]"),
       state: root.querySelector("[data-preview-amount]")?.getAttribute("data-state") ?? "",
       source,
       sourceVisible: sourceNode !== null && sourceNode.getClientRects().length > 0,
+      help,
+      helpVisible,
       links,
     };
   });
@@ -810,6 +821,76 @@ describe("manual rate separation", () => {
         assert.equal("rateInherited" in (entry as unknown as Record<string, unknown>), run.rate === "", "only a blank submission is projected as inherited");
       }
     }
+  });
+
+  it("D2: the live card follows Spring, Annual, Survey and a cleared engagement without losing the entered minutes", async () => {
+    const { base } = await startApp({
+      seed: async (seeded) => {
+        await seedRetainerSite(seeded);
+        await seeded.createEngagement({ clientId: "client-1", name: "Survey", roundingRule: "none" });
+      },
+    });
+    const fresh = await send(base, { path: "/new/time-entry" });
+    assert.equal(fresh.status, 200, "the Log time page is served");
+    await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, fresh.body, 200);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      await form.locator('[data-field="minutes"]').fill("20");
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
+      const spring = await readAmountCard(browser);
+      assert.equal(spring.rule, "Nearest quarter hour", "Spring rounds to the quarter hour");
+      assert.equal(spring.source, "Engagement rate · $100.00 per hour Spring Planning Review", "Spring names its own rate and owner");
+      assert.deepEqual(
+        spring.links.filter((link) => link.visible).map((link) => ({ name: link.name, href: link.href })),
+        [{ name: "Spring Planning Review", href: "/engagements/engagement-1" }],
+        "Spring's own link is the visible one",
+      );
+      assert.equal(spring.hours, "0.25 h", "twenty minutes at quarter-hour rounding is 0.25 h");
+      assert.equal(spring.amount, "$25.00", "a quarter hour at $100.00 is $25.00");
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-2");
+      const annual = await readAmountCard(browser);
+      assert.equal(annual.rule, "Nearest half hour", "Annual rounds to the half hour");
+      assert.equal(annual.source, "Engagement rate · $200.00 per hour Annual Advisory Retainer", "Annual names its own rate and owner");
+      assert.deepEqual(
+        annual.links.filter((link) => link.visible).map((link) => ({ name: link.name, href: link.href })),
+        [{ name: "Annual Advisory Retainer", href: "/engagements/engagement-2" }],
+        "Annual's own link is the visible one",
+      );
+      assert.equal(annual.minutes, "20 min", "the entered minutes stay shown");
+      assert.equal(annual.hours, "0.5 h", "twenty minutes at half-hour rounding is half an hour");
+      assert.equal(annual.multiplier, "0.5 h × $200.00", "the multiplier uses Annual's rate");
+      assert.equal(annual.amount, "$100.00", "half an hour at $200.00 is $100.00");
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-3");
+      const survey = await readAmountCard(browser);
+      assert.equal(survey.rule, "Exact minutes", "Survey keeps exact minutes");
+      assert.equal(survey.source, "No rate set Survey", "an unpriced engagement names its own unpriced status");
+      assert.equal(survey.hours, "0.33 h", "twenty exact minutes is a third of an hour");
+      assert.equal(survey.multiplier, "No hourly rate", "the amount row reads no hourly rate");
+      assert.equal(survey.amount, "No rate set", "an unpriced pair claims no rate");
+      assert.equal(survey.state, "unpriced", "the amount is marked unpriced");
+      assert.ok(
+        survey.help.includes("Leaving the rate blank keeps this entry unpriced."),
+        "the help explains that a blank rate leaves the entry unpriced",
+      );
+      await form.locator('[data-placement-select="engagement"]').selectOption("");
+      const cleared = await readAmountCard(browser);
+      assert.equal(cleared.rule, "Choose an engagement to see its rounding rule.", "clearing restores the pending rule");
+      assert.equal(cleared.source, "Choose an engagement for this client.", "clearing restores the client-specific prompt");
+      assert.ok(
+        cleared.help.startsWith("Choose an engagement to see its applicable rate."),
+        "clearing restores the applicable-rate selection help",
+      );
+      assert.equal(cleared.minutes, "20 min", "clearing keeps the entered minutes");
+      assert.equal(cleared.hours, "—", "clearing shows a rounded dash");
+      assert.equal(cleared.multiplier, "—", "clearing shows a multiplier dash");
+      assert.equal(cleared.amount, "—", "clearing shows an amount dash");
+      assert.equal(cleared.links.filter((link) => link.visible).length, 0, "no engagement link shows while cleared");
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-2");
+      const restored = await readAmountCard(browser);
+      assert.equal(restored.rule, "Nearest half hour", "re-selecting Annual restores its rule");
+      assert.equal(restored.amount, "$100.00", "re-selecting Annual restores its total before saving");
+      assert.equal(restored.minutes, "20 min", "the entered minutes stay through every transition");
+    });
   });
 
   it("D1: the live card names the inherited retainer price and keeps Hourly rate's help visible across an override", async () => {
@@ -2459,7 +2540,11 @@ describe("manual time-entry corrections", () => {
     });
     assert.deepEqual(scripted.initial.selected, { client: "client-1", engagement: "", project: "project-1" });
     assert.equal(scripted.initial.rate, "", "the rate box stays empty");
-    assert.equal(scripted.initial.rule, "Nearest quarter hour", "no incompatible engagement supplies a rounding rule");
+    assert.equal(
+      scripted.initial.rule,
+      "Choose an engagement to see its rounding rule.",
+      "no incompatible engagement supplies a rounding rule",
+    );
     assert.equal(scripted.chosen.selected.engagement, "engagement-2");
     assert.equal(scripted.chosen.rule, "Nearest half hour", "the chosen compatible engagement drives the rule");
     assert.equal(scripted.serialized.controls.engagementId, "engagement-2");
@@ -2469,6 +2554,169 @@ describe("manual time-entry corrections", () => {
     assert.equal(entry.engagementId, "engagement-2");
     assert.equal(entry.projectId, undefined);
     assert.equal(entry.rate, 200, "the empty box inherits Annual's price");
+  });
+
+  it("D1: an unresolved manual submission shows actual minutes, the pending rule and dashes, and keeps its inputs and errors", async () => {
+    const { store, base } = await startApp({ seed: seedCorrectionSite });
+    const refused = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: {
+        clientId: "client-1",
+        engagementId: "",
+        date: "2026-12-18",
+        minutes: "20",
+        rate: "",
+        kind: "prep",
+        type: "billable",
+        description: "Planning",
+        action: "confirm",
+      },
+    });
+    assert.equal(refused.status, 400, "a missing engagement is refused");
+    assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the refusal writes nothing");
+    const page = new Page(refused.body);
+    const scope = editorScope(page, "manual");
+    assert.equal(namedControl(page, scope, "engagementId").reason, "Choose an engagement for this client.");
+    assert.equal(namedControl(page, scope, "minutes").value, "20", "the entered minutes are retained");
+    assert.equal(namedControl(page, scope, "rate").value, "", "the empty rate stays empty");
+    await withScriptlessPage(async (browser) => {
+      await openScriptless(refused.body, browser);
+      const card = await readScriptlessCard(browser);
+      assert.equal(card.submittedVisible, true, "the submitted calculation is shown for the unresolved refusal");
+      assert.equal(card.submittedMinutes, "20 min", "the last calculation keeps the actual minutes");
+      assert.equal(card.submittedHours, "—", "an unresolved placement claims no rounded hours");
+      assert.equal(card.submittedRule, "Choose an engagement to see its rounding rule.", "the pending rule is named");
+      assert.equal(card.submittedMultiplier, "—", "an unresolved placement claims no multiplier");
+      assert.equal(card.submittedAmount, "—", "an unresolved placement claims no amount");
+      assert.equal(card.neutralVisible, false, "the scriptless neutral row stays hidden while the pending row is shown");
+      await browser.locator('[data-placement-select="engagement"]').first().selectOption("engagement-1");
+      const chosen = await readScriptlessCard(browser);
+      assert.equal(chosen.neutralVisible, true, "choosing an engagement withdraws the pending dashes");
+      assert.equal(chosen.source, "Engagement rate · $100.00 per hour Spring Planning Review", "the chosen pair names its source");
+    });
+  });
+
+  it("D1: a missing client, a foreign engagement and a literal override leave the pending dashes and their errors", async () => {
+    const { store, base } = await startApp({ seed: seedSecondClientSite });
+    const ledger = () => store.snapshot().timeEntries ?? [];
+    const submit = async (placement: Record<string, string>, extra: Record<string, string>) => {
+      const reply = await send(base, {
+        method: "POST",
+        path: "/new/time-entry",
+        form: {
+          ...placement,
+          date: "2026-12-18",
+          minutes: "20",
+          kind: "prep",
+          type: "billable",
+          description: "Planning",
+          action: "confirm",
+          ...extra,
+        },
+      });
+      assert.equal(reply.status, 400, "an unresolved placement is refused");
+      assert.equal(ledger().length, 0, "the refusal writes nothing");
+      return reply.body;
+    };
+    const missingClient = await submit({ clientId: "", engagementId: "engagement-1" }, { rate: "" });
+    const missingPage = new Page(missingClient);
+    const missingScope = editorScope(missingPage, "manual");
+    assert.equal(namedControl(missingPage, missingScope, "clientId").reason, "Choose a client.");
+    assert.equal(placementChoice(missingPage, missingScope, "engagement").value, "engagement-1", "the retained engagement stays selected");
+    assert.equal(namedControl(missingPage, missingScope, "minutes").value, "20", "the entered minutes are retained");
+    const foreign = await submit({ clientId: "client-1", engagementId: "engagement-3" }, { rate: "80" });
+    const foreignPage = new Page(foreign);
+    const foreignScope = editorScope(foreignPage, "manual");
+    assert.equal(placementChoice(foreignPage, foreignScope, "engagement").value, "", "a foreign engagement shows the empty choice");
+    assert.equal(namedControl(foreignPage, foreignScope, "engagementId").reason, "Choose an engagement for this client.");
+    assert.equal(namedControl(foreignPage, foreignScope, "rate").value, "80", "the literal override is retained");
+    await withScriptlessPage(async (browser) => {
+      for (const body of [missingClient, foreign]) {
+        await openScriptless(body, browser);
+        const card = await readScriptlessCard(browser);
+        assert.equal(card.submittedRule, "Choose an engagement to see its rounding rule.", "the pending rule stays visible");
+        assert.equal(card.submittedMinutes, "20 min", "the actual minutes stay visible");
+        assert.equal(card.submittedHours, "—", "no rounded hours are claimed for an unresolved placement");
+        assert.equal(card.submittedMultiplier, "—", "no multiplier is claimed for an unresolved placement");
+        assert.equal(card.submittedAmount, "—", "no amount is claimed for an unresolved placement");
+        assert.equal(card.multiplier, "—", "the live row shows a multiplier dash");
+        assert.equal(card.amount, "—", "the live row shows an amount dash");
+        assert.equal(card.neutralVisible, false, "the neutral row stays hidden beside the pending row");
+        assert.equal(card.liveVisible, true, "the pending row is visible without a script");
+      }
+      await openScriptless(foreign, browser);
+      assert.equal(await browser.locator("[data-rate-input]").first().inputValue(), "80", "the literal override stays in the rate control");
+      const overridden = await readScriptlessCard(browser);
+      assert.equal(overridden.amount, "—", "a literal override claims no amount while pending");
+    });
+  });
+
+  it("D1: the live manual card is pending until Spring is chosen, keeps its literal override, and Reset restores the calculation", async () => {
+    const { base } = await startApp({ seed: seedCorrectionSite });
+    const fresh = await send(base, { path: "/new/time-entry" });
+    assert.equal(fresh.status, 200, "the Log time page is served");
+    await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, fresh.body, 200);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      assert.equal(await form.locator('[data-placement-select="engagement"]').inputValue(), "", "Engagement starts empty");
+      await form.locator('[data-field="minutes"]').fill("20");
+      const pending = await readAmountCard(browser);
+      assert.equal(pending.minutes, "20 min", "the entered minutes are shown while pending");
+      assert.equal(pending.hours, "—", "an unresolved placement shows no rounded hours");
+      assert.equal(pending.rule, "Choose an engagement to see its rounding rule.", "the pending rule is named");
+      assert.equal(pending.ruleRow, "Choose an engagement to see its rounding rule.", "no engagement link joins the pending rule");
+      assert.equal(pending.multiplier, "—", "an unresolved placement shows no multiplier");
+      assert.equal(pending.amount, "—", "an unresolved placement shows no amount");
+      assert.equal(pending.source, "Choose an engagement to see its rate.", "the source prompts for an engagement");
+      assert.equal(pending.helpVisible, true, "the applicable-rate help is visible");
+      assert.ok(
+        pending.help.startsWith("Choose an engagement to see its applicable rate."),
+        "the help begins with the selection guidance",
+      );
+      assert.equal(
+        pending.links.filter((link) => link.visible).length,
+        0,
+        "no engagement link is visible while pending",
+      );
+      await form.locator("[data-rate-input]").fill("80");
+      await form.locator("[data-rate-input]").dispatchEvent("input");
+      const overridden = await readAmountCard(browser);
+      assert.equal(overridden.rate, "80", "the literal override stays in Hourly rate");
+      assert.equal(overridden.hours, "—", "a typed override does not price an unresolved placement");
+      assert.equal(overridden.multiplier, "—", "a typed override claims no multiplier while pending");
+      assert.equal(overridden.amount, "—", "a typed override claims no amount while pending");
+      assert.equal(overridden.state, "invalid", "the pending amount claims no priced state");
+      assert.equal(await form.locator("[data-rate-reset]").isVisible(), false, "Reset is not offered without a compatible engagement");
+      await form.locator("[data-rate-input]").fill("");
+      await form.locator("[data-rate-input]").dispatchEvent("input");
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
+      const chosen = await readAmountCard(browser);
+      assert.equal(chosen.rule, "Nearest quarter hour", "the chosen engagement supplies its rule");
+      assert.equal(chosen.ruleRow, "Nearest quarter hour · Spring Planning Review", "the rule row links the chosen engagement");
+      const visibleLinks = chosen.links.filter((link) => link.visible);
+      assert.deepEqual(
+        visibleLinks.map((link) => ({ name: link.name, href: link.href })),
+        [{ name: "Spring Planning Review", href: "/engagements/engagement-1" }],
+        "the chosen engagement is the one visible link",
+      );
+      assert.equal(chosen.source, "Engagement rate · $100.00 per hour Spring Planning Review", "the source names the engagement rate and owner");
+      assert.match(chosen.help, /Leave blank to use this rate: Engagement rate · \$100\.00 per hour from Spring Planning Review\./u, "the help names the applicable reference");
+      assert.equal(chosen.hours, "0.25 h", "twenty minutes at quarter-hour rounding is a quarter hour");
+      assert.equal(chosen.multiplier, "0.25 h × $100.00", "the multiplier uses the inherited price");
+      assert.equal(chosen.amount, "$25.00", "a quarter hour at $100.00 is $25.00");
+      await form.locator("[data-rate-input]").fill("80");
+      await form.locator("[data-rate-input]").dispatchEvent("input");
+      assert.equal((await readAmountCard(browser)).amount, "$20.00", "the override prices the quarter hour");
+      const reset = form.locator("[data-rate-reset]");
+      assert.equal(await reset.isVisible(), true, "Reset is offered beside a compatible override");
+      assert.match((await reset.getAttribute("aria-label")) ?? "", /\$100\.00/u, "Reset names the rate it restores");
+      await reset.click();
+      const restored = await readAmountCard(browser);
+      assert.equal(restored.rate, "", "Reset clears the override");
+      assert.equal(restored.amount, "$25.00", "Reset restores the inherited total");
+      assert.equal(restored.minutes, "20 min", "Reset keeps the entered minutes");
+    });
   });
 
   it("applies both ownership filters on every placement change but initialization (F3)", async () => {
@@ -2647,7 +2895,11 @@ describe("the dedicated Time entry pages", () => {
     assert.equal(previewText("data-preview-minutes"), "—", "an unentered duration previews a dash");
     assert.equal(previewText("data-preview-hours"), "—", "an unentered duration previews no rounded hours");
     assert.equal(previewText("data-preview-amount"), "—", "an unpriced, incomplete entry previews no amount");
-    assert.equal(previewText("data-preview-rule"), "Nearest quarter hour", "the served page names the rounding rule");
+    assert.equal(
+      previewText("data-preview-rule"),
+      "Choose an engagement to see its rounding rule.",
+      "the served page prompts for an engagement instead of claiming a rounding rule",
+    );
     assert.ok(
       page.descendants(scope).some((element) => visibleText(element) === "Drafts stay out of invoice totals."),
       "the invoice-totals hint is shown",
@@ -2670,7 +2922,11 @@ describe("the dedicated Time entry pages", () => {
         "the fixed editor script initialized the live form",
       );
       assert.equal(await browser.locator("[data-rate-live-title]").innerText(), "Choose an engagement to see its rate.", "the live source prompts for an engagement");
-      assert.equal(await browser.locator("[data-preview-rule]").first().innerText(), "Nearest quarter hour", "the live card names the rounding rule");
+      assert.equal(
+        await browser.locator("[data-preview-rule]").first().innerText(),
+        "Choose an engagement to see its rounding rule.",
+        "the live card prompts for an engagement instead of claiming a rounding rule",
+      );
       assert.equal(await browser.locator("[data-preview-amount]").first().innerText(), "—", "the live card withholds an amount until the entry is complete");
       await browser.locator('form[data-time-editor] [data-placement-select="client"]').selectOption("client-1");
       await browser.locator('form[data-time-editor] [data-placement-select="engagement"]').selectOption("engagement-1");
