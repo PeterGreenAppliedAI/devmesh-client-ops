@@ -194,6 +194,17 @@ function warningOf(html: string): string {
   return text === undefined ? "" : text.text;
 }
 
+/** Dismiss the idle prompt the frozen bar opens on load, if it is showing. */
+async function dismissIdlePrompt(page: BrowserPage): Promise<void> {
+  const keepGoing = page.locator("[data-timer-keep-going]");
+  if (await keepGoing.isVisible()) await keepGoing.click();
+}
+
+/** The visible text of a select's checked option, trimmed. */
+async function checkedLabel(select: import("playwright-core").Locator): Promise<string> {
+  return await select.locator("option:checked").evaluate((node) => (node.textContent ?? "").trim());
+}
+
 describe("live replacement warning", () => {
   it("D1: the open dialog and the bar cross a minute together without reloading", async () => {
     const clock = controlledClock();
@@ -317,6 +328,219 @@ describe("live replacement warning", () => {
       assert.equal(snapshot.runningTimer?.kind, "prep");
       assert.equal(snapshot.runningTimer?.note, "Planning");
       assert.equal(snapshot.runningTimer?.startedAt, "2026-12-18T09:02:01.000Z");
+    });
+  });
+
+  it("D1: the open dialog turns several hours of draft promise into recovery guidance past the 24-hour limit", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+    await startResearch(store);
+    clock.at(33, 1);
+    const at = clock.now();
+
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await page.clock.install({ time: at });
+      await page.clock.pauseAt(at);
+      await page.goto(new URL("/time", base).href, { waitUntil: "load" });
+      await dismissIdlePrompt(page);
+      await page.locator("[data-start-timer-trigger]").first().click();
+
+      const callout = page.locator("[data-replacement-warning]");
+      const texts = page.locator("[data-start-timer-dialog] [data-replacement-text]");
+      const read = async () => ({
+        bar: (await page.locator("[data-timer-clock]").first().innerText()).trim(),
+        callouts: await callout.count(),
+        calloutVisible: await callout.first().isVisible(),
+        texts: await texts.count(),
+        warning: (await texts.first().innerText()).replace(/\s+/g, " ").trim(),
+      });
+
+      assert.deepEqual(await read(), {
+        bar: "24:01:00",
+        callouts: 1,
+        calloutVisible: true,
+        texts: 1,
+        warning: RECOVERY_SENTENCE,
+      }, "the open dialog explains recovery at 24:01:00");
+
+      clock.at(33, 1, 1);
+      await page.clock.runFor(1000);
+      assert.deepEqual(await read(), {
+        bar: "24:01:01",
+        callouts: 1,
+        calloutVisible: true,
+        texts: 1,
+        warning: RECOVERY_SENTENCE,
+      }, "the recovery message survives the next tick");
+    });
+  });
+
+  it("D2: the live boundary turns the open draft guidance into recovery and keeps the chosen kind and project", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+    await startResearch(store);
+    clock.at(33, 0, 59);
+    const at = clock.now();
+    const original = store.snapshot().runningTimer;
+    assert.ok(original !== null && original !== undefined, "the Rollout research session is running");
+
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await page.clock.install({ time: at });
+      await page.clock.pauseAt(at);
+      await page.goto(new URL("/projects/project-2", base).href, { waitUntil: "load" });
+      await dismissIdlePrompt(page);
+      await page.locator("[data-start-timer-trigger]").first().click();
+
+      const dialog = page.locator("[data-start-timer-dialog]").first();
+      assert.equal(await dialog.isVisible(), true, "the Pilot project dialog opens");
+      const project = dialog.locator('select[name="projectId"]');
+      assert.equal(await project.inputValue(), "project-2", "the dialog preselects the Pilot project");
+      assert.equal(await checkedLabel(project), "Pilot", "the project selector shows Pilot");
+      const kind = dialog.getByLabel("Kind", { exact: true });
+      assert.equal(await kind.inputValue(), "research", "the dialog opens on Research");
+
+      const warning = dialog.locator("[data-replacement-text]");
+      assert.equal(await warning.count(), 1, "the dialog shows its sole replacement message");
+      const draftSentence = "Starting a new timer saves the current 1440 minutes of research as a draft.";
+      assert.equal((await warning.first().innerText()).replace(/\s+/g, " ").trim(), draftSentence,
+        "the boundary shows the 1440-minute research draft promise");
+
+      await kind.selectOption("prep");
+      assert.equal((await warning.first().innerText()).replace(/\s+/g, " ").trim(), draftSentence,
+        "choosing Prep keeps the 1440-minute research draft promise");
+      await kind.selectOption("meeting");
+      assert.equal((await warning.first().innerText()).replace(/\s+/g, " ").trim(), draftSentence,
+        "choosing Meeting keeps the 1440-minute research draft promise");
+
+      clock.at(33, 1);
+      await page.clock.runFor(1000);
+      assert.equal((await page.locator("[data-timer-clock]").first().innerText()).trim(), "24:01:00",
+        "the bar crosses to 24:01:00");
+      const callouts = dialog.locator("[data-replacement-warning]");
+      assert.equal(await callouts.count(), 1, "the dialog keeps exactly one replacement callout");
+      assert.equal(await callouts.first().isVisible(), true, "the replacement callout stays visible");
+      const texts = dialog.locator("[data-replacement-text]");
+      assert.equal(await texts.count(), 1, "the callout carries one text span");
+      assert.equal((await texts.first().innerText()).replace(/\s+/g, " ").trim(), RECOVERY_SENTENCE,
+        "the open dialog turns into recovery guidance at 24:01:00");
+      assert.equal(await kind.inputValue(), "meeting", "Meeting remains selected");
+      assert.equal(await checkedLabel(kind), "Meeting", "the kind selector still shows Meeting");
+      assert.equal(await project.inputValue(), "project-2", "Pilot remains selected");
+      assert.equal(await checkedLabel(project), "Pilot", "the project selector still shows Pilot");
+      assert.deepEqual(store.snapshot().runningTimer, original, "the open dialog submitted and changed nothing");
+      assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the open dialog saved nothing");
+    });
+  });
+
+  it("D3: a paused session at the 24-hour ceiling is corrected through the refusal to Support and resubmitted", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+    await startResearch(store);
+    clock.at(33, 0);
+    await store.pauseTimer();
+    assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the ledger starts empty");
+    const paused = store.snapshot().runningTimer;
+    assert.ok(paused !== null && paused !== undefined, "the Rollout research session is paused");
+    assert.equal(paused!.projectId, "project-1");
+    assert.equal(paused!.kind, "research");
+    const at = clock.now();
+
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await page.clock.install({ time: at });
+      await page.clock.pauseAt(at);
+      await page.goto(new URL("/time", base).href, { waitUntil: "load" });
+      await dismissIdlePrompt(page);
+      await page.locator("[data-start-timer-trigger]").first().click();
+
+      const dialog = page.locator("[data-start-timer-dialog]").first();
+      assert.equal(await dialog.isVisible(), true, "the Time dialog opens");
+      const form = dialog.locator('form[action="/time/timer/start"]');
+      const client = form.locator('select[name="clientId"]');
+      await client.selectOption("client-2");
+      assert.equal(await checkedLabel(client), "South", "the client selector shows South");
+      assert.equal(await form.locator('select[name="engagementId"]').inputValue(), "", "Engagement stays blank");
+      assert.equal(await form.locator('select[name="projectId"]').inputValue(), "", "Project stays blank");
+      await form.getByLabel("Kind", { exact: true }).selectOption("prep");
+      await form.getByLabel("Note (optional)", { exact: true }).fill("Planning");
+
+      const refusedResponse = page.waitForResponse(
+        (res) => res.request().method() === "POST" && new URL(res.url()).pathname === "/time/timer/start",
+      );
+      await form.locator('button[type="submit"]').click();
+      const refused = await refusedResponse;
+      assert.equal(refused.status(), 400, "the blank engagement is refused at the 1440-minute boundary");
+
+      const correction = page.locator('[data-time-error-form="timer-start"]');
+      assert.equal(await correction.count(), 1, "the refusal serves the corrected Start timer form");
+      assert.equal(
+        (await correction.locator('[role="alert"]').innerText()).replace(/\s+/g, " ").trim(),
+        "Choose an engagement for South. The choices are Support and Sales.",
+        "the refusal names South's engagement choices",
+      );
+      const correctionClient = correction.locator('select[name="clientId"]');
+      assert.equal(await correctionClient.inputValue(), "client-2", "South stays selected");
+      assert.equal(await checkedLabel(correctionClient), "South", "the correction shows South");
+      assert.equal(await correction.locator('select[name="engagementId"]').inputValue(), "", "Engagement stays blank");
+      assert.equal(await correction.locator('select[name="projectId"]').inputValue(), "", "Project stays blank");
+      const correctionKind = correction.locator('select[name="kind"]');
+      assert.equal(await correctionKind.inputValue(), "prep", "Prep stays selected");
+      assert.equal(await checkedLabel(correctionKind), "Prep", "the correction shows Prep");
+      assert.equal(await correction.locator('input[name="note"]').inputValue(), "Planning", "Planning stays under Note (optional)");
+      assert.equal(await correction.locator('input[name="startedAt"]').inputValue(), paused!.startedAt,
+        "the correction keeps the paused session identity");
+
+      const correctionWarning = correction.locator("[data-replacement-text]");
+      assert.equal(await correctionWarning.count(), 1, "the correction shows its sole replacement message");
+      assert.equal(
+        (await correctionWarning.first().innerText()).replace(/\s+/g, " ").trim(),
+        "Starting a new timer saves the current 1440 minutes of research as a draft.",
+        "the correction still promises the 1440-minute research draft",
+      );
+      assert.deepEqual(store.snapshot().runningTimer, paused, "the refusal keeps the paused session unchanged");
+      assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the refusal saves nothing to the ledger");
+
+      clock.at(33, 1);
+      await page.clock.runFor(60000);
+      assert.equal((await page.locator("[data-timer-clock]").first().innerText()).trim(), "24:00:00",
+        "the paused bar stays frozen at 24:00:00");
+      assert.equal(
+        (await correction.locator("[data-replacement-text]").first().innerText()).replace(/\s+/g, " ").trim(),
+        "Starting a new timer saves the current 1440 minutes of research as a draft.",
+        "the paused warning stays on the 1440-minute draft promise",
+      );
+      assert.deepEqual(store.snapshot().runningTimer, paused, "the paused session stays unchanged to the second");
+
+      const correctionSubmit = correction.locator('button[type="submit"]');
+      const retried = page.waitForResponse(
+        (res) => res.request().method() === "POST" && new URL(res.url()).pathname === "/time/timer/start",
+      );
+      await correction.locator('select[name="engagementId"]').selectOption("engagement-2");
+      await correctionSubmit.click();
+      const accepted = await retried;
+      assert.equal(accepted.status(), 303, "the corrected submission redirects");
+      assert.equal(accepted.headers()["location"], "/time", "the corrected submission returns to Time");
+      await page.waitForURL((url) => url.pathname === "/time", { timeout: 15000 });
+      assert.equal(new URL(page.url()).pathname, "/time", "the browser arrives at the Time page");
+
+      const snapshot = store.snapshot();
+      const drafts = (snapshot.timeEntries ?? []).filter((entry) => entry.source === "timer");
+      assert.equal(drafts.length, 1, "the paused Rollout session is saved as one draft");
+      const draft = drafts[0]!;
+      assert.equal(draft.state, "draft");
+      assert.equal(draft.projectId, "project-1");
+      assert.equal(draft.kind, "research");
+      assert.equal(draft.minutes, 1440, "the saved draft carries the 1440 paused minutes");
+      const running = snapshot.runningTimer;
+      assert.ok(running !== null && running !== undefined, "a replacement timer is running");
+      assert.equal(running!.clientId, "client-2");
+      assert.equal(running!.engagementId, "engagement-2");
+      assert.equal(running!.projectId, undefined, "the replacement carries no project");
+      assert.equal(running!.pausedAt, undefined, "the replacement is running, not paused");
+      assert.equal(running!.kind, "prep");
+      assert.equal(running!.note, "Planning");
     });
   });
 });
