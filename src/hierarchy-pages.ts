@@ -1335,6 +1335,20 @@ function pencilEditLinkNamed(href: string, label: string): string {
  * Record management. Every selector is narrowed by this client id, so a
  * sibling client's records never appear in the lists, histories or counts.
  */
+/**
+ * Qualify one hierarchy history's displayed meetings: the presentation-copy
+ * mapping every client, engagement and project Meetings panel shares. The
+ * caller passes its already selected, visible and ordered meetings plus the
+ * request snapshot; `meetingLabels` decides collisions only inside that one
+ * supplied history, and each returned copy differs from its stored record in
+ * its title alone. Escaping, ordering, links and the stored record are the
+ * existing renderers' own business.
+ */
+function labelledMeetingHistory(meetings: readonly Meeting[], snapshot: Snapshot): readonly Meeting[] {
+  const labels = meetingLabels(meetings, snapshot);
+  return meetings.map((meeting) => ({ ...meeting, title: labels.get(meeting.id) ?? meeting.title }));
+}
+
 function clientShowPage(
   client: Client,
   snapshot: Snapshot,
@@ -1416,16 +1430,11 @@ function clientShowPage(
     ].join("\n"),
   };
 
-  const meetings = clientMeetings(store, clientId);
   // The client's meetings panel qualifies two identical meetings the same way
   // the workspace Meetings table does, so a visitor can tell the title and its
   // pencil apart before opening either. The labels are presentation copies only:
   // the stored records and the edit form's title stay untouched.
-  const meetingTitleLabels = meetingLabels(meetings, snapshot);
-  const labelledMeetings = meetings.map((meeting) => ({
-    ...meeting,
-    title: meetingTitleLabels.get(meeting.id) ?? meeting.title,
-  }));
+  const labelledMeetings = labelledMeetingHistory(clientMeetings(store, clientId), snapshot);
 
   const managementSection: PageSection = {
     title: "Record management",
@@ -1724,7 +1733,7 @@ function engagementShowPage(
     ].join("\n"),
   };
 
-  const meetings = engagementMeetings(store, clientId, engagementId);
+  const meetings = labelledMeetingHistory(engagementMeetings(store, clientId, engagementId), snapshot);
   // The engagement history is inclusive: its engagement-only meetings and its
   // projects' meetings, each once, in the dated tile rows the client profile
   // draws with their named pencil.
@@ -1855,7 +1864,7 @@ function projectShowPage(
     ].join("\n"),
   };
 
-  const meetings = projectMeetings(store, clientId, engagementId, projectId);
+  const meetings = labelledMeetingHistory(projectMeetings(store, clientId, engagementId, projectId), snapshot);
   const meetingSectionContent: PageSection = {
     title: "Meetings",
     icon: "meeting",
