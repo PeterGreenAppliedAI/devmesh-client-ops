@@ -475,6 +475,34 @@ async function seedOpen(store: Store, title = "Prepare outline", dueDate = "2026
   });
 }
 
+/** The only reads whose task results carry the stored context, so the only safe sources before a replacement. */
+const COMPLETE_TASK_READS = ["list_open_tasks", "get_engagement", "get_project"];
+
+/**
+ * The context-read advice of a guidance surface: from `read the task first` up to
+ * `stopAt`, the claim that introduces the replacement warning, so a legitimate ID
+ * source list or dated-note instruction outside it can neither satisfy nor
+ * invalidate the check.
+ */
+function contextReadAdvice(surface: string, stopAt: string): string {
+  const start = surface.indexOf("read the task first");
+  assert.notEqual(start, -1, "the guidance tells the caller to read the task first");
+  const end = surface.indexOf(stopAt, start);
+  assert.notEqual(end, -1, `the context-read advice ends before ${stopAt}`);
+  return surface.slice(start, end);
+}
+
+/** Every snake_case operation name the fragment names, independent of Markdown formatting or order. */
+function operationNames(fragment: string): string[] {
+  const names = new Set<string>();
+  for (const match of fragment.matchAll(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g)) names.add(match[0]);
+  return [...names].sort();
+}
+
+function expectedContextReads(): string[] {
+  return [...COMPLETE_TASK_READS].sort();
+}
+
 function taskRecord(started: McpHarness, id = "task-1"): Json {
   const task = started.store.snapshot().tasks.find((entry) => entry.id === id);
   assert.ok(task !== undefined, `the snapshot holds ${id}`);
@@ -532,6 +560,47 @@ describe("operations: patch_task discovery and MCP D1, D2 and D3", () => {
         assert.ok(text.includes(word), `discovery names ${word}`);
       }
     });
+  });
+
+  it("advertises only the complete-task reads before context replacement in the patch_task description", async () => {
+    await withStoreClock(async (started) => {
+      const listed = await started.client.listTools();
+      const tool = listed.tools.find((entry) => entry.name === "patch_task");
+      assert.ok(tool !== undefined, "the catalogue advertises patch_task");
+      const description = tool.description ?? "";
+      const advice = contextReadAdvice(description, ", and always include");
+      assert.deepEqual(operationNames(advice), expectedContextReads(), "the read advice names exactly the complete-task reads");
+      assert.ok(advice.includes("current context"), "the read advice explains those results carry the current context");
+      assert.ok(description.includes("replaces the complete stored context"), "the description keeps the replacement warning");
+      const preserve = description.slice(description.indexOf("always include the full text"));
+      assert.ok(
+        preserve.startsWith("always include the full text the user wants kept"),
+        "the description still tells the caller to resend the full text to keep",
+      );
+      assert.ok(description.includes("list_task_notes") && description.includes("add_task_note"), "note guidance stays separate");
+    });
+  });
+
+  it("documents the complete-task reads and the Keep the appendix preservation advice in the README patch_task example", () => {
+    const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+    const example = readme.slice(readme.indexOf("`patch_task({taskId, …})`"));
+    assert.ok(example.includes("Keep the appendix"), "the patch_task example keeps the task-1 context");
+    const start = example.indexOf("`title`, `owner` and `context` are stored literally");
+    assert.notEqual(start, -1, "README keeps the patch_task replacement paragraph");
+    const rest = example.slice(start);
+    const lineEnd = rest.indexOf("\n");
+    const paragraph = lineEnd === -1 ? rest : rest.slice(0, lineEnd);
+    const advice = contextReadAdvice(paragraph, " and resend");
+    assert.deepEqual(operationNames(advice), expectedContextReads(), "the README advice names exactly the complete-task reads");
+    assert.ok(advice.includes("current context"), "the README advice explains those results carry the current context");
+    assert.ok(paragraph.includes("replaces the complete stored context"), "the README keeps the replacement warning");
+    const resend = paragraph.slice(paragraph.indexOf(" and resend"));
+    assert.ok(resend.includes("resend the existing text you want preserved"), "the README tells readers to resend the text to keep");
+    assert.ok(resend.includes("Keep the appendix"), "the README names the task-1 text that must survive replacement");
+    assert.ok(
+      paragraph.includes("add_task_note") && paragraph.includes("list_task_notes"),
+      "the separate dated-note guidance still identifies list_task_notes",
+    );
   });
 
   it("D1: returns the saved task with its named scope and only the changed date, keeping the stored note", async () => {
