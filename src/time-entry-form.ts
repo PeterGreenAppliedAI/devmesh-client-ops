@@ -112,6 +112,15 @@ export interface EditorInput {
   readonly variant?: "review" | "entry";
 }
 
+/**
+ * The private snapshot shape the store supplies: the public snapshot plus the
+ * frozen, id-keyed over-twelve-hour decision for each stopped timer draft. The
+ * renderer reads only that boolean, never pause evidence or the saved end.
+ */
+type ReviewSnapshot = Snapshot & {
+  readonly timerReviewById?: Readonly<Record<string, boolean>>;
+};
+
 /** The authoritative chain a placement resolved to. */
 interface ResolvedPlacement {
   readonly clientId: string;
@@ -1553,7 +1562,10 @@ export function renderTimerSessionControls(input: EditorInput, entry: TimeEntryV
   const limitTime = localTimeOf(limitInstant);
   const dateValue = valueOf(values, "endDate", savedEndDay);
   const timeValue = valueOf(values, "endTime", savedEndTime);
-  const over = input.over12Hours === true || entry.minutes > OVER_12_HOURS_MINUTES;
+  const over =
+    input.over12Hours ??
+    (input.snapshot as ReviewSnapshot).timerReviewById?.[entry.id] ??
+    entry.minutes > OVER_12_HOURS_MINUTES;
   const dateControl =
     `<input id="${escapeHtml(controlId(prefix, "endDate"))}" type="date" name="endDate" value="${escapeHtml(dateValue)}" data-end-date>`;
   const timeControl =
