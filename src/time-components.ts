@@ -14,7 +14,7 @@ import { dataAttr, escapeHtml, renderFormSummary, richLink, type FieldError } fr
 import { invoiceHours } from "./invoice-panels.ts";
 import { selectTimeWeek, type TimeWeek } from "./time-queries.ts";
 import { localDayOf, TIME_ACTION_TARGETS } from "./time-forms.ts";
-import { MAX_HOURLY_RATE } from "./time-limits.ts";
+import { MAX_HOURLY_RATE, MAX_WORKED_MINUTES } from "./time-limits.ts";
 import { renderPlacementControls, resolvePlacementOrNull } from "./time-entry-form.ts";
 import { timerContextFor, timerKindLabel, type TimerContext } from "./timer-bar.ts";
 import { DEFAULT_TIMER_KIND, TIMER_KINDS, type TimerKind } from "./timer.ts";
@@ -260,20 +260,29 @@ function dialogField(
  * timer form both render while a session exists: the pause-adjusted whole
  * minutes of the draft the guarded replacement saves, never zero because the
  * store keeps a one-minute minimum, and the lowercase kind of the session being
- * saved. The session's canonical identity and kind travel on the text span as
- * escaped data attributes so the fixed timer script can keep every matching
- * callout current without reading editable destination fields. An absent
- * session renders nothing.
+ * saved. Through the worked-minute ceiling the callout promises that draft;
+ * above it the replacement cannot be saved at the present duration, so the
+ * callout instead carries the recovery sentence that explains how to stop it
+ * with an earlier end time and names the limit in hours. The session's
+ * canonical identity and kind travel on the text span as escaped data
+ * attributes so the fixed timer script can keep every matching callout current
+ * without reading editable destination fields. An absent session renders
+ * nothing.
  */
 export function replacementWarning(session: TimerContext | undefined): string {
   if (session === undefined) return "";
   const minutes = Math.max(1, Math.floor(session.elapsedMs / 60000));
   const unit = minutes === 1 ? "minute" : "minutes";
   const kind = session.kindLabel.toLowerCase();
-  const sentence = `Starting a new timer saves the current ${minutes} ${unit} of ${kind} as a draft.`;
+  const recovery =
+    "The current timer exceeds the limit of 24 hours. Stop it with an earlier end time before starting a new timer.";
+  const sentence =
+    minutes > MAX_WORKED_MINUTES
+      ? recovery
+      : `Starting a new timer saves the current ${minutes} ${unit} of ${kind} as a draft.`;
   return (
     `<p class="tw-callout" role="status" data-replacement-warning>` +
-    `${icon("stopwatch")}<span data-replacement-text${dataAttr("data-replacement-started-at", session.startedAt)}${dataAttr("data-replacement-kind", session.kind)}>${escapeHtml(sentence)}</span></p>`
+    `${icon("stopwatch")}<span data-replacement-text${dataAttr("data-replacement-started-at", session.startedAt)}${dataAttr("data-replacement-kind", session.kind)}${dataAttr("data-replacement-max-minutes", String(MAX_WORKED_MINUTES))}${dataAttr("data-replacement-recovery", recovery)}>${escapeHtml(sentence)}</span></p>`
   );
 }
 
