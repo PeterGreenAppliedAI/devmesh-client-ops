@@ -265,7 +265,7 @@ function renderCalendarDay(day: string, today: string, tasks: number): string {
       : "";
   return [
     `<li class="${classes.join(" ")}" data-calendar-day data-calendar-date="${escapeHtml(day)}" data-calendar-tasks="${tasks}"${isToday ? ' data-calendar-today aria-current="date"' : ""}${monthChanges ? " data-calendar-month" : ""}${tasks > 0 ? " data-calendar-occupied" : ""}>`,
-    `<time datetime="${escapeHtml(day)}" title="${escapeHtml(readable)}">${monthNote}<span>${isToday ? "Today" : escapeHtml(weekday ?? "")}</span><b>${escapeHtml(String(dayNumber))}</b></time>`,
+    `<time datetime="${escapeHtml(day)}" title="${escapeHtml(readable)}"><span>${isToday ? "Today" : escapeHtml(weekday ?? "")}</span><b>${escapeHtml(String(dayNumber))}</b>${monthNote}</time>`,
     `<span class="visually-hidden" data-calendar-said>${escapeHtml(said)}</span>`,
     tasks > 0 ? `<i class="calendar-marker" aria-hidden="true" data-calendar-marker></i>` : "",
     `</li>`,

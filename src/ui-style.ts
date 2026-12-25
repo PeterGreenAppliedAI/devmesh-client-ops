@@ -1832,7 +1832,7 @@ export const UI_STYLE = [
   // hidden once the tile shows none.
   ".due-calendar .days .calendar-marker,.overview-foot .marker{display:block;width:7px;height:7px;margin:var(--space-1) auto 0;border-radius:var(--radius-pill);background:var(--on-nav)}",
   ".due-calendar .calendar-day.today .calendar-marker{background:var(--accent)}",
-  ".due-calendar .days .calendar-day.new-month{border-left:1px solid var(--featured-line);border-radius:0 var(--radius-control) var(--radius-control) 0;background:var(--featured-icon)}",
+  ".due-calendar .days .calendar-day.new-month:not(.today){border-left:1px solid var(--featured-line);border-radius:0 var(--radius-control) var(--radius-control) 0;background:var(--featured-icon)}",
   ".due-calendar .overview-foot{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:var(--space-1) var(--space-3);border-top:1px solid var(--featured-line);padding-top:var(--space-3);font-size:var(--size-sm);color:var(--on-nav);min-width:0}",
   ".due-calendar .overview-foot>span{display:inline-flex;align-items:center;gap:var(--space-2);min-width:0;overflow-wrap:anywhere}",
   ".due-calendar .overview-foot>span:first-child{font-weight:var(--weight-bold)}",
