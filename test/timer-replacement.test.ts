@@ -190,6 +190,133 @@ function warningOf(html: string): string {
   return text === undefined ? "" : text.text;
 }
 
+describe("live replacement warning", () => {
+  it("D1: the open dialog and the bar cross a minute together without reloading", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+    await startResearch(store);
+    clock.at(9, 1, 59);
+    const at = new Date("2026-12-18T09:01:59.000Z");
+
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await page.clock.install({ time: at });
+      await page.clock.pauseAt(at);
+      const read = async () => ({
+        bar: (await page.locator("[data-timer-clock]").first().innerText()).trim(),
+        warning: await page.locator("[data-start-timer-dialog] [data-replacement-text]").first().innerText(),
+      });
+
+      await page.goto(new URL("/time", base).href, { waitUntil: "load" });
+      await page.locator("[data-start-timer-trigger]").first().click();
+      assert.deepEqual(await read(), {
+        bar: "00:01:59",
+        warning: "Starting a new timer saves the current 1 minute of research as a draft.",
+      }, "the Time dialog warns of the one-minute draft at 09:01:59");
+
+      clock.at(9, 2, 1);
+      await page.clock.runFor(2000);
+      assert.deepEqual(await read(), {
+        bar: "00:02:01",
+        warning: "Starting a new timer saves the current 2 minutes of research as a draft.",
+      }, "the still-open Time dialog follows the bar across the minute");
+
+      for (const path of ["/clients/client-2", "/engagements/engagement-2", "/projects/project-2"]) {
+        await page.goto(new URL(path, base).href, { waitUntil: "load" });
+        await page.locator("[data-start-timer-trigger]").first().click();
+        assert.deepEqual(await read(), {
+          bar: "00:02:01",
+          warning: "Starting a new timer saves the current 2 minutes of research as a draft.",
+        }, `${path} shows the two-minute warning at 09:02:01`);
+      }
+
+      const response = page.waitForResponse(
+        (res) => res.request().method() === "POST" && new URL(res.url()).pathname === "/time/timer/start",
+      );
+      await page.locator("[data-start-timer-dialog] button[type='submit']").first().click();
+      const submitted = await response;
+      assert.equal(submitted.status(), 303, "Pilot submits the replacement at 09:02:01");
+      assert.equal(submitted.headers()["location"], "/time");
+      const snapshot = store.snapshot();
+      const drafts = (snapshot.timeEntries ?? []).filter((entry) => entry.source === "timer");
+      assert.equal(drafts.length, 1);
+      assert.equal(drafts[0]!.minutes, 2, "the saved draft carries the two live minutes");
+      assert.equal(drafts[0]!.projectId, "project-1");
+      assert.equal(snapshot.runningTimer?.projectId, "project-2");
+      assert.equal(snapshot.runningTimer?.startedAt, "2026-12-18T09:02:01.000Z");
+    });
+  });
+
+  it("D2: the browser correction keeps the live warning beside the refused values and resubmits", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+    await startResearch(store);
+    clock.at(9, 1, 59);
+    const at = new Date("2026-12-18T09:01:59.000Z");
+
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await page.clock.install({ time: at });
+      await page.clock.pauseAt(at);
+      await page.goto(new URL("/projects/project-1", base).href, { waitUntil: "load" });
+      await page.locator("[data-start-timer-trigger]").first().click();
+      const dialog = page.locator("[data-start-timer-dialog]").first();
+      await dialog.locator('select[name="clientId"]').selectOption("client-2");
+      assert.equal(await dialog.locator('select[name="engagementId"]').inputValue(), "");
+      assert.equal(await dialog.locator('select[name="projectId"]').inputValue(), "");
+      await dialog.locator('select[name="kind"]').selectOption("prep");
+      await dialog.locator('input[name="note"]').fill("Planning");
+      const refusal = page.waitForResponse(
+        (res) => res.request().method() === "POST" && new URL(res.url()).pathname === "/time/timer/start",
+      );
+      await dialog.locator("button[type='submit']").click();
+      const refused = await refusal;
+      assert.equal(refused.status(), 400, "the ambiguous placement is refused at 09:01:59");
+      const correction = page.locator('[data-time-error-form="timer-start"]');
+      assert.equal(await correction.locator('[role="alert"]').innerText().then((t) => t.replace(/\s+/g, " ").trim()),
+        "Choose an engagement for South (client-2) from Support (engagement-2), Sales (engagement-3).");
+      assert.equal(await correction.locator('select[name="clientId"]').inputValue(), "client-2");
+      assert.equal(await correction.locator('select[name="engagementId"]').inputValue(), "");
+      assert.equal(await correction.locator('select[name="projectId"]').inputValue(), "");
+      assert.equal(await correction.locator('select[name="kind"]').inputValue(), "prep");
+      assert.equal(await correction.locator('input[name="note"]').inputValue(), "Planning");
+      assert.equal(
+        await correction.locator("[data-replacement-text]").innerText(),
+        "Starting a new timer saves the current 1 minute of research as a draft.",
+      );
+      assert.equal(store.snapshot().runningTimer?.startedAt, "2026-12-18T09:00:00.000Z");
+      assert.equal((store.snapshot().timeEntries ?? []).length, 0);
+
+      clock.at(9, 2, 1);
+      await page.clock.runFor(2000);
+      assert.equal(
+        await correction.locator("[data-replacement-text]").innerText(),
+        "Starting a new timer saves the current 2 minutes of research as a draft.",
+        "the correction warning follows the clock",
+      );
+
+      const retried = page.waitForResponse(
+        (res) => res.request().method() === "POST" && new URL(res.url()).pathname === "/time/timer/start",
+      );
+      await correction.locator('select[name="engagementId"]').selectOption("engagement-2");
+      await correction.locator("button[type='submit']").click();
+      const accepted = await retried;
+      assert.equal(accepted.status(), 303);
+      assert.equal(accepted.headers()["location"], "/time");
+      const snapshot = store.snapshot();
+      const drafts = (snapshot.timeEntries ?? []).filter((entry) => entry.source === "timer");
+      assert.equal(drafts.length, 1);
+      assert.equal(drafts[0]!.minutes, 2);
+      assert.equal(snapshot.runningTimer?.clientId, "client-2");
+      assert.equal(snapshot.runningTimer?.engagementId, "engagement-2");
+      assert.equal(snapshot.runningTimer?.projectId, undefined);
+      assert.equal(snapshot.runningTimer?.kind, "prep");
+      assert.equal(snapshot.runningTimer?.note, "Planning");
+      assert.equal(snapshot.runningTimer?.startedAt, "2026-12-18T09:02:01.000Z");
+    });
+  });
+});
+
 describe("start timer replacement", () => {
   it("D1: at 30 seconds the bar and warning agree with the one-minute draft the guarded replacement saves", async () => {
     const clock = controlledClock();
