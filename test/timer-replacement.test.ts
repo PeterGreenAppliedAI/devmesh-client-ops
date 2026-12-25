@@ -178,6 +178,10 @@ function correctionForm(html: string): FormPage {
   return read;
 }
 
+/** The recovery sentence the overlong callout states. */
+const RECOVERY_SENTENCE =
+  "The current timer exceeds the limit of 24 hours. Stop it with an earlier end time before starting a new timer.";
+
 /**
  * The replacement warning the dialog shows, read from the element the dialog
  * marks for it, or "" when the dialog shows none.
@@ -1158,13 +1162,37 @@ describe("start timer replacement", () => {
       assert.equal(await texts.count(), 1, "the callout carries one text span");
       assert.equal(
         (await texts.first().innerText()).replace(/\s+/g, " ").trim(),
-        "The current timer exceeds the limit of 24 hours. Stop it with an earlier end time before starting a new timer.",
+        RECOVERY_SENTENCE,
         "the callout explains how to recover instead of promising an invalid draft",
       );
+      assert.equal(await texts.first().getAttribute("data-replacement-max-minutes"), "1440", "the overlong span names the worked-minute limit");
+      assert.equal(await texts.first().getAttribute("data-replacement-recovery"), RECOVERY_SENTENCE, "the overlong span carries the recovery sentence it renders");
     } finally {
       await context.close();
       await browser.close();
     }
+  });
+
+  it("keeps the inclusive 24-hour boundary as a draft and marks both limit attributes on the text span", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+    await startResearch(store);
+    clock.at(33, 0, 59); // Saturday 10:00:59 is 1440 whole active minutes, the last permitted draft.
+
+    const page = await send(base, { path: "/time" });
+    assert.equal(page.status, 200, "the Time page answers 200");
+    const dialog = dialogOf(page.body);
+    const texts = dialog.page.within(dialog.section, "data-replacement-text");
+    assert.equal(texts.length, 1, "the boundary dialog shows one replacement text span");
+    const span = texts[0]!;
+    assert.equal(
+      span.text,
+      "Starting a new timer saves the current 1440 minutes of research as a draft.",
+      "the inclusive ceiling still promises the 1440-minute research draft",
+    );
+    assert.equal(attrOf(span, "data-replacement-max-minutes"), "1440", "the text span names the worked-minute limit");
+    assert.equal(attrOf(span, "data-replacement-recovery"), RECOVERY_SENTENCE, "the text span carries the recovery sentence");
   });
 });
 

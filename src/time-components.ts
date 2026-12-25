@@ -282,7 +282,7 @@ export function replacementWarning(session: TimerContext | undefined): string {
       : `Starting a new timer saves the current ${minutes} ${unit} of ${kind} as a draft.`;
   return (
     `<p class="tw-callout" role="status" data-replacement-warning>` +
-    `${icon("stopwatch")}<span data-replacement-text${dataAttr("data-replacement-started-at", session.startedAt)}${dataAttr("data-replacement-kind", session.kind)}>${escapeHtml(sentence)}</span></p>`
+    `${icon("stopwatch")}<span data-replacement-text${dataAttr("data-replacement-started-at", session.startedAt)}${dataAttr("data-replacement-kind", session.kind)}${dataAttr("data-replacement-max-minutes", String(MAX_WORKED_MINUTES))}${dataAttr("data-replacement-recovery", recovery)}>${escapeHtml(sentence)}</span></p>`
   );
 }
 
