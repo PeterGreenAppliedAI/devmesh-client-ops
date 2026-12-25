@@ -1,19 +1,15 @@
-# Due
+# Deadlines on Home and Due
 
-All three directions keep the existing rolling window. Home’s summary, its task agenda and Due would use **Due soon** with the same inclusive range, **25 Dec 2026 – 1 Jan 2027**. It covers today and the next seven days. **Time this week** keeps the calendar week of 21–27 December.
+**Due soon** covers today and the following seven days, including both dates shown. In this sample the window runs from 25 Dec 2026 to 1 Jan 2027. The task counts and deadlines stay the same.
 
-## A · Grouped list
+## Home
 
-One **Add task** button sits beside the page title. Each group pairs its count with the date boundary. The list keeps the familiar reading order.
+The summary card and task agenda use the same label and full date range as Due. The summary still links to the upcoming tasks in the agenda. **Time this week** keeps its Monday–Sunday reporting period of 21–27 Dec.
 
-## B · Deadline timeline
+## Due
 
-A date beside each task shows when it falls. A shared toolbar keeps **Add task** in reach while scrolling through both groups, including on phones.
+One **Add task** button beside the page title serves both groups. It appears above the calendar and filters on phones.
 
-## C · Calendar strip
+The calendar highlights today and marks each day with a deadline. The January label shows where the year changes. Each task pairs a relative deadline with the exact date, so readers can judge urgency without counting days.
 
-An eight-day strip marks today, the change of month and the days with tasks. **Add task** stays beside the page title, outside the calendar.
-
-## Recommendation
-
-Choose **A**. It makes the action visible on arrival and puts the range where people scan the tasks. It also leaves the shortest path to overdue work on a phone.
+The mockups link Home and Due. Destinations outside these pages are placeholders.
