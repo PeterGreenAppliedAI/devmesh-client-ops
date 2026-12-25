@@ -27,7 +27,7 @@ import { openStore, type Store } from "../src/store.ts";
 import { renderStartTimerDialog, startTimerTrigger, type PlacementChoice } from "../src/time-components.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
-import { withDetachedPage, type BrowserPage } from "./browser-styles.ts";
+import { launchChromium, withDetachedPage, type BrowserPage } from "./browser-styles.ts";
 import { readForm, type FormPage } from "./form-page.ts";
 import { Page, attrOf, type PageElement } from "./page-reader.ts";
 
@@ -274,7 +274,7 @@ describe("live replacement warning", () => {
       assert.equal(refused.status(), 400, "the ambiguous placement is refused at 09:01:59");
       const correction = page.locator('[data-time-error-form="timer-start"]');
       assert.equal(await correction.locator('[role="alert"]').innerText().then((t) => t.replace(/\s+/g, " ").trim()),
-        "Choose an engagement for South (client-2) from Support (engagement-2), Sales (engagement-3).");
+        "Choose an engagement for South. The choices are Support and Sales.");
       assert.equal(await correction.locator('select[name="clientId"]').inputValue(), "client-2");
       assert.equal(await correction.locator('select[name="engagementId"]').inputValue(), "");
       assert.equal(await correction.locator('select[name="projectId"]').inputValue(), "");
@@ -476,7 +476,7 @@ describe("start timer replacement", () => {
     });
     assert.equal(refusal.status, 400, "an ambiguous client is refused in place");
     const refusalMessage =
-      "Choose an engagement for South (client-2) from Support (engagement-2), Sales (engagement-3).";
+      "Choose an engagement for South. The choices are Support and Sales.";
     const corrected = correctionForm(refusal.body);
     assert.equal(corrected.alert, refusalMessage, "the correction page states the refusal in the alert");
     assert.equal(corrected.alertItems.length, 0, "the refusal names no single control");
@@ -627,7 +627,7 @@ describe("start timer replacement", () => {
     const ambiguous = correctionForm(southOnly.body);
     assert.equal(
       ambiguous.alert,
-      "Choose an engagement for South (client-2) from Support (engagement-2), Sales (engagement-3).",
+      "Choose an engagement for South. The choices are Support and Sales.",
     );
     assert.equal(ambiguous.value("clientId"), "client-2", "the correction keeps South selected");
     assert.equal(ambiguous.value("engagementId"), "", "the correction keeps the empty engagement");
@@ -676,7 +676,7 @@ describe("start timer replacement", () => {
     });
     assert.equal(refused.status, 400, "an ambiguous client is refused");
     const message =
-      "Choose an engagement for South (client-2) from Support (engagement-2), Sales (engagement-3).";
+      "Choose an engagement for South. The choices are Support and Sales.";
     const check = (html: string, where: string): FormPage => {
       const form = correctionForm(html);
       assert.equal(form.alert, message, `${where}: the correction states the refusal in the alert`);
@@ -768,7 +768,7 @@ describe("start timer replacement", () => {
       const alert = correction.locator('[role="alert"]');
       assert.equal(
         (await alert.innerText()).replace(/\s+/g, " ").trim(),
-        "Choose an engagement for South (client-2) from Support (engagement-2), Sales (engagement-3).",
+        "Choose an engagement for South. The choices are Support and Sales.",
       );
       const engagement = correction.locator('select[name="engagementId"]');
       await engagement.selectOption("engagement-2");
@@ -794,6 +794,189 @@ describe("start timer replacement", () => {
       assert.equal(running!.projectId, undefined, "the corrected timer carries no project");
       assert.equal(running!.kind, "prep");
       assert.equal(running!.note, "Workshop");
+    });
+  });
+
+  it("D1: a scriptless Start timer correction from Time explains the engagement choices and keeps the refused values", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+    await startResearch(store);
+    clock.at(9, 1, 59);
+
+    const browser = await launchChromium();
+    const context = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 1366, height: 900 } });
+    try {
+      const page = await context.newPage();
+      await page.goto(new URL("/time", base).href, { waitUntil: "load" });
+      await page.locator("[data-start-timer-trigger]").first().click();
+      const dialog = page.locator("[data-start-timer-dialog]").first();
+      const form = dialog.locator('form[action="/time/timer/start"]');
+      await form.locator('select[name="clientId"]').selectOption("client-2");
+      await form.locator('select[name="kind"]').selectOption("prep");
+      await form.locator('input[name="note"]').fill("Planning");
+      const refused = await Promise.all([
+        page.waitForResponse((res) => res.request().method() === "POST" && new URL(res.url()).pathname === "/time/timer/start"),
+        form.locator('button[type="submit"]').click(),
+      ]);
+      assert.equal(refused[0].status(), 400, "the ambiguous placement is refused at 09:01:59");
+      assert.equal(new URL(refused[0].url()).pathname, "/time/timer/start");
+
+      const correction = page.locator('[data-time-error-form="timer-start"]');
+      assert.equal(
+        (await correction.locator('[role="alert"]').innerText()).replace(/\s+/g, " ").trim(),
+        "Choose an engagement for South. The choices are Support and Sales.",
+      );
+      assert.equal(await correction.locator('select[name="clientId"]').inputValue(), "client-2");
+      assert.equal(await correction.locator('select[name="engagementId"]').inputValue(), "");
+      assert.equal(await correction.locator('select[name="projectId"]').inputValue(), "");
+      assert.equal(await correction.locator('select[name="kind"]').inputValue(), "prep");
+      assert.equal(await correction.locator('input[name="note"]').inputValue(), "Planning");
+      const offered = await correction.locator('select[name="engagementId"] option').evaluateAll((nodes) =>
+        nodes.filter((node) => !(node as HTMLOptionElement).hidden && !(node as HTMLOptionElement).disabled).map((node) => (node.textContent ?? "").trim()),
+      );
+      assert.deepEqual(offered, ["Choose an engagement", "Support", "Sales"], "only South's engagements are offered");
+      assert.equal(store.snapshot().runningTimer?.startedAt, "2026-12-18T09:00:00.000Z", "the original timer keeps running");
+      assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the refusal saves nothing");
+    } finally {
+      await context.close();
+      await browser.close();
+    }
+  });
+
+  it("D2: a refused Start timer keeps the visible labels and reports an invalid kind beside the preserved placement", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+    await startResearch(store);
+    clock.at(9, 1, 59);
+    const ledger = await send(base, { path: "/time" });
+    const dialog = dialogOf(ledger.body).form;
+    const ambiguous = await send(base, {
+      method: "POST",
+      path: dialog.action,
+      form: { ...dialog.values, clientId: "client-2", engagementId: "", projectId: "", kind: "prep", note: "Planning" },
+    });
+    assert.equal(ambiguous.status, 400);
+    const first = correctionForm(ambiguous.body);
+    assert.equal(first.alert, "Choose an engagement for South. The choices are Support and Sales.");
+    const engagement = first.visible("engagementId");
+    assert.ok(engagement !== undefined);
+    assert.equal(engagement!.label, "Engagement (required)");
+    assert.equal(engagement!.required, true);
+    assert.equal(engagement!.choices.find((choice) => choice.value === "")?.label, "Choose an engagement");
+    clock.at(9, 2, 1);
+    const invalidKind = await send(base, {
+      method: "POST",
+      path: first.action,
+      form: { ...first.values, engagementId: "engagement-2", projectId: "project-2", kind: "other" },
+    });
+    assert.equal(invalidKind.status, 400);
+    const second = correctionForm(invalidKind.body);
+    assert.equal(second.alert, "Kind must be one of meeting, build, prep, research, admin.");
+    assert.equal(second.value("clientId"), "client-2");
+    assert.equal(second.value("engagementId"), "engagement-2");
+    assert.equal(second.value("projectId"), "project-2");
+    assert.equal(second.value("note"), "Planning");
+    assert.equal(store.snapshot().runningTimer?.startedAt, "2026-12-18T09:00:00.000Z");
+    assert.equal((store.snapshot().timeEntries ?? []).length, 0);
+    const corrected = await send(base, {
+      method: "POST",
+      path: second.action,
+      form: { ...second.values, kind: "prep" },
+    });
+    assert.equal(corrected.status, 303);
+    assert.equal(corrected.headers.location, "/time");
+    const drafts = (store.snapshot().timeEntries ?? []).filter((entry) => entry.source === "timer");
+    assert.equal(drafts.length, 1);
+    assert.equal(drafts[0]!.minutes, 2);
+    assert.equal(drafts[0]!.projectId, "project-1");
+    assert.equal(store.snapshot().runningTimer?.engagementId, "engagement-2");
+    assert.equal(store.snapshot().runningTimer?.projectId, "project-2");
+  });
+
+  it("D3: the live correction synchronizes the engagement label, clears a stale project and resubmits after choosing Sales", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+    await startResearch(store);
+    clock.at(9, 1, 59);
+
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await page.goto(new URL("/time", base).href, { waitUntil: "load" });
+      const keepGoing = page.locator("[data-timer-keep-going]");
+      if (await keepGoing.isVisible()) await keepGoing.click();
+      await page.locator("[data-start-timer-trigger]").first().click();
+      const dialogForm = page.locator("[data-start-timer-dialog] form").first();
+      await dialogForm.locator('select[name="clientId"]').selectOption("client-2");
+      await dialogForm.locator('select[name="kind"]').selectOption("prep");
+      await dialogForm.locator('input[name="note"]').fill("Planning");
+      const refused = await Promise.all([
+        page.waitForResponse((res) => res.request().method() === "POST" && new URL(res.url()).pathname === "/time/timer/start"),
+        dialogForm.locator('button[type="submit"]').click(),
+      ]);
+      assert.equal(refused[0].status(), 400, "the ambiguous placement is refused");
+      const correction = page.locator('[data-time-error-form="timer-start"]');
+      const engagement = correction.locator('select[name="engagementId"]');
+      const project = correction.locator('select[name="projectId"]');
+      assert.equal(await engagement.evaluate((node) => (node as HTMLSelectElement).required), true);
+      assert.equal(
+        await correction.locator('label[for="' + (await engagement.getAttribute("id")) + '"]').innerText(),
+        "Engagement (required)",
+      );
+      assert.equal(await engagement.locator('option').first().innerText(), "Choose an engagement");
+
+      await engagement.selectOption("engagement-2");
+      await project.selectOption("project-2");
+      assert.equal(await project.inputValue(), "project-2");
+      await correction.locator('select[name="clientId"]').selectOption("client-1");
+      assert.equal(await engagement.inputValue(), "engagement-1", "North's sole visible engagement is inferred");
+      assert.equal(await engagement.locator('option').first().innerText(), "Client only");
+      assert.equal(
+        await correction.locator('label[for="' + (await engagement.getAttribute("id")) + '"]').innerText(),
+        "Engagement (optional)",
+        "a sole engagement restores the optional treatment",
+      );
+      assert.equal(await engagement.evaluate((node) => (node as HTMLSelectElement).required), false);
+      assert.equal(await project.inputValue(), "", "switching to North clears the stale Pilot project");
+      await correction.locator('select[name="clientId"]').selectOption("client-2");
+      assert.equal(await engagement.inputValue(), "", "returning to South restores the empty prompt");
+      assert.equal(await engagement.locator('option').first().innerText(), "Choose an engagement");
+      assert.equal(
+        await correction.locator('label[for="' + (await engagement.getAttribute("id")) + '"]').innerText(),
+        "Engagement (required)",
+      );
+      assert.equal(await project.inputValue(), "", "returning to South keeps the project empty");
+      assert.equal(
+        await correction.locator("[data-placement-prerequisite]").innerText(),
+        "Choose an engagement for South.",
+      );
+      await engagement.selectOption("engagement-2");
+      await project.selectOption("project-2");
+      await engagement.selectOption("engagement-3");
+      assert.equal(await project.inputValue(), "", "changing engagement to Sales clears Pilot");
+      assert.equal(await correction.locator('input[name="note"]').inputValue(), "Planning");
+      const warning = correction.locator("[data-replacement-text]");
+      await page.clock.install({ time: new Date("2026-12-18T09:03:01.000Z") });
+      await page.clock.pauseAt(new Date("2026-12-18T09:03:01.000Z"));
+      clock.at(9, 3, 1);
+
+      const submitted = await Promise.all([
+        page.waitForResponse((res) => res.request().method() === "POST" && new URL(res.url()).pathname === "/time/timer/start"),
+        correction.locator('button[type="submit"]').click(),
+      ]);
+      assert.equal(submitted[0].status(), 303);
+      assert.equal(submitted[0].headers()["location"], "/time");
+      const snapshot = store.snapshot();
+      const drafts = (snapshot.timeEntries ?? []).filter((entry) => entry.source === "timer");
+      assert.equal(drafts.length, 1);
+      assert.equal(drafts[0]!.minutes, 3);
+      assert.equal(drafts[0]!.projectId, "project-1");
+      assert.equal(snapshot.runningTimer?.clientId, "client-2");
+      assert.equal(snapshot.runningTimer?.engagementId, "engagement-3");
+      assert.equal(snapshot.runningTimer?.projectId, undefined);
+      assert.equal(snapshot.runningTimer?.kind, "prep");
+      assert.equal(snapshot.runningTimer?.note, "Planning");
     });
   });
 
