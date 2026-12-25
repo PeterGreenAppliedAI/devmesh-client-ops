@@ -243,10 +243,10 @@ describe("ui-values: Due renders the shared vocabulary", () => {
       assert.equal(page.day, TODAY, "the introduction states the injected local day");
       assert.equal(page.introduction, "Tasks needing attention as of Mon 28 Feb 2028.");
       const overdue = page.group("Overdue")!;
-      assert.equal(overdue.range, "Before Mon 28 Feb 2028");
+      assert.equal(overdue.range, "Before 28 Feb 2028");
       assert.deepEqual(overdue.days, [TODAY], "the caption stores the one day it reads");
-      const week = page.group("Due this week")!;
-      assert.equal(week.range, "Mon 28 Feb 2028 to Mon 6 Mar 2028", "the seven-day window's caption");
+      const week = page.group("Due soon")!;
+      assert.equal(week.range, "28 Feb 2028 \u2013 6 Mar 2028", "the rolling window spells one written range");
       assert.deepEqual(week.days, [TODAY, "2028-03-06"],
         "the caption stores its window's first and last days, in the order it reads them");
       // A Due field is resolved through its own visible label, so asking for a
