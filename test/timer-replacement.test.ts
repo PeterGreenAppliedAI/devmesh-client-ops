@@ -1130,6 +1130,42 @@ describe("start timer replacement", () => {
       );
     });
   });
+
+  it("D1: a scriptless Start timer dialog explains how to recover from an overlong session", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+    await startResearch(store);
+    clock.at(33, 1); // UTC hour overflow reaches Saturday 10:01, 1441 active minutes.
+
+    const browser = await launchChromium();
+    const context = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 1366, height: 900 } });
+    try {
+      const page = await context.newPage();
+      await page.goto(new URL("/time", base).href, { waitUntil: "load" });
+      assert.equal(
+        (await page.locator("[data-timer-clock]").first().innerText()).trim(),
+        "24:01:00",
+        "the running bar reads the overlong session",
+      );
+      await page.locator("[data-start-timer-trigger]").first().click();
+      const dialog = page.locator("[data-start-timer-dialog]").first();
+      assert.equal(await dialog.isVisible(), true, "the Start timer dialog opens without JavaScript");
+      const warnings = dialog.locator("[data-replacement-warning]");
+      assert.equal(await warnings.count(), 1, "the dialog shows exactly one replacement callout");
+      assert.equal(await warnings.first().isVisible(), true, "the callout is visible before submitting");
+      const texts = warnings.first().locator("[data-replacement-text]");
+      assert.equal(await texts.count(), 1, "the callout carries one text span");
+      assert.equal(
+        (await texts.first().innerText()).replace(/\s+/g, " ").trim(),
+        "The current timer exceeds the limit of 24 hours. Stop it with an earlier end time before starting a new timer.",
+        "the callout explains how to recover instead of promising an invalid draft",
+      );
+    } finally {
+      await context.close();
+      await browser.close();
+    }
+  });
 });
 
 /** Serve one rendered document, its stylesheet and its trusted headers to a detached page. */
