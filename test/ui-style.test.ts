@@ -2505,10 +2505,27 @@ describe("ui-style: the Tasks phone row reflow", () => {
       assert.deepEqual(list.columns.map((column) => column.label),
         ["Title", "Status", "Owner", "Due date", "Client"], "five aligned, associated desktop headers");
       assert.deepEqual(list.columns.map((column) => column.href || "-"),
-        ["/tasks?sort=title", "-", "-", "/tasks?sort=date", "/tasks?sort=client"],
-        "each sortable column links its own sort and the plain ones link none");
+        ["-", "-", "-", "-", "-"],
+        "all five plain headings carry no sort link of their own");
       assert.deepEqual(list.columns.map((column) => column.sort || "-"), ["-", "-", "-", "ascending", "-"],
-        "one effective header carries the direction at desktop width");
+        "one effective heading alone carries the direction at desktop width");
+      // D1, D3: the independent sorting group carries the three field choices
+      // and the direction picker at both widths.
+      const groupPage = list.observeGroup();
+      assert.equal(groupPage.label, "Sort by", "the group is labelled Sort by");
+      assert.deepEqual(groupPage.fields.map((one) => [one.label, one.href]),
+        [
+          ["Title", "/tasks?sort=title"],
+          ["Due date", "/tasks?sort=date"],
+          ["Client", "/tasks?sort=client"],
+        ],
+        "the three field choices keep their destinations");
+      assert.deepEqual(groupPage.fields.filter((one) => one.current).map((one) => one.label),
+        ["Due date"], "Due date is the selected field");
+      assert.deepEqual(groupPage.direction.word, "Ascending", "the picker states the direction");
+      assert.deepEqual(groupPage.direction.options.map((one) => [one.label, one.href]),
+        [["Ascending", "/tasks?sort=date"], ["Descending", "/tasks?sort=date-desc"]],
+        "the picker offers both directions for the current field");
       // The three phone labels are read from the cells that draw them, and each
       // is hidden from assistive technology because the column header names the
       // field at both widths.
@@ -2523,12 +2540,19 @@ describe("ui-style: the Tasks phone row reflow", () => {
       // names their headers already state, and the long stored values wrap.
       for (const theme of THEMES) {
         const wide = await list.observe(row, { width: 1366, theme });
-        assert.equal(wide.sortLabel?.visible, false, `${theme}: the Sort by label is phone-only`);
-        assert.deepEqual(wide.sortLinks.map((one) => [one.label, one.visible]),
-          [["Title", true], ["Due date", true], ["Client", true]],
-          `${theme}: the three sort columns stay visible and reachable at 1366 px`);
-        assert.deepEqual(wide.sortLinks.map((one) => one.directionShown), [false, false, false],
-          `${theme}: no direction words show beside the desktop headers`);
+        assert.equal(wide.sortLabel?.visible, true, `${theme}: the Sort by label shows at desktop width`);
+        assert.deepEqual(wide.sortLinks.map((one) => [one.label, one.visible, one.reachable]),
+          [["Title", true, true], ["Due date", true, true], ["Client", true, true]],
+          `${theme}: the three field choices stay visible and reachable at 1366 px`);
+        assert.deepEqual(wide.sortLinks.map((one) => [one.label, one.direction, one.directionShown]),
+          [["Title", "", false], ["Due date", "ascending", true], ["Client", "", false]],
+          `${theme}: only the selected field is worded, through the separate picker`);
+        assert.deepEqual(wide.sortDirection?.word, "Ascending", `${theme}: the explicit picker states the direction`);
+        assert.equal(wide.sortDirection?.shown, true, `${theme}: the picker paints at desktop width`);
+        assert.deepEqual(wide.sortLinks.filter((one) => one.sort !== "").map((one) => [one.label, one.sort]),
+          [["Due date", "ascending"]], `${theme}: the corresponding plain heading alone is marked`);
+        assert.deepEqual(wide.sortLinks.filter((one) => one.selected).map((one) => one.label),
+          ["Due date"], `${theme}: Due date is the selected field`);
         assert.deepEqual(wide.pairs.map((one) => one.label), ["Title", "Status", "Owner", "Due date", "Client"],
           `${theme}: the desktop pairs read their column names`);
         assert.ok(wide.pairs.every((one) => one.fits), `${theme}: the long values wrap inside the card`);
@@ -2588,11 +2612,13 @@ describe("ui-style: the Tasks phone row reflow", () => {
         assert.ok(narrow.firstLine.leadingShrinks && narrow.firstLine.leadingFits,
           `${theme}: the title still wraps inside the room left beside the status`);
       }
-      // Three absolute sort links, once each, in column order.
-      assert.equal(main.match(/href="\/tasks\?sort=/g)?.length, 3, "the list panel keeps exactly three absolute sort links");
-      const sortHrefs = [...main.matchAll(/href="(\/tasks\?sort=[a-z]+)"/g)].map((m) => m[1]);
-      assert.deepEqual(sortHrefs, ["/tasks?sort=title", "/tasks?sort=date", "/tasks?sort=client"],
-        "the three sort links keep their destinations and order");
+      // The group's three field links and its two direction choices, once each.
+      const fieldHrefs = [...main.matchAll(/href="(\/tasks\?sort=[a-z]+)"[^>]*data-sort-field/g)].map((m) => m[1]);
+      assert.deepEqual(fieldHrefs, ["/tasks?sort=title", "/tasks?sort=date", "/tasks?sort=client"],
+        "the three field links keep their destinations and order");
+      const directionHrefs = [...main.matchAll(/href="(\/tasks\?sort=[a-z-]+)"[^>]*data-direction-option/g)].map((m) => m[1]);
+      assert.deepEqual(directionHrefs, ["/tasks?sort=date", "/tasks?sort=date-desc"],
+        "the picker offers both directions for the selected field");
       // Every emitted stylesheet is read together, as the browser applies them:
       // the three phone sort links must paint at both widths in both themes, and
       // every ancestor of each must be free of the visually-hidden clip, so a
@@ -2603,8 +2629,8 @@ describe("ui-style: the Tasks phone row reflow", () => {
       );
       assert.deepEqual(
         sortAnchors.map((element) => element.href),
-        ["/tasks?sort=title", "/tasks?sort=date", "/tasks?sort=client"],
-        "the document emits the three sort links once each, in column order",
+        ["/tasks?sort=title", "/tasks?sort=date", "/tasks?sort=client", "/tasks?sort=date", "/tasks?sort=date-desc"],
+        "the document emits the three field links and the two direction choices once each, in order",
       );
       // The only rule that hides an ancestor of a sort link is the switch's own
       // panel rule, and it hides exactly one panel per checked radio, so the
@@ -2630,7 +2656,7 @@ describe("ui-style: the Tasks phone row reflow", () => {
       const columnHeaders = documentElements(reply.body).filter(
         (element) => element.tag === "th" && (element.attrs ?? []).includes("scope") && inside(element, "tasks-table"),
       );
-      assert.equal(columnHeaders.length, 5, "the table emits its five scope=col headers once each");
+      assert.equal(columnHeaders.length, 5, "the leading table emits its five scope=col headers once each");
       assert.equal(list.columns.length, 5, "the reader finds the same five labelled columns");
       for (const theme of THEMES) {
         const frame = { width: 1366, theme } as const;
@@ -2646,6 +2672,9 @@ describe("ui-style: the Tasks phone row reflow", () => {
         for (const theme of THEMES) {
           const frame = { width, theme } as const;
           for (const anchor of sortAnchors) {
+            // The two direction choices live inside the closed native picker,
+            // so only the three field choices paint before it is opened.
+            if (anchor.ancestors.some((one) => one.tag === "details")) continue;
             assert.ok(shown(unconditional, anchor, frame), `${anchor.href} paints at ${width} px (${theme})`);
             for (const node of [anchor, ...anchor.ancestors]) {
               assert.ok(
@@ -2669,12 +2698,9 @@ describe("ui-style: the Tasks phone row reflow", () => {
         assert.ok(!/th\.col-(?:status|owner)/.test(part), "the header hiding lives only inside the phone query");
         assert.ok(!/col-(?:status|owner)\{[^}]*clip-path/.test(part), "no desktop-width clipping of either header");
       }
-      assert.match(block, /\.tasks-table>thead>tr>th\.col-status,\.tasks-table>thead>tr>th\.col-owner\{position:absolute/,
-        "both header hooks are hidden in the phone query");
       const override = /\.tasks-table\{([^}]*)\}/.exec(block)?.[1] ?? "";
       assert.equal(declaration(override, "min-width"), "0", "the Tasks minimum is zeroed on a phone");
       assert.ok(override.includes("max-width:100%"), "the Tasks table is bounded to the region");
-      assert.match(block, /\.tasks-table>thead>tr\{display:flex;flex-wrap:wrap/, "the header row is a wrapping sort strip");
       // The conflicting rules are gone from the shared query: no one-track row
       // template, no blanket column-one placement and no cell `order`.
       const rowRule = /\.tasks-table>tbody>tr\{([^}]*)\}/.exec(block)?.[1] ?? "";
@@ -2684,12 +2710,23 @@ describe("ui-style: the Tasks phone row reflow", () => {
       assert.ok(!/(?:^|;)order:/.test(cellRule), "the shared cell states no order");
       assert.ok(!/td\.cell-[a-z]+\{order:/.test(block), "no cell is reordered by CSS order");
       assert.ok(!/td\.cell-due\{order:3\}/.test(block), "the Due date is not moved ahead of Owner");
-      // The labels are hidden outside the query and the header keeps its five
-      // sort links at both widths.
+      // The labels are hidden outside the query; the desktop heading strip is
+      // clipped to its words only at phone width, and the sorting group shows
+      // its label and picker at both widths.
       const labels = rule(style, ".tasks-table .phone-label");
       assert.equal(declaration(labels, "display"), "none", "phone labels are hidden at desktop");
-      assert.equal(declaration(rule(own, ".sort-direction"), "display"), "none", "the direction words are hidden at desktop");
-      assert.equal(declaration(rule(own, ".tasks-sort-label"), "display"), "none", "the Sort by label is phone-only");
+      assert.ok(declaration(rule(own, ".sort-tools"), "display") !== "none",
+        "the sorting group is shown at both widths");
+      const group = list.observeGroup();
+      assert.equal(group.label, "Sort by", "the group is labelled Sort by at both widths");
+      assert.deepEqual(group.fields.map((one) => [one.label, one.href]),
+        [
+          ["Title", "/tasks?sort=title"],
+          ["Due date", "/tasks?sort=date"],
+          ["Client", "/tasks?sort=client"],
+        ],
+        "the three field choices keep their destinations");
+      assert.equal(group.direction.word, "Ascending", "the explicit picker states the direction");
       for (const sort of ["title", "date", "client"]) {
         assert.ok(main.includes(`href="/tasks?sort=${sort}"`), `the sort link /tasks?sort=${sort} is emitted`);
       }
@@ -2735,22 +2772,19 @@ describe("ui-style: the Tasks phone row reflow", () => {
               }
               return true;
             };
-            const headers = panel === null ? [] : Array.from(panel.querySelectorAll("thead th"));
-            const headerLinks = headers.flatMap((th) =>
-              Array.from(th.querySelectorAll("a")).map((anchor) => ({
-                label: (anchor.textContent ?? "").replace(/\s+/g, " ").trim(),
-                href: anchor.getAttribute("href") ?? "",
-                shown: shown(anchor),
-                tabbable: (anchor as HTMLElement).tabIndex >= 0,
-              })),
-            );
+            const sortGroup = panel?.querySelector("[data-sort-group]") ?? null;
+            const headerLinks = Array.from(sortGroup?.querySelectorAll("a[data-sort-field]") ?? []).map((anchor) => ({
+              label: (anchor.textContent ?? "").replace(/\s+/g, " ").trim(),
+              href: anchor.getAttribute("href") ?? "",
+              shown: shown(anchor),
+              tabbable: (anchor as HTMLElement).tabIndex >= 0,
+            }));
             const row = panel?.querySelector("[data-record-id]") as HTMLElement | null;
             const titleCell = row?.querySelector("td.cell-title") as HTMLElement | null;
             const value = titleCell?.querySelector("[data-field-value=Title]") as HTMLElement | null;
             const anchor = value?.querySelector("a") ?? null;
             const symbol = value?.querySelector(".task-glyph") as HTMLElement | null;
             const statusCell = row?.querySelector("td.cell-status") as HTMLElement | null;
-            const head = panel?.querySelector("thead") ?? null;
             const lines = (() => {
               if (anchor === null) return [] as DOMRect[];
               const range = document.createRange();
@@ -2771,12 +2805,12 @@ describe("ui-style: the Tasks phone row reflow", () => {
             return {
               panel: shown(panel),
               otherPanel: shown(other),
-              headerVisible: headers.length > 0 && shown(headers[0]!),
+              headerVisible: sortGroup !== null && shown(sortGroup),
               headerLinks,
               divider:
-                head !== null &&
-                (Number.parseFloat(getComputedStyle(head).borderBottomWidth) || 0) > 0 &&
-                getComputedStyle(head).borderBottomStyle !== "none",
+                sortGroup !== null &&
+                (Number.parseFloat(getComputedStyle(sortGroup).borderBottomWidth) || 0) > 0 &&
+                getComputedStyle(sortGroup).borderBottomStyle !== "none",
               titleLines: tops.size,
               titleFits,
               titleWidth: titleBox?.width ?? 0,
@@ -2801,7 +2835,7 @@ describe("ui-style: the Tasks phone row reflow", () => {
         assert.equal(phone.otherPanel, false, `${at}: the Board panel is hidden while List is selected`);
         // The phone sort strip: one visible header row, its three controls in
         // column order, all reachable, and the divider below them.
-        assert.equal(phone.headerVisible, true, `${at}: the sort strip shows above the cards`);
+        assert.equal(phone.headerVisible, true, `${at}: the sorting group shows above the cards`);
         assert.deepEqual(
           phone.headerLinks.map((one) => [one.label, one.href, one.shown, one.tabbable]),
           [
@@ -2809,7 +2843,7 @@ describe("ui-style: the Tasks phone row reflow", () => {
             ["Due date", "/tasks?sort=date", true, true],
             ["Client", "/tasks?sort=client", true, true],
           ],
-          `${at}: the three sort controls are visible and reachable in column order`,
+          `${at}: the three field choices are visible and reachable in column order`,
         );
         assert.equal(phone.divider, true, `${at}: a divider separates the strip from the first card`);
         // The card wraps the long title inside its own cell and pairs it with
@@ -2830,7 +2864,7 @@ describe("ui-style: the Tasks phone row reflow", () => {
       // are shown and the symbol is still visible.
       const wide = await view(1366, "light");
       assert.equal(wide.panel, true, "1366: the List panel shows");
-      assert.equal(wide.headerVisible, true, "1366: the table header shows");
+      assert.equal(wide.headerVisible, true, "1366: the sorting group shows");
       assert.deepEqual(
         wide.headerLinks.map((one) => [one.label, one.href, one.shown, one.tabbable]),
         [
@@ -2838,7 +2872,7 @@ describe("ui-style: the Tasks phone row reflow", () => {
           ["Due date", "/tasks?sort=date", true, true],
           ["Client", "/tasks?sort=client", true, true],
         ],
-        "1366: the three sortable headings stay visible and reachable",
+        "1366: the three field choices stay visible and reachable",
       );
       assert.equal(wide.symbolVisible, true, "1366: the status symbol shows at desktop width");
       assert.equal(wide.titleFits, true, "1366: the long title wraps inside its own desktop cell");

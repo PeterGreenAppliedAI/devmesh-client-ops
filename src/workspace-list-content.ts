@@ -17,7 +17,7 @@
  * URL segment.
  */
 import { createStartHref, type CreateStartFamily } from "./create-start-pages.ts";
-import { escapeHtml, link, primaryAddLink, richLink, uiLink } from "./html.ts";
+import { dataAttr, escapeHtml, link, primaryAddLink, richLink, uiLink } from "./html.ts";
 import { initialsOf, isCalendarDate } from "./dashboard.ts";
 import { icon, taskGlyph } from "./ui-icons.ts";
 import { titleLink } from "./work-pages.ts";
@@ -106,8 +106,62 @@ export function sortLinks(family: WorkspaceListFamily): SortLink[] {
  * the row order from ever disagreeing without a second resolver.
  */
 export function activeSort(family: WorkspaceListFamily, requested: string | undefined): SortLink {
+  if (family === "tasks") {
+    // Tasks recognises exactly its six supported values: the three fields in
+    // ascending form and the same three with the explicit -desc suffix.
+    const value = requested ?? "";
+    const descending = value.endsWith("-desc");
+    const field = descending ? value.slice(0, -5) : value;
+    if (field === "title" || field === "date" || field === "client") {
+      return { sort: field, ascending: !descending };
+    }
+    return { sort: "date", ascending: true };
+  }
   const links = sortLinks(family);
   return links.find((one) => one.sort === requested) ?? links.find((one) => one.sort === "date") ?? links[0];
+}
+
+/**
+ * The full Tasks sort value a List preference must carry, including the
+ * descending suffix when selected. Only Tasks sorts directionally; the other
+ * families keep their single ascending sort key.
+ */
+export function tasksSortValue(active: SortLink): string {
+  return active.ascending ? active.sort : `${active.sort}-desc`;
+}
+
+/** Ascending code-unit comparison of two stored strings, independent of locale. */
+function compareText(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+/**
+ * The selected Tasks records in the requested direction. Eligibility and the
+ * ascending ordering (including every tie-break) stay the selector's own; a
+ * descending request stably reverses only the primary key over a copy of its
+ * result, so equal primary keys keep the selector's ascending tie order and
+ * undated tasks remain last in either direction. The snapshot is never touched.
+ */
+function selectTaskRecords(snapshot: Snapshot, active: SortLink): readonly Snapshot["tasks"][number][] {
+  const selected = selectWorkspaceRecords(snapshot, "tasks", active.sort) as readonly Snapshot["tasks"][number][];
+  if (active.ascending) return selected;
+  const clientNames = new Map<string, string>();
+  for (const client of snapshot.clients) clientNames.set(client.id, client.name);
+  const primary = (a: Snapshot["tasks"][number], b: Snapshot["tasks"][number]): number => {
+    if (active.sort === "title") return compareText(b.title, a.title);
+    if (active.sort === "client") {
+      return compareText(clientNames.get(b.clientId) ?? "", clientNames.get(a.clientId) ?? "");
+    }
+    const aDue = a.dueDate ?? "";
+    const bDue = b.dueDate ?? "";
+    if (aDue === "" && bDue === "") return 0;
+    if (aDue === "") return 1;
+    if (bDue === "") return -1;
+    return compareText(bDue, aDue);
+  };
+  return [...selected].sort(primary);
 }
 
 /**
@@ -138,16 +192,9 @@ function sortableHeader(
     sort.sort === active.sort ? (sort.ascending ? ' aria-sort="ascending"' : ' aria-sort="descending"') : "";
   const cls = hook === "" ? "" : ` class="${hook}"`;
   const roleAttr = role === "" ? "" : ` role="${role}"`;
-  // The Tasks phone presentation words the effective direction beside the
-  // active anchor. The words are phone-only and `aria-hidden`, because the
-  // column header already announces the same direction through its `aria-sort`.
-  const direction =
-    family === "tasks" && sort.sort === active.sort
-      ? `<span class="sort-direction" aria-hidden="true" data-sort-direction="${sort.ascending ? "ascending" : "descending"}">${sort.ascending ? "ascending" : "descending"}</span>`
-      : "";
   const marked = sort.sort === active.sort;
   const indicator = sortIndicator(family === "items" && marked && sort.ascending);
-  return `<th scope="col"${roleAttr}${arrow}${cls}>${richLink(sortHref(family, sort.sort), "ui-link", `${escapeHtml(label)}${indicator}`)}${direction}</th>`;
+  return `<th scope="col"${roleAttr}${arrow}${cls}>${richLink(sortHref(family, sort.sort), "ui-link", `${escapeHtml(label)}${indicator}`)}</th>`;
 }
 
 /**
@@ -156,10 +203,80 @@ function sortableHeader(
  * query, not this markup, visually hides the Status and Owner headings while
  * keeping them in the accessibility tree.
  */
-function plainHeader(label: string, hook = "", role = ""): string {
+function plainHeader(label: string, hook = "", role = "", extra = ""): string {
   const cls = hook === "" ? "" : ` class="${hook}"`;
   const roleAttr = role === "" ? "" : ` role="${role}"`;
-  return `<th scope="col"${roleAttr}${cls}>${escapeHtml(label)}</th>`;
+  return `<th scope="col"${roleAttr}${extra}${cls}>${escapeHtml(label)}</th>`;
+}
+
+/** The decorative up-arrow the direction picker displays, flipped for descending. */
+const SORT_ARROW_UP = '<path d="M12 20V4m-7 7 7-7 7 7"/>';
+
+/** The mockup's decorative Title glyph inside the sorting group. */
+const TITLE_SORT_GLYPH =
+  '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 8V5h12v3M9 5v14m-3 0h6m1-8h8m-4-3v9a2 2 0 0 0 2 2h1"/></svg>';
+
+/** One field choice's decorative glyph: Title, Due date and Client each draw one. */
+function sortFieldGlyph(field: WorkspaceSort): string {
+  if (field === "title") return TITLE_SORT_GLYPH;
+  if (field === "date") return icon("calendar");
+  return icon("clients");
+}
+
+/**
+ * The Tasks List's one labelled sorting group: the three field choices in
+ * column order, each an ordinary absolute `/tasks?sort=…` link that keeps the
+ * selected direction, with the current field marked by `aria-current`, and a
+ * native details/summary direction picker showing the current arrow and word
+ * and offering both directions for the current field as absolute links. It is
+ * script-free and stands immediately before the named scroll region.
+ */
+function tasksSortGroup(active: SortLink): string {
+  const fields: readonly { readonly key: WorkspaceSort; readonly label: string }[] = [
+    { key: "title", label: "Title" },
+    { key: "date", label: FAMILIES.tasks.dateHeading },
+    { key: "client", label: "Client" },
+  ];
+  const valueFor = (field: WorkspaceSort, ascending: boolean): string =>
+    `${field}${ascending ? "" : "-desc"}`;
+  const links = fields
+    .map((field) => {
+      const href = `${FAMILIES.tasks.path}?sort=${valueFor(field.key, active.ascending)}`;
+      const selected = field.key === active.sort ? ' aria-current="true"' : "";
+      return richLink(
+        href,
+        "ui-link sort-field",
+        `${sortFieldGlyph(field.key)}<span>${escapeHtml(field.label)}</span>`,
+        `${dataAttr("data-sort-field", field.key)}${selected}`,
+      );
+    })
+    .join("");
+  const directionWord = active.ascending ? "Ascending" : "Descending";
+  const option = (label: string, ascending: boolean): string => {
+    const href = `${FAMILIES.tasks.path}?sort=${valueFor(active.sort, ascending)}`;
+    const selected = ascending === active.ascending ? dataAttr("data-selected", "true") : "";
+    return richLink(
+      href,
+      "ui-link direction-option",
+      escapeHtml(label),
+      `${dataAttr("data-direction-option", ascending ? "ascending" : "descending")}${selected}`,
+    );
+  };
+  return [
+    `<div class="sort-tools" data-sort-group role="group" aria-labelledby="task-sort-label">`,
+    `<span id="task-sort-label" class="sort-label" data-sort-label>Sort by</span>`,
+    `<div class="field-set" data-sort-fields>${links}</div>`,
+    `<details class="direction"${dataAttr("data-direction-picker", "")}${dataAttr("data-sort-direction", active.ascending ? "ascending" : "descending")}>`,
+    `<summary${dataAttr("data-direction-summary", "")}>`,
+    `<svg class="ico direction-arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${SORT_ARROW_UP}</svg>`,
+    `<span class="visually-hidden">Sort direction </span>`,
+    `<span class="direction-value"${dataAttr("data-direction-value", "")}>${escapeHtml(directionWord)}</span>`,
+    `${icon("down").replace('class="ico"', 'class="ico caret"')}`,
+    `</summary>`,
+    `<div class="direction-options"${dataAttr("data-direction-options", "")}>${option("Ascending", true)}${option("Descending", false)}</div>`,
+    `</details>`,
+    `</div>`,
+  ].join("");
 }
 
 /**
@@ -542,6 +659,9 @@ function tableBody(
       );
     }
   }
+  const sortAttr = active.ascending ? ' aria-sort="ascending"' : ' aria-sort="descending"';
+  const taskHeader = (label: string, hook: string, key: WorkspaceSort): string =>
+    plainHeader(label, hook, "columnheader", active.sort === key ? sortAttr : "");
   const headerCells: string[] =
     family === "items"
       ? [
@@ -559,11 +679,11 @@ function tableBody(
             headerFor("Client", linkFor("client"), "col col-client"),
           ]
         : [
-            headerFor("Title", linkFor("title"), "col col-title"),
+            taskHeader("Title", "col col-title", "title"),
             header,
             plainHeader("Owner", ownerHook, "columnheader"),
-            headerFor(spec.dateHeading, linkFor("date"), dateHook),
-            headerFor("Client", linkFor("client"), "col col-client"),
+            taskHeader(spec.dateHeading, dateHook, "date"),
+            taskHeader("Client", "col col-client", "client"),
           ];
     // The revealed finished-tasks table repeats the leading table's columns as
     // plain, noninteractive labels: the same hooks keep every column aligned with
@@ -606,7 +726,8 @@ function tableBody(
             today,
             groups: history.groups as readonly FinishedGroup<Snapshot["tasks"][number]>[],
             row: (group) => [
-              '<table class="tasks-table" role="table" aria-label="Finished tasks" data-history-table>',
+              '<table class="tasks-table tasks-history-table" role="table" aria-label="Finished tasks" data-history-table>',
+              '<colgroup><col class="col col-title"><col class="col col-status"><col class="col col-owner"><col class="col col-due"><col class="col col-client"></colgroup>',
               '<thead role="rowgroup"><tr role="row" aria-label="Finished tasks">',
               ...historyHeaderCells,
               "</tr></thead>",
@@ -621,19 +742,24 @@ function tableBody(
     family === "items"
       ? ` data-items-columns="${2 + (showsOwner ? 1 : 0) + (showsDue ? 1 : 0)}"`
       : "";
+  const headerRowLabel = family === "tasks" ? "" : ' aria-label="Sort by"';
   return [
     `<div class="collection-table${family === "items" ? " items-panel" : ""}"${columns}>`,
-    // The sort group's own label above the controls: a phone-only visible strip
-    // on the Tasks table, and the labelled group Work items and Meetings use at
-    // both widths.
-    family === "tasks" ? '<p class="tasks-sort-label" data-sort-label>Sort by</p>' : '<p class="collection-sort-label" data-sort-label>Sort by</p>',
+    // The Tasks List draws one labelled sorting group before the named scroll
+    // region; Work items and Meetings keep their own label above the headers.
+    family === "tasks"
+      ? tasksSortGroup(active)
+      : '<p class="collection-sort-label" data-sort-label>Sort by</p>',
     `<div class="table-scroll" role="region" aria-label="${escapeHtml(spec.title)}" tabindex="0" data-collection="${escapeHtml(family)}">`,
     family === "tasks"
       ? '<table class="tasks-table" role="table">'
       : family === "items"
         ? '<table class="collection-grid items-table" role="table">'
         : '<table class="collection-grid" role="table">',
-    `<thead role="rowgroup"><tr role="row" aria-label="Sort by">`,
+    family === "tasks"
+      ? '<colgroup><col class="col col-title"><col class="col col-status"><col class="col col-owner"><col class="col col-due"><col class="col col-client"></colgroup>'
+      : "",
+    `<thead role="rowgroup"><tr role="row"${headerRowLabel}>`,
     ...headerCells,
     "</tr></thead>",
     '<tbody role="rowgroup">',
@@ -679,7 +805,9 @@ export function renderWorkspaceCollectionContent(
   const spec = FAMILIES[family];
   const requested = query?.get("sort") ?? undefined;
   const active = activeSort(family, requested);
-  const selected = selectWorkspaceRecords(snapshot, family, requested);
+  const selected = family === "tasks"
+    ? selectTaskRecords(snapshot, active)
+    : selectWorkspaceRecords(snapshot, family, requested);
   const addHref = createStartHref(spec.add);
   const action = `<div class="collection-action" data-collection-action="${escapeHtml(family)}">${primaryAddLink(
     addHref,
@@ -693,13 +821,22 @@ export function renderWorkspaceCollectionContent(
     const all = selected as readonly Snapshot["tasks"][number][];
     const open = all.filter((task) => task.status !== "done");
     const done = all.filter((task) => task.status === "done");
-    const groups = showDone ? groupFinished(done, today) : [];
+    // Period membership and period order stay `groupFinished`'s own; within each
+    // revealed period the rows are reordered by the List's own rank map over
+    // the ordered records, so every group shows the selected List order.
+    const rank = new Map(all.map((task, index) => [task.id, index] as const));
+    const groups = showDone
+      ? groupFinished(done, today).map((group) => ({
+          ...group,
+          rows: [...group.rows].sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0)),
+        }))
+      : [];
     const toggle = historySwitch({
       kind: "done",
       enabled: showDone,
       count: done.length,
       returnTo: FAMILIES.tasks.path,
-      sort: active.sort,
+      sort: tasksSortValue(active),
     });
     let body: string;
     if (all.length === 0) {
