@@ -56,7 +56,7 @@ const COLLECTION_SORTS: Readonly<Record<CollectionPath, readonly string[]>> = Ob
 });
 
 /** The descending Tasks sorts a `Show done` submission may return to `/tasks` with. */
-const DONE_DESCENDING_SORTS: readonly string[] = Object.freeze(["title-desc"]);
+const DONE_DESCENDING_SORTS: readonly string[] = Object.freeze(["title-desc", "client-desc"]);
 
 /** The id grammar the existing internal redirect patterns already accept. */
 const ID_GRAMMAR = /^[A-Za-z0-9_-]+$/;
