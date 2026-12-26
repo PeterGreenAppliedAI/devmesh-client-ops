@@ -653,7 +653,126 @@ describe("registered Time pages", () => {
       assert.equal(store.snapshot().runningTimer!.pausedAt, undefined, "the session stays active");
     }
   });
+  it("D2: refuses a stop end before the start and after now, then saves the corrected 30-minute draft", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+
+    const started = await send(base, {
+      method: "POST",
+      path: "/time/timer/start",
+      form: { projectId: "project-1", kind: "research", note: "" },
+    });
+    assert.equal(started.status, 303, "the timer starts at 09:00");
+    const session = store.snapshot().runningTimer!;
+    assert.equal(session.startedAt, "2026-12-18T09:00:00.000Z");
+    clock.at(10, 0);
+
+    const before = JSON.stringify(store.snapshot());
+    const tooEarly = await send(base, {
+      method: "POST",
+      path: "/time/timer/stop",
+      form: {
+        startedAt: session.startedAt,
+        description: "Planning",
+        endDate: "2026-12-18",
+        endTime: "08:59",
+      },
+    });
+    assert.equal(tooEarly.status, 400, "an end before the timer start is refused");
+    const early = stopCorrectionOf(tooEarly.body);
+    assert.equal(early.action, "/time/timer/stop", "the correction posts to the guarded stop route");
+    assert.equal(
+      early.form.alert,
+      "Choose an end time at or after the timer start.",
+      "the alert states the lower-bound instruction once",
+    );
+    assert.deepEqual(early.form.alertItems, ["Choose an end time at or after the timer start."], "the alert lists the instruction once");
+    const earlyEnd = early.form.visible("endTime");
+    assert.ok(earlyEnd !== undefined, "the correction shows the End time control");
+    assert.equal(earlyEnd!.invalid, true, "the End time control is marked invalid");
+    assert.equal(earlyEnd!.messages.length, 1, "the End time control describes the instruction once");
+    assert.equal(earlyEnd!.messages[0], "Choose an end time at or after the timer start.");
+    assert.deepEqual(earlyEnd!.inlineErrors, ["Choose an end time at or after the timer start."]);
+    const inlineReason = early.form.page
+      .descendants(early.endGroup)
+      .filter((element) => attrOf(element, "id") !== "");
+    assert.equal(inlineReason.length, 1, "the End time grouping holds one inline reason");
+    assert.equal(visibleText(inlineReason[0]), "Choose an end time at or after the timer start.");
+    assert.deepEqual(earlyEnd!.describedBy, [attrOf(inlineReason[0], "id")], "the description targets that one element");
+    assert.equal(
+      early.form.page.descendants(early.form.element).filter((element) => visibleText(element) === "Choose an end time at or after the timer start.").length >= 1,
+      true,
+      "the instruction is visible in the form",
+    );
+    assert.equal(early.form.value("startedAt"), session.startedAt, "the correction retains the original session identity");
+    assert.equal(early.form.value("description"), "Planning", "the correction retains the description");
+    assert.equal(early.form.value("endDate"), "2026-12-18", "the correction retains the end date");
+    assert.equal(early.form.value("endTime"), "08:59", "the correction retains the submitted end time");
+    assert.equal(JSON.stringify(store.snapshot()), before, "the refusal changes nothing");
+    assert.equal(store.snapshot().runningTimer!.startedAt, session.startedAt, "the session is still running");
+    assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the ledger stays empty");
+
+    const submitted = { ...early.form.values, endTime: "10:01" };
+    const tooLate = await send(base, {
+      method: "POST",
+      path: early.action,
+      form: submitted,
+    });
+    assert.equal(tooLate.status, 400, "an end after the current instant is refused");
+    const late = stopCorrectionOf(tooLate.body);
+    assert.equal(late.form.alert, "Choose an end time at or before the current time.");
+    assert.deepEqual(late.form.alertItems, ["Choose an end time at or before the current time."]);
+    const lateEnd = late.form.visible("endTime");
+    assert.ok(lateEnd !== undefined);
+    assert.equal(lateEnd!.invalid, true, "the End time control is marked invalid");
+    assert.equal(lateEnd!.messages[0], "Choose an end time at or before the current time.");
+    assert.deepEqual(lateEnd!.inlineErrors, ["Choose an end time at or before the current time."]);
+    assert.equal(lateEnd!.describedBy.length, 1, "the End time description has one unique target");
+    assert.equal(late.form.value("endDate"), "2026-12-18", "the corrected end date is retained");
+    assert.equal(late.form.value("endTime"), "10:01", "the refused end time is retained for correction");
+    assert.equal(late.form.value("startedAt"), session.startedAt);
+    assert.equal(late.form.value("description"), "Planning");
+    assert.equal(JSON.stringify(store.snapshot()), before, "the refusal changes nothing");
+    assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the ledger stays empty");
+
+    const saved = await send(base, {
+      method: "POST",
+      path: late.action,
+      form: { ...late.form.values, endTime: "09:30" },
+    });
+    assert.equal(saved.status, 303, "the corrected stop redirects");
+    assert.equal(saved.headers.location, "/time/time-1", "to the saved entry page");
+    assert.equal(store.snapshot().runningTimer, null, "the timer is cleared");
+    const entries = store.snapshot().timeEntries ?? [];
+    assert.equal(entries.length, 1, "one draft is saved");
+    assert.equal(entries[0]!.minutes, 30, "the draft records the 30 corrected minutes");
+    assert.equal(entries[0]!.description, "Planning");
+    assert.equal(entries[0]!.kind, "research");
+    assert.equal(entries[0]!.projectId, "project-1");
+  });
 });
+
+/** One stop correction with its form and the End time field grouping. */
+function stopCorrectionOf(html: string): {
+  readonly form: FormPage;
+  readonly action: string;
+  readonly endGroup: PageElement;
+} {
+  const page = new Page(html);
+  const forms = page.elements.filter(
+    (element) =>
+      element.tag === "form" &&
+      attrOf(element, "action") === "/time/timer/stop" &&
+      page.descendants(element).some((child) => attrOf(child, "name") === "description"),
+  );
+  assert.equal(forms.length, 1, "the refused stop page serves one stop correction form");
+  const form = new FormPage(page, forms[0]!);
+  assert.equal(form.action, "/time/timer/stop", "the refusal serves the stop correction form");
+  const endGroup = page.withAttr("data-field-errors").find((element) => attrOf(element, "data-field-errors") === "endTime");
+  assert.ok(endGroup !== undefined, "the End time refusal is grouped under its field");
+  return { form, action: form.action, endGroup: endGroup! };
+}
 
 /** One operation's own correction form, isolated by its stable data hook. */
 interface Correction {

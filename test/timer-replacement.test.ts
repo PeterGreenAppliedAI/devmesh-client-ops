@@ -178,6 +178,16 @@ function correctionForm(html: string): FormPage {
   return read;
 }
 
+/** One attribute of an element by name, or "" when it carries none. */
+function callAttr(element: PageElement, name: string): string {
+  return element.attrs.find((entry) => entry.name === name)?.value ?? "";
+}
+
+/** How many separate times one phrase is read in a piece of page text. */
+function occurrences(haystack: string, needle: string): number {
+  return haystack.split(needle).length - 1;
+}
+
 /** The recovery sentence the overlong callout states. */
 const RECOVERY_SENTENCE =
   "The current timer exceeds the limit of 24 hours. Stop it with an earlier end time before starting a new timer.";
@@ -707,7 +717,37 @@ describe("start timer replacement", () => {
       "Choose an engagement for South. The choices are Support and Sales.";
     const corrected = correctionForm(refusal.body);
     assert.equal(corrected.alert, refusalMessage, "the correction page states the refusal in the alert");
-    assert.equal(corrected.alertItems.length, 0, "the refusal names no single control");
+    assert.deepEqual(
+      corrected.alertItems,
+      [refusalMessage],
+      "the alert lists the one placement refusal once",
+    );
+    const engagementField = corrected.visible("engagementId");
+    assert.ok(engagementField !== undefined, "the correction shows the engagement control");
+    assert.equal(engagementField!.invalid, true, "the engagement control is marked invalid");
+    assert.equal(engagementField!.messages.join(" "), refusalMessage, "the engagement control describes the refusal");
+    assert.deepEqual(
+      engagementField!.inlineErrors,
+      [refusalMessage],
+      "the refusal is repeated once beneath Engagement",
+    );
+    assert.equal(
+      engagementField!.describedBy.length,
+      1,
+      "the engagement control's description has one unique target",
+    );
+    const fieldError = corrected.page.byId(engagementField!.describedBy[0]!);
+    assert.ok(fieldError !== undefined, "the description token resolves to a rendered element");
+    const labelled = corrected.page
+      .descendants(corrected.element)
+      .find((element) => callAttr(element, "data-field-errors") === "engagementId");
+    assert.ok(labelled !== undefined, "the refusal is grouped under the field it corrects");
+    assert.equal(corrected.page.descendants(labelled).includes(fieldError!), true, "the inline message sits in its grouping");
+    assert.equal(
+      occurrences(corrected.page.having("role", "alert")[0]!.text, refusalMessage),
+      1,
+      "the alert shows the refusal once",
+    );
 
     assert.equal(corrected.value("clientId"), "client-2", "the correction keeps South");
     assert.equal(corrected.value("engagementId"), "", "the correction keeps the empty engagement");
@@ -1022,6 +1062,116 @@ describe("start timer replacement", () => {
       assert.equal(running!.projectId, undefined, "the corrected timer carries no project");
       assert.equal(running!.kind, "prep");
       assert.equal(running!.note, "Workshop");
+    });
+  });
+
+  it("D1: an idle timer's refused South placement clears its field reason in the browser once an engagement is chosen", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+    const refusalText = "Choose an engagement for South. The choices are Support and Sales.";
+
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await page.goto(new URL("/time", base).href, { waitUntil: "load" });
+      await page.locator("[data-start-timer-trigger]").first().click();
+      const dialog = page.locator("[data-start-timer-dialog]").first();
+      const dialogForm = dialog.locator("form[action='/time/timer/start']");
+      await dialogForm.locator('select[name="clientId"]').selectOption("client-2");
+      await dialogForm.locator('select[name="kind"]').selectOption("prep");
+      await dialogForm.locator('input[name="note"]').fill("Planning");
+      const refused = await Promise.all([
+        page.waitForResponse((res) => res.request().method() === "POST" && new URL(res.url()).pathname === "/time/timer/start"),
+        dialogForm.locator('button[type="submit"]').click(),
+      ]);
+      assert.equal(refused[0].status(), 400, "the ambiguous South placement is refused");
+      const correction = page.locator('[data-time-error-form="timer-start"]');
+      assert.equal(
+        (await correction.locator('[role="alert"]').innerText()).replace(/\s+/g, " ").trim(),
+        refusalText,
+        "the alert states the engagement instruction",
+      );
+      const engagement = correction.locator('select[name="engagementId"]');
+      const described = await engagement.getAttribute("aria-describedby");
+      assert.ok(described !== null && described !== "", "the engagement control names its description");
+      const inlineReason = correction.locator(`[id="${described}"]`);
+      assert.equal(await inlineReason.count(), 1, "the description token resolves to one element");
+      assert.equal((await inlineReason.innerText()).replace(/\s+/g, " ").trim(), refusalText);
+      assert.equal(await engagement.getAttribute("aria-invalid"), "true", "Engagement is marked invalid after initialization");
+      assert.equal(
+        await correction.locator(`[data-field-errors="engagementId"] [data-field-error="engagementId"]`).count(),
+        1,
+        "the reason is grouped once under Engagement",
+      );
+
+      await engagement.selectOption("engagement-2");
+      await engagement.selectOption("engagement-3");
+      assert.equal(await engagement.inputValue(), "engagement-3", "Sales stays selected");
+      assert.equal(await engagement.getAttribute("aria-invalid"), null, "choosing an engagement clears the invalid mark");
+      assert.equal(await engagement.getAttribute("aria-describedby"), null, "choosing an engagement clears the description");
+      assert.equal(
+        await correction.locator('[data-field-error="engagementId"]').count(),
+        0,
+        "choosing an engagement removes the inline reason",
+      );
+      assert.equal(
+        (await correction.locator('[role="alert"]').innerText()).replace(/\s+/g, " ").trim(),
+        refusalText,
+        "the server-rendered alert stays after the field reason resolves",
+      );
+
+      const submitted = await Promise.all([
+        page.waitForResponse((res) => res.request().method() === "POST" && new URL(res.url()).pathname === "/time/timer/start"),
+        correction.locator('button[type="submit"]').click(),
+      ]);
+      assert.equal(submitted[0].status(), 303, "the corrected submission redirects");
+      assert.equal(submitted[0].headers()["location"], "/time");
+    });
+
+    const running = store.snapshot().runningTimer;
+    assert.ok(running !== null && running !== undefined, "the corrected submission starts one timer");
+    assert.equal(running!.clientId, "client-2");
+    assert.equal(running!.engagementId, "engagement-3", "the timer belongs to Sales");
+    assert.equal(running!.projectId, undefined, "the timer carries no project");
+    assert.equal(running!.kind, "prep");
+    assert.equal(running!.note, "Planning");
+    assert.equal(running!.startedAt, "2026-12-18T09:00:00.000Z", "the timer starts at the clock instant");
+    assert.equal((store.snapshot().timeEntries ?? []).length, 0, "no draft is saved by a start");
+  });
+
+  it("D1: a client change from a fresh refusal clears the engagement field reason in the browser", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await page.goto(new URL("/time", base).href, { waitUntil: "load" });
+      await page.locator("[data-start-timer-trigger]").first().click();
+      const dialog = page.locator("[data-start-timer-dialog]").first();
+      const dialogForm = dialog.locator("form[action='/time/timer/start']");
+      await dialogForm.locator('select[name="clientId"]').selectOption("client-2");
+      await dialogForm.locator('select[name="engagementId"]').selectOption("");
+      const refused = await Promise.all([
+        page.waitForResponse((res) => res.request().method() === "POST" && new URL(res.url()).pathname === "/time/timer/start"),
+        dialogForm.locator('button[type="submit"]').click(),
+      ]);
+      assert.equal(refused[0].status(), 400, "the blank South engagement is refused");
+      const correction = page.locator('[data-time-error-form="timer-start"]');
+      const engagement = correction.locator('select[name="engagementId"]');
+      assert.equal(await engagement.getAttribute("aria-invalid"), "true", "Engagement starts marked invalid");
+      assert.equal(
+        await correction.locator('[data-field-error="engagementId"]').count(),
+        1,
+        "the fresh refusal shows its engagement reason once",
+      );
+      const client = correction.locator('select[name="clientId"]');
+      await client.selectOption("client-1");
+      assert.equal(await engagement.getAttribute("aria-invalid"), null, "a client change clears the engagement refusal");
+      assert.equal(await engagement.getAttribute("aria-describedby"), null, "a client change clears the description");
+      assert.equal(
+        await correction.locator('[data-field-error="engagementId"]').count(),
+        0,
+        "a client change removes the stale engagement reason",
+      );
     });
   });
 

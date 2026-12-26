@@ -397,41 +397,100 @@ function readableChoices(labels: readonly string[]): string {
   return `${labels.slice(0, -1).join(", ")} and ${labels.slice(-1)[0]}`;
 }
 
+/** The presentation summary and field errors one recognised correction shows. */
+interface CorrectionDisplay {
+  readonly summary: string;
+  readonly errors: readonly FieldError[];
+}
+
+/** One lower-bound end refusal's instruction, shared by stop and entry edits. */
+const END_AFTER_START = "Choose an end time at or after the timer start.";
+
+/** One end-time field error keeping the raw refusal as its identity. */
+function endTimeDisplay(
+  raw: string,
+  instruction: string,
+  values: Readonly<Record<string, string>>,
+): FieldError {
+  const value = values.endTime;
+  return value === undefined
+    ? { field: "endTime", message: raw, display: instruction }
+    : { field: "endTime", message: raw, value, display: instruction };
+}
+
 /**
- * The readable summary of a Start timer placement refusal: the resolver's
- * ambiguous-client sentence becomes an instruction built from the visible
- * client and its visible engagements in stored order, and a refusal naming a
- * submitted selector that is no longer visible becomes the available-choice
- * instruction. Every other refusal is shown unchanged. The labels are escaped
- * once by `renderFormSummary`.
+ * The presentation boundary of a recognised Time correction: the summary and
+ * field errors one refusal shows together. A Start timer ambiguous-client
+ * refusal becomes an engagement instruction attached to `engagementId`, the
+ * two lower-bound end diagnostics become instructions attached to `endTime`,
+ * and the running and saved timer upper bounds keep their distinct wording.
+ * The original summary is the raw refusal wherever a field error repeats it,
+ * so `renderFormSummary` suppresses the duplicate sentence. Every other
+ * refusal keeps its summary and field errors unchanged.
  */
-function timerCorrectionSummary(snapshot: Snapshot, error: FormError): string {
+function timerCorrectionDisplay(
+  snapshot: Snapshot,
+  pattern: string,
+  error: FormError,
+): CorrectionDisplay {
   const values = error.values;
-  const options = placementOptions(snapshot);
-  const clientId = values.clientId ?? "";
-  const engagementId = values.engagementId ?? "";
-  const projectId = values.projectId ?? "";
-  const ambiguous = /^Choose an engagement for .+ from .+\.$/u;
-  if (ambiguous.test(error.message) && clientId !== "" && engagementId === "" && projectId === "") {
-    const client = options.clients.find((candidate) => candidate.id === clientId);
-    if (client !== undefined) {
-      const labels = options.engagements
-        .filter((engagement) => engagement.clientId === clientId)
-        .map((engagement) => engagement.label);
-      if (labels.length > 0) {
-        return `Choose an engagement for ${client.label}. The choices are ${readableChoices(labels)}.`;
+  const raw = error.message;
+  if (pattern === "/time/timer/start") {
+    const options = placementOptions(snapshot);
+    const clientId = values.clientId ?? "";
+    const engagementId = values.engagementId ?? "";
+    const projectId = values.projectId ?? "";
+    const ambiguous = /^Choose an engagement for .+ from .+\.$/u;
+    if (ambiguous.test(raw) && clientId !== "" && engagementId === "" && projectId === "") {
+      const client = options.clients.find((candidate) => candidate.id === clientId);
+      if (client !== undefined) {
+        const labels = options.engagements
+          .filter((engagement) => engagement.clientId === clientId)
+          .map((engagement) => engagement.label);
+        if (labels.length > 0) {
+          const instruction = `Choose an engagement for ${client.label}. The choices are ${readableChoices(labels)}.`;
+          return {
+            summary: raw,
+            errors: [{ field: "engagementId", message: raw, value: engagementId, display: instruction }],
+          };
+        }
       }
     }
+    if (/^Unknown client /u.test(raw) && clientId !== "") {
+      const visible = options.clients.some((client) => client.id === clientId);
+      if (!visible) return { summary: "Choose an available client.", errors: error.fieldErrors };
+    }
+    if (/^Unknown engagement /u.test(raw) && engagementId !== "") {
+      const visible = options.engagements.some((engagement) => engagement.id === engagementId);
+      if (!visible) return { summary: "Choose an available engagement.", errors: error.fieldErrors };
+    }
+    return { summary: raw, errors: error.fieldErrors };
   }
-  if (/^Unknown client /u.test(error.message) && clientId !== "") {
-    const visible = options.clients.some((client) => client.id === clientId);
-    if (!visible) return "Choose an available client.";
+  if (pattern === "/time/timer/stop") {
+    if (raw === "end must not precede start") {
+      return { summary: raw, errors: [endTimeDisplay(raw, END_AFTER_START, values)] };
+    }
+    if (raw === "end must not be after now") {
+      return {
+        summary: raw,
+        errors: [endTimeDisplay(raw, "Choose an end time at or before the current time.", values)],
+      };
+    }
   }
-  if (/^Unknown engagement /u.test(error.message) && engagementId !== "") {
-    const visible = options.engagements.some((engagement) => engagement.id === engagementId);
-    if (!visible) return "Choose an available engagement.";
+  if (pattern === "/time/time-N") {
+    if (raw === "The corrected end must not be before the timer start") {
+      return { summary: raw, errors: [endTimeDisplay(raw, END_AFTER_START, values)] };
+    }
+    if (raw === "The corrected end must not be after the original, current or clock instant") {
+      return {
+        summary: raw,
+        errors: [
+          endTimeDisplay(raw, "Choose an end time at or before the saved end time and the current time.", values),
+        ],
+      };
+    }
   }
-  return error.message;
+  return { summary: raw, errors: error.fieldErrors };
 }
 
 /** The corrected Start timer form, with populated placement controls and values. */
@@ -440,16 +499,17 @@ function correctedStartForm(
   now: Date,
   error: FormError,
   prefix: string,
+  display: CorrectionDisplay,
 ): string {
   const values = error.values;
-  const errors = error.fieldErrors;
+  const errors = display.errors;
   const selection = {
     clientId: values.clientId ?? "",
     engagementId: values.engagementId ?? "",
     projectId: values.projectId ?? "",
   };
   const placement = renderPlacementControls(
-    { snapshot, now, prefix, errors, summary: error.message, values },
+    { snapshot, now, prefix, errors, summary: display.summary, values },
     selection,
     { timerStartCorrection: true },
   );
@@ -463,7 +523,7 @@ function correctedStartForm(
     session !== undefined && values.startedAt === session.startedAt ? replacementWarning(session) : "";
   return (
     `<form method="post" action="${escapeHtml(TIME_ACTION_TARGETS["timer-start"])}" class="tw-form" data-form data-time-error-form="timer-start"${dataAttr("data-instance", prefix)} novalidate>` +
-    renderFormSummary(timerCorrectionSummary(snapshot, error), errors, error.fields) +
+    renderFormSummary(display.summary, errors, error.fields) +
     `<div class="tw-pop-body">` +
     `<div class="tw-placement-hook" data-time-editor data-mode="manual"${dataAttr("data-instance", prefix)}>${placement}</div>` +
     correctedField(prefix, "kind", "Kind", `<select id="${escapeHtml(`${prefix}-kind`)}" name="kind" data-field="kind">${kindOptions}</select>`, errors) +
@@ -734,6 +794,7 @@ function correctedEntryForm(
   error: FormError,
   id: string,
   prefix: string,
+  display: CorrectionDisplay,
 ): { readonly title: string; readonly body: string } | null {
   let entry: TimeEntryView;
   try {
@@ -745,7 +806,7 @@ function correctedEntryForm(
   if (entry.invoiceNumber !== "") {
     return {
       title: "Entry locked on invoice",
-      body: lockedEntryPanel(snapshot, now, entry, prefix, renderFormSummary(error.message, error.fieldErrors, error.fields)),
+      body: lockedEntryPanel(snapshot, now, entry, prefix, renderFormSummary(display.summary, display.errors, error.fields)),
     };
   }
   const editorInput: EditorInput = {
@@ -753,8 +814,8 @@ function correctedEntryForm(
     now,
     entry,
     values: error.values,
-    errors: error.fieldErrors,
-    summary: error.message,
+    errors: display.errors,
+    summary: display.summary,
     prefix,
   };
   const stoppedDraft =
@@ -784,8 +845,9 @@ export function timeFormErrorPage(
   const now = currentInstant(clock);
   const layout = layoutContextForFormError(error.fields, requestPath, snapshot);
   const prefix = `time-error-${matched.pattern === "/time/time-N" || matched.pattern === "/time/time-N/clear-invoice" ? matched.id ?? "entry" : matched.pattern.replace(/[^a-z0-9]+/gi, "-")}`;
+  const display = timerCorrectionDisplay(snapshot, matched.pattern, error);
   if (matched.pattern === "/time/time-N" || matched.pattern === "/time/time-N/clear-invoice") {
-    const repaired = correctedEntryForm(snapshot, now, error, matched.id ?? "", prefix);
+    const repaired = correctedEntryForm(snapshot, now, error, matched.id ?? "", prefix, display);
     if (repaired === null) return null;
     return renderPage(repaired.title, repaired.body, {
       ...layout,
@@ -805,15 +867,15 @@ export function timeFormErrorPage(
     return renderPage("Log time", body, { ...layout, renderHeading: manualHeading, editor: true });
   }
   if (matched.pattern === "/time/timer/start") {
-    return renderPage("Start timer", correctedStartForm(snapshot, now, error, prefix), { ...layout, editor: true });
+    return renderPage("Start timer", correctedStartForm(snapshot, now, error, prefix, display), { ...layout, editor: true });
   }
   if (matched.pattern === "/time/timer/stop") {
     const body = renderForm({
       action: error.action === "/time/timer/stop" ? error.action : TIME_ACTION_TARGETS["timer-stop"],
       fields: error.fields,
       values: error.values,
-      errors: error.fieldErrors,
-      summary: error.message,
+      errors: display.errors,
+      summary: display.summary,
       submitLabel: "Stop timer",
     });
     return renderPage("Stop timer", body, layout);
