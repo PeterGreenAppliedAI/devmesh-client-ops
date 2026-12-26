@@ -1,11 +1,9 @@
 # Tasks
 
-**A · Segmented fields** keeps Title, Due date and Client visible together. The selected field is filled, and a separate direction control shows both an arrow and a word.
+The list opens with Show done on and Due date selected in ascending order. One **Sort by** group sits above all rows. Title, Due date and Client stay visible together. The direction control pairs an arrow with Ascending or Descending.
 
-**B · Compact menu** pairs each field with its order in one picker. “Due date · Earliest first” fits on one line at 390 px. Changing fields takes an extra tap.
+At 390 px, the direction sits beside the label and the three fields share the line below. On desktop, the group fits on one line. Both themes use the same layout.
 
-**C · Sortable headings** keeps sorting in the column headings. At phone width, the three sortable headings share one line. Select the underlined field again to reverse its arrow.
+Show done hides or reveals the completed week without resetting the sort. Expanding the week leads straight to its task. The week stays separate from active tasks, and the same field and direction apply within each group.
 
-**I recommend A.** All three fields stay visible, and the direction is explicit even on a phone. Toggling Show done leaves both selections in place.
-
-Each mockup starts with the completed week expanded. I inferred the week from recent activity. Dashes mark the owner and due date missing from the snapshots. All tasks share one client, so client sorting preserves their original order.
+The static mockup uses CSS to reorder the supplied rows. All tasks share a client, so client sorting keeps ties in their original order. The completed week contains one task. Its week is inferred from recent activity, and dashes indicate that the snapshots omit its owner and due date.
