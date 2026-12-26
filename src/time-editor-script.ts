@@ -491,6 +491,7 @@ const TIME_EDITOR_SCRIPT_LINES = [
   "  }",
   "  var timerChosen=optionFor(engSel,engSel.value);",
   "  if(timerChosen===null||timerChosen.value===''||timerChosen.disabled||timerChosen.hidden||timerChosen.getAttribute('data-client')!==clientId){timerChosen=null;}",
+  "  if(timerCorrection(root)&&(timerChosen!==null||source==='client')){clearFieldError(root,engSel,'engagementId');}",
   "  paintEngagement(root,state,timerChosen);",
   "  updateTimerRate(root,timerChosen,clientId);",
   "  recalc(root,state);",

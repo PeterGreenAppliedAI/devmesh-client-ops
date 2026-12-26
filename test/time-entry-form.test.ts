@@ -34,6 +34,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withDetachedPage, type BrowserPage } from "./browser-styles.ts";
+import { readForm } from "./form-page.ts";
 import { Page, attrOf, visibleText, type PageElement } from "./page-reader.ts";
 
 const NOW = new Date("2026-12-18T10:00:00.000Z");
@@ -518,6 +519,77 @@ describe("time-entry editor fragments", () => {
     assert.equal(html.includes(`<script>alert`), false, "no raw script tag appears");
     assert.equal(html.includes(`<img src=x`), false, "no raw image tag appears");
     assert.ok(html.includes("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;"), "the client name is escaped as text");
+  });
+
+  it("groups a refused manual editor's field errors under their control's data-field-errors hook", () => {
+    const snapshot = {
+      clients: [{ id: "client-1", name: "North" }],
+      engagements: [{ id: "engagement-1", clientId: "client-1", name: "Build", status: "active" }],
+      projects: [],
+      tasks: [],
+      items: [],
+      meetings: [],
+    } as unknown as Snapshot;
+    const rendered = renderPage(
+      "Log time",
+      renderManualEditor({
+        snapshot,
+        now: NOW,
+        prefix: "grp",
+        values: { clientId: "client-1", engagementId: "", minutes: "0" },
+        errors: [
+          { field: "engagementId", message: "Choose an engagement for this client." },
+          { field: "minutes", message: "minutes must be a whole number of at least 1." },
+        ],
+        summary: "Choose an engagement for this client.",
+      }),
+      layout(snapshot),
+    );
+    const page = new Page(rendered.html);
+    const scope = editorScopeOf(page);
+    const groups = page.descendants(scope).filter((element) => element.attrs.some((entry) => entry.name === "data-field-errors"));
+    const byField = new Map(groups.map((group) => [attrOf(group, "data-field-errors"), group]));
+    assert.equal(byField.has("engagementId"), true, "the engagement refusal is grouped");
+    assert.equal(byField.has("minutes"), true, "the minutes refusal is grouped");
+    const engagementGroup = byField.get("engagementId")!;
+    const message = page.descendants(engagementGroup).find((element) => attrOf(element, "data-field-error") === "engagementId");
+    assert.ok(message !== undefined, "the grouped paragraph keeps its field-error hook");
+    assert.equal(visibleText(message), "Choose an engagement for this client.");
+    const engagement = page.descendants(scope).find((element) => attrOf(element, "name") === "engagementId");
+    assert.ok(engagement !== undefined, "the editor shows the engagement control");
+    assert.equal(attrOf(engagement, "aria-invalid"), "true");
+    assert.equal(attrOf(engagement, "aria-describedby"), attrOf(message, "id"), "the control's description names its own message");
+    const form = readForm(rendered.html);
+    assert.deepEqual(form.inlineErrors("engagementId"), ["Choose an engagement for this client."]);
+    assert.deepEqual(form.inlineErrors("minutes"), ["minutes must be a whole number of at least 1."]);
+    assert.deepEqual(form.inlineErrors("description"), [], "an error-free control shows no inline correction");
+  });
+
+  it("keeps ordinary guidance outside the error grouping of an error-free control", () => {
+    const snapshot = {
+      clients: [{ id: "client-1", name: "North" }],
+      engagements: [{ id: "engagement-1", clientId: "client-1", name: "Build", status: "active" }],
+      projects: [],
+      tasks: [],
+      items: [],
+      meetings: [],
+    } as unknown as Snapshot;
+    const rendered = renderPage(
+      "Log time",
+      renderManualEditor({
+        snapshot,
+        now: NOW,
+        prefix: "plain",
+        values: { clientId: "client-1", engagementId: "engagement-1", minutes: "60" },
+      }),
+      layout(snapshot),
+    );
+    const form = readForm(rendered.html);
+    assert.deepEqual(form.inlineErrors("minutes"), [], "a valid minutes control shows no inline reason");
+    assert.deepEqual(form.inlineErrors("description"), [], "a valid description shows no inline reason");
+    const page = new Page(rendered.html);
+    const groups = page.withAttr("data-field-errors").map((element) => attrOf(element, "data-field-errors"));
+    assert.equal(groups.includes("minutes"), false, "no refused minutes control is grouped");
   });
 
   it("keeps dialog ids and popover targets distinct across several dialogs", async () => {

@@ -3474,6 +3474,144 @@ describe("the dedicated Time entry pages", () => {
     assert.match(refused.body, /action="\/time\/time-2"/);
     assert.match(refused.body, /Review time entry/);
     assert.equal(JSON.stringify(store.snapshot()), before, "the refused correction changes nothing");
+
+    // The refusal is associated with the End time control the person must change:
+    // one alert item, one unique inline target grouped under End time before End date.
+    const page = new Page(refused.body);
+    const scope = editorScope(page, "timer");
+    const instruction = "Choose an end time at or after the timer start.";
+    assert.equal(alertText(page), instruction, "the single alert states the lower-bound instruction");
+    const alerts = page.elements.filter((element) => attrOf(element, "role") === "alert");
+    assert.equal(alerts.length, 1, "the refusal shows one summary alert");
+    const items = page.descendants(alerts[0]).filter((element) => element.tag === "li");
+    assert.deepEqual(items.map((item) => visibleText(item)), [instruction], "the alert lists the instruction once");
+    const endTime = page.descendants(scope).find((element) => element.attrs.some((entry) => entry.name === "data-end-time"));
+    const endDate = page.descendants(scope).find((element) => element.attrs.some((entry) => entry.name === "data-end-date"));
+    assert.ok(endTime !== undefined && endDate !== undefined, "the timer editor shows its end controls");
+    const check = controlReason(page, endTime!, "endTime");
+    assert.equal(check.invalid, true, "the End time control is marked invalid");
+    assert.equal(check.reason, instruction, "the End time control describes the instruction");
+    const inline = page.descendants(scope).filter((element) => attrOf(element, "data-field-error") === "endTime");
+    assert.equal(inline.length, 1, "the timer editor shows one inline End time reason");
+    assert.equal(visibleText(inline[0]), instruction);
+    assert.equal(attrOf(endTime!, "aria-describedby"), attrOf(inline[0], "id"), "the description targets that one element");
+    const grouped = page.descendants(scope).filter((element) => attrOf(element, "data-field-errors") === "endTime");
+    assert.equal(grouped.length, 1, "the reason sits in one End time grouping");
+    assert.equal(page.descendants(grouped[0]).includes(inline[0]), true, "the inline reason is inside its grouping");
+    assert.equal(groupedWith(page, grouped[0], endTime!, endDate!), true, "the grouping shares the End time wrapper, not End date");
+    const order = page.descendants(scope);
+    assert.equal(order.indexOf(inline[0]) < order.indexOf(endDate!), true, "the inline reason appears before End date");
+    assert.equal(namedControl(page, scope, "description").value, "Kept text", "the submitted description is retained");
+    assert.equal(attrOf(endTime!, "value"), "08:00", "the submitted end time is retained");
+    assert.equal(JSON.stringify(store.snapshot()), before, "the refused association changes nothing");
+  });
+
+  it("D3: refuses a corrected end after the saved end and clock instant scriptlessly, then saves the 20-minute draft", async () => {
+    const app = await startApp({ seed: seedCorrectionSite });
+    const { store, base, clock } = app;
+    clock.set(localInstant(9, 0));
+    const started = await send(base, {
+      method: "POST",
+      path: "/time/timer/start",
+      form: { projectId: "project-1", kind: "build", startedAt: "" },
+    });
+    assert.equal(started.status, 303, "the timer starts at local 09:00");
+    const startedAt = store.snapshot().runningTimer!.startedAt;
+    assert.equal(startedAt, localInstant(9, 0));
+    clock.set(localInstant(10, 0));
+    const stopped = await send(base, {
+      method: "POST",
+      path: "/time/timer/stop",
+      form: { startedAt, description: "Original" },
+    });
+    assert.equal(stopped.status, 303, "the timer stops into the time-1 draft");
+    const draft = storedEntry(store, "time-1")!;
+    assert.equal(draft.source, "timer", "time-1 is the stopped timer draft");
+    assert.equal(draft.state, "draft");
+    assert.equal(draft.minutes, 60, "the saved draft is one hour from 09:00 to 10:00");
+    assert.equal(draft.endedAt, localInstant(10, 0));
+
+    clock.set(localInstant(11, 0));
+    const shortened = await send(base, {
+      method: "POST",
+      path: "/time/time-1",
+      form: { id: "time-1", endDate: "2026-12-18", endTime: "09:40", description: "Original", state: "draft" },
+    });
+    assert.equal(shortened.status, 303, "the 09:40 end is saved");
+    const saved = storedEntry(store, "time-1")!;
+    assert.equal(saved.endedAt, localInstant(9, 40), "the saved end is 09:40");
+    assert.equal(saved.minutes, 40, "the saved draft is 40 minutes");
+    const committed = JSON.stringify(store.snapshot());
+
+    const reopened = await send(base, { path: "/time/time-1" });
+    assert.equal(reopened.status, 200, "the saved 09:40 draft reopens");
+    const refused = await withScriptlessPage(async (browser) => {
+      await openScriptless(reopened.body, browser);
+      const serialized = await serializeTimer(browser, "draft");
+      assert.equal(serialized.action, "/time/time-1", "the timer editor posts to its own entry target");
+      assert.equal(serialized.controls.endTime, "09:40", "the serialized form carries the saved end");
+      const reply = await send(base, {
+        method: "POST",
+        path: serialized.action,
+        form: { ...serialized.controls, endTime: "09:50", description: "Kept text" },
+      });
+      assert.equal(reply.status, 400, "an end after the saved end and current instant is refused");
+      return reply;
+    });
+    const instruction = "Choose an end time at or before the saved end time and the current time.";
+    assert.equal(alertText(new Page(refused.body)), instruction, "the single alert states the upper-bound instruction");
+    const page = new Page(refused.body);
+    const scope = editorScope(page, "timer");
+    const alerts = page.elements.filter((element) => attrOf(element, "role") === "alert");
+    assert.deepEqual(
+      page.descendants(alerts[0]).filter((element) => element.tag === "li").map((item) => visibleText(item)),
+      [instruction],
+      "the alert lists the instruction once",
+    );
+    const endTime = page.descendants(scope).find((element) => element.attrs.some((entry) => entry.name === "data-end-time"));
+    const endDate = page.descendants(scope).find((element) => element.attrs.some((entry) => entry.name === "data-end-date"));
+    assert.ok(endTime !== undefined && endDate !== undefined, "the timer editor renders its end controls");
+    const check = controlReason(page, endTime!, "endTime");
+    assert.equal(check.invalid, true, "the End time control is marked invalid");
+    assert.equal(check.reason, instruction, "the End time control describes the instruction");
+    assert.deepEqual(
+      page.descendants(scope).filter((element) => attrOf(element, "data-field-error") === "endTime").map((element) => visibleText(element)),
+      [instruction],
+      "the inline End time reason appears once",
+    );
+    assert.equal(attrOf(endTime!, "aria-describedby"), attrOf(page.descendants(scope).find((element) => attrOf(element, "data-field-error") === "endTime")!, "id"), "the description resolves to the inline reason alone");
+    const grouped = page.descendants(scope).filter((element) => attrOf(element, "data-field-errors") === "endTime");
+    assert.equal(grouped.length, 1, "the reason is grouped under End time");
+    const inline = page.descendants(grouped[0]).find((element) => attrOf(element, "data-field-error") === "endTime")!;
+    assert.equal(visibleText(inline), instruction, "the inline reason sits in its grouping");
+    assert.equal(groupedWith(page, grouped[0], endTime!, endDate!), true, "the reason shares the End time wrapper, not End date");
+    const order = page.descendants(scope);
+    assert.equal(order.indexOf(inline) < order.indexOf(endDate!), true, "the inline reason appears before End date");
+    assert.equal(namedControl(page, scope, "description").value, "Kept text", "the submitted description is retained");
+    assert.equal(attrOf(endTime!, "value"), "09:50", "the submitted end time is retained");
+    assert.equal(namedControl(page, scope, "endDate").value, "2026-12-18", "the end date is retained");
+    assert.equal(JSON.stringify(store.snapshot()), committed, "the refusal leaves the saved 09:40 draft unchanged");
+
+    const retried = await withScriptlessPage(async (browser) => {
+      await openScriptless(refused.body, browser);
+      const serialized = await serializeTimer(browser, "draft");
+      assert.equal(serialized.controls.description, "Kept text", "the refused form resubmits its retained description");
+      assert.equal(serialized.controls.endTime, "09:50");
+      return await send(base, {
+        method: "POST",
+        path: serialized.action,
+        form: { ...serialized.controls, endTime: "09:20" },
+      });
+    });
+    assert.equal(retried.status, 303, "the corrected end is saved");
+    assert.equal(retried.headers.location, "/time");
+    const corrected = storedEntry(store, "time-1")!;
+    assert.equal(corrected.id, "time-1", "the same draft is updated");
+    assert.equal(corrected.minutes, 20, "the draft is 20 minutes from 09:00 to 09:20");
+    assert.equal(corrected.description, "Kept text", "the retained description is saved");
+    assert.equal(corrected.state, "draft");
+    assert.equal(corrected.endedAt, localInstant(9, 20));
+    assert.equal((store.snapshot().timeEntries ?? []).length, 1, "no second entry is created");
   });
 
   it("confirms a changed timer end submitted with action=confirm and stores the corrected duration (D1)", async () => {
