@@ -289,6 +289,50 @@ function marksOf(fragment: string): string[] {
   );
 }
 
+
+/**
+ * The Tasks List's own sorting group, read from the served document: the three
+ * field choices in order with their destinations and which one is current, and
+ * the separate direction picker's word, state and two absolute choices.
+ */
+function tasksSortGroupOf(body: string): {
+  readonly label: string;
+  readonly fields: readonly { readonly label: string; readonly href: string; readonly current: boolean }[];
+  readonly direction: {
+    readonly word: string;
+    readonly open: boolean;
+    readonly options: readonly { readonly label: string; readonly href: string }[];
+    readonly direction: string;
+  };
+} {
+  const page = new Page(body);
+  const group = page.withAttr("data-sort-group")[0];
+  assert.ok(group !== undefined, "the Tasks list draws one labelled sorting group");
+  const labelEl = page.descendants(group).find((one) => attrOf(one, "id") === attrOf(group, "aria-labelledby"));
+  const picker = page.within(group, "data-direction-picker")[0];
+  assert.ok(picker !== undefined, "the group draws one direction picker");
+  const wordEl = page.within(picker, "data-direction-value")[0];
+  const selectedOptions = page.within(picker, "data-direction-option")
+    .filter((one) => attrOf(one, "data-selected") === "true");
+  return {
+    label: visibleText(labelEl),
+    fields: page.within(group, "data-sort-field").map((anchor) => ({
+      label: visibleText(anchor),
+      href: anchor.href ?? "",
+      current: attrOf(anchor, "aria-current") === "true",
+    })),
+    direction: {
+      word: visibleText(wordEl),
+      open: picker.attrs.some((entry) => entry.name === "open"),
+      options: page.within(picker, "data-direction-option").map((anchor) => ({
+        label: visibleText(anchor),
+        href: anchor.href ?? "",
+      })),
+      direction: attrOf(picker, "data-sort-direction"),
+    },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Seeding helpers
 // ---------------------------------------------------------------------------
@@ -598,8 +642,14 @@ describe("workspace lists: the acceptance read", () => {
       assert.deepEqual(collection.ids, ["task-2", "task-1"], "Acme's task precedes Zed's");
       const client = collection.columns[4];
       assert.equal(client.label, "Client");
-      assert.equal(client.href, "/tasks?sort=client", "the Client header links the absolute sort the page is using");
-      assert.equal(client.sort, "ascending", "the Client header is the effective, ascending one");
+      // The plain Client heading carries the sort mark alone; the selected
+      // Client field in the independent sorting group is the link to it.
+      assert.equal(client.href, "", "the plain Client heading is not a link");
+      assert.equal(client.sort, "ascending", "the Client heading is the effective, ascending one");
+      const group = tasksSortGroupOf(reply.body);
+      assert.deepEqual(group.fields.find((one) => one.label === "Client"),
+        { label: "Client", href: "/tasks?sort=client", current: true },
+        "the selected Client field links the absolute sort the page is using");
       assert.deepEqual(collection.columns.map((column) => column.sort || "-"),
         ["-", "-", "-", "-", "ascending"], "no other header claims the sort");
       assert.equal(collection.row("task-2")!.field("Client")!.text, "Acme");
@@ -744,7 +794,7 @@ describe("workspace lists: ids and free text", () => {
       assert.equal(hrefs[0], `/${one.family}/${encodeURIComponent(one.id)}`, "each raw id is one encoded segment");
       assert.ok(!hrefs[0].includes("<") && !hrefs[0].includes('"'), "the encoded segment carries no raw markup");
       // Only the renderer's own elements appear: nothing stored became a tag.
-      const allowed = "main|a|span|time|div|table|thead|tbody|tr|th|td|h1|p|svg|path|g|rect|circle|fieldset|legend|label|input|section|header|style|nav|ul|li|h2|h3|img|summary|details|select|option|button|form|em|b|i|dl|dt|dd";
+      const allowed = "main|a|span|time|div|table|colgroup|col|thead|tbody|tr|th|td|h1|p|svg|path|g|rect|circle|fieldset|legend|label|input|section|header|style|nav|ul|li|h2|h3|img|summary|details|select|option|button|form|em|b|i|dl|dt|dd";
       assert.ok(
         !new RegExp(`<(?!\\/?(?:${allowed})\\b)[^>]*>`).test(main),
         "stored text never becomes an element",
@@ -814,9 +864,23 @@ describe("workspace lists: ordering and headers", () => {
       assert.deepEqual(sorts(bare.body, "tasks"), ["-", "-", "-", "ascending", "-"],
         "only the effective header carries aria-sort");
 
-      const titleHref = readCollection(bare.body, "tasks").columns[0].href;
+      const bareGroup = tasksSortGroupOf(bare.body);
+      assert.equal(bareGroup.label, "Sort by", "the group is labelled Sort by");
       assert.equal(readCollection(bare.body, "tasks").columns[0].label, "Title");
-      assert.equal(titleHref, "/tasks?sort=title", "the Title header links its absolute sort");
+      assert.equal(readCollection(bare.body, "tasks").columns[0].href, "", "the plain Title heading links nothing");
+      assert.deepEqual(bareGroup.fields,
+        [
+          { label: "Title", href: "/tasks?sort=title", current: false },
+          { label: "Due date", href: "/tasks?sort=date", current: true },
+          { label: "Client", href: "/tasks?sort=client", current: false },
+        ],
+        "the three field choices keep the ascending direction and mark Due date current");
+      assert.deepEqual(bareGroup.direction.word, "Ascending", "the picker words the current direction");
+      assert.deepEqual(bareGroup.direction.options.map((one) => [one.label, one.href]),
+        [["Ascending", "/tasks?sort=date"], ["Descending", "/tasks?sort=date-desc"]],
+        "the picker offers both directions for the current field");
+      const titleHref = bareGroup.fields[0]!.href;
+      assert.equal(titleHref, "/tasks?sort=title", "the Title field links its absolute sort");
       const byTitle = await send(app.origin, { path: titleHref });
       assert.deepEqual(readCollection(byTitle.body, "tasks").rows.map((row) => row.title),
         ["Alpha", "Beta"], "Title orders Alpha then Beta");
@@ -825,8 +889,8 @@ describe("workspace lists: ordering and headers", () => {
 
       const clientColumn = readCollection(bare.body, "tasks").columns[4];
       assert.equal(clientColumn.label, "Client");
-      const clientHref = clientColumn.href;
-      assert.equal(clientHref, "/tasks?sort=client", "the Client header links its absolute sort");
+      const clientHref = bareGroup.fields[2]!.href;
+      assert.equal(clientHref, "/tasks?sort=client", "the Client field links its absolute sort");
       const byClient = await send(app.origin, { path: clientHref });
       assert.deepEqual(readCollection(byClient.body, "tasks").rows.map((row) => row.title),
         ["Beta", "Alpha"], "Client orders Beta's client first");
@@ -930,6 +994,94 @@ describe("workspace lists: ordering and headers", () => {
       }
     } finally {
       await app.close();
+    }
+  });
+
+  // D2: the example records with Show done on: the List order is resolved once
+  // and restored inside each revealed completed week, which keeps its own period
+  // membership and order while every group repeats the selected List ranking.
+  it("restores the List order within each revealed completed period and derives descending from the selector", async () => {
+    let clock = new Date(2026, 11, 7, 12, 0, 0);
+    const seeded = await openStore(tempDir(), { now: () => clock });
+    const app = await running(undefined, { fixedClock: true, store: seeded });
+    try {
+      // Three completed weeks of the reference December 2026: the client names
+      // order C before A before B, the titles A, B, C, and the due dates B, C, A.
+      const alder = await seedClient(app.store, "Alder");
+      const cedar = await seedClient(app.store, "Cedar");
+      const birch = await seedClient(app.store, "Birch");
+      const task = (client: { clientId: string; engagementId: string }, title: string, dueDate: string, status: "open" | "done" = "done") =>
+        app.store.createTask({ clientId: client.clientId, engagementId: client.engagementId, title, dueDate, status });
+      app.ticks.set(clock);
+      await task(cedar, "B", "2026-12-01");
+      await task(birch, "C", "2026-12-02");
+      await task(alder, "A", "2026-12-03");
+      clock = new Date(2026, 11, 14, 12, 0, 0);
+      app.ticks.set(clock);
+      await task(cedar, "E", "2026-12-08");
+      await task(birch, "F", "2026-12-09");
+      await task(alder, "D", "2026-12-10");
+      clock = new Date(2026, 11, 21, 12, 0, 0);
+      app.ticks.set(clock);
+      await task(alder, "G", "2026-12-16");
+      await task(alder, "Wait", "2026-12-22", "open");
+
+      const read = (body: string) => readCollection(body, "tasks");
+      const weeksOf = (body: string): { period: string; titles: string[]; dates: string[]; ids: string[] }[] =>
+        read(body).historyPeriods.map((period) => ({
+          period: period.kind,
+          titles: period.rows.map((row) => row.title),
+          dates: period.rows.map((row) => row.datetime),
+          ids: period.rows.map((row) => row.id),
+        }));
+      const plain = await send(app.origin, { path: "/tasks?sort=date" });
+      assert.deepEqual(read(plain.body).rows.map((row) => row.title), ["Wait"],
+        "only the open task leads the List");
+      assert.deepEqual(read(plain.body).historyPeriods, [], "no history draws before Show done is submitted");
+
+      const show = await send(app.origin, {
+        method: "POST",
+        path: "/preferences/history",
+        form: { kind: "done", value: "1", returnTo: "/tasks", sort: "date" },
+      });
+      assert.equal(show.status, 303, "a valid Show done submission redirects");
+      assert.equal(show.headers.location, "/tasks?sort=date", "the remembered return keeps the List sort");
+      const cookie = String((Array.isArray(show.headers["set-cookie"]) ? show.headers["set-cookie"][0] : show.headers["set-cookie"]) ?? "");
+      assert.ok(cookie.includes("devmesh_show_done=1"), `the submission sets its own cookie: ${cookie}`);
+      const remember = cookie.split(";")[0] ?? "";
+      const withCookie = async (path: string): Promise<string> => {
+        const reply = await send(app.origin, { path, cookie: remember });
+        assert.equal(reply.status, 200, `${path} answers with the remembered preference`);
+        return reply.body;
+      };
+
+      const ascending = weeksOf(await withCookie("/tasks?sort=date"));
+      assert.deepEqual(ascending.map((one) => one.titles),
+        [["G"], ["E", "F", "D"], ["B", "C", "A"]],
+        "date ascending repeats the List order inside every completed week");
+      assert.deepEqual(ascending.map((one) => one.dates),
+        [
+          ["2026-12-21"],
+          ["2026-12-14", "2026-12-14", "2026-12-14"],
+          ["2026-12-07", "2026-12-07", "2026-12-07"],
+        ],
+        "the completion dates and per-period counts are retained");
+      const counted = read(await withCookie("/tasks?sort=date")).historyPeriods;
+      assert.deepEqual(counted.map((one) => one.count), ["1", "3", "3"], "each revealed period keeps its count");
+
+      for (const [path, expected] of [
+        ["/tasks?sort=title", [["G"], ["D", "E", "F"], ["A", "B", "C"]]],
+        ["/tasks?sort=client", [["G"], ["D", "F", "E"], ["A", "C", "B"]]],
+        ["/tasks?sort=title-desc", [["G"], ["F", "E", "D"], ["C", "B", "A"]]],
+        ["/tasks?sort=client-desc", [["G"], ["E", "F", "D"], ["B", "C", "A"]]],
+        ["/tasks?sort=date-desc", [["G"], ["D", "F", "E"], ["A", "C", "B"]]],
+      ] as const) {
+        assert.deepEqual(weeksOf(await withCookie(path)).map((one) => one.titles), expected,
+          `${path} orders each completed week by the selected List key`);
+      }
+    } finally {
+      await app.close();
+      await seeded.close();
     }
   });
 
@@ -2184,8 +2336,16 @@ describe("workspace lists: the composed Tasks document", () => {
       assert.equal(group.selected, "board", "the board entry arrives on Board");
       const list = readCollection(reply.body, "tasks");
       assert.deepEqual(list.columns.map((column) => column.href),
-        ["/tasks?sort=title", "", "", "/tasks?sort=date", "/tasks?sort=client"],
-        "the list panel's sorts are absolute /tasks destinations");
+        ["", "", "", "", ""],
+        "the five plain headings carry no sort link of their own");
+      const entryGroup = tasksSortGroupOf(reply.body);
+      assert.deepEqual(entryGroup.fields.map((one) => [one.label, one.href]),
+        [
+          ["Title", "/tasks?sort=title"],
+          ["Due date", "/tasks?sort=date"],
+          ["Client", "/tasks?sort=client"],
+        ],
+        "the list panel's independent group supplies absolute /tasks destinations");
       // From the board entry's own List panel, each displayed control is
       // followed by its served href, and each destination opens List with its
       // chosen key ascending, its sole marked header and its ordered cards.

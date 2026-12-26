@@ -64,7 +64,7 @@ import {
 import { MissingRecordError, ValidationError, type Task, type TaskIdentityExpectation } from "./model.ts";
 import type { Client, Engagement, Project, Snapshot, Store } from "./store.ts";
 import { archiveNotice } from "./archive-pages.ts";
-import { renderWorkspaceCollectionContent } from "./workspace-list-content.ts";
+import { renderWorkspaceCollectionContent, tasksSortValue } from "./workspace-list-content.ts";
 import { renderTasksDocument, TASK_BOARD_ID, TASK_LIST_ID } from "./task-views.ts";
 import { createStartHref } from "./create-start-pages.ts";
 import { layoutContextFor } from "./layout.ts";
@@ -698,7 +698,7 @@ export function renderWorkspaceTaskPage(
     styles: [BOARD_STYLE, HISTORY_STYLE],
     showDone,
     doneCount: content.doneCount,
-    listSort: content.active.sort,
+    listSort: tasksSortValue(content.active),
   });
 }
 

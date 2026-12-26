@@ -304,8 +304,50 @@ export const TASK_STYLE = [
   ".avatar{display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;border-radius:var(--radius-pill);width:var(--space-6);height:var(--space-6);background:var(--info-bg);color:var(--info-text);font-size:var(--size-xs);flex:none;letter-spacing:.02em;font-weight:var(--weight-bold)}",
   ".tasks-table time,.board-column time{font-variant-numeric:tabular-nums}",
   ".phone-label{display:none}",
-  ".sort-direction{display:none}",
-  ".tasks-sort-label{display:none}",
+  // One labelled sorting group stands above the named scroll region: the
+  // label, the three segmented field choices with their icons and selected
+  // treatment, and the native direction picker showing the current arrow and
+  // word plus both absolute choices.
+  ".sort-tools{display:flex;align-items:center;gap:var(--space-3);margin:var(--space-0);padding:var(--space-3) var(--space-4) var(--space-1);min-width:0;font-size:var(--size-sm);font-weight:var(--weight-semibold)}",
+  ".sort-label{color:var(--muted)}",
+  ".field-set{display:flex;gap:var(--space-1);padding:3px;border:1px solid var(--divider);border-radius:var(--radius-control);background:var(--surface-muted);min-width:0;max-width:100%}",
+  ".sort-field{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-2);padding:var(--space-2) var(--space-4);min-height:36px;box-sizing:border-box;border-radius:var(--radius-control);color:var(--muted);text-decoration:none;white-space:nowrap}",
+  ".sort-field .ico{width:17px;height:17px;flex:none}",
+  ".sort-field:hover{color:var(--accent);background:var(--surface)}",
+  ".sort-field:focus-visible{outline:3px solid var(--focus);outline-offset:2px}",
+  ".sort-field[aria-current]{color:var(--surface);background:var(--info-text);box-shadow:0 1px 3px rgba(19,34,84,.18)}",
+  ".sort-field[aria-current]:hover{color:var(--surface);background:var(--info-text)}",
+  ".direction{position:relative;display:inline-flex;align-items:center;color:var(--info-text);min-width:0}",
+  ".direction>summary{display:inline-flex;align-items:center;gap:var(--space-2);min-height:40px;box-sizing:border-box;padding:var(--space-2) var(--space-8);border:1px solid var(--divider);border-radius:var(--radius-control);background:var(--surface);color:var(--info-text);font-weight:var(--weight-semibold);list-style:none;cursor:pointer}",
+  ".direction>summary::-webkit-details-marker{display:none}",
+  ".direction>summary:hover{border-color:var(--accent)}",
+  ".direction>summary:focus-visible{outline:3px solid var(--focus);outline-offset:2px}",
+  ".direction-arrow{width:16px;height:16px;flex:none}",
+  ".direction[data-sort-direction=descending] .direction-arrow{transform:scaleY(-1)}",
+  ".direction .caret{position:absolute;right:var(--space-2);width:15px;height:15px;pointer-events:none}",
+  ".direction-options{position:absolute;top:calc(100% + var(--space-1));left:var(--space-0);z-index:2;display:flex;flex-direction:column;min-width:100%;padding:var(--space-1);background:var(--surface);border:1px solid var(--control-border);border-radius:var(--radius-control);box-shadow:0 6px 18px rgba(19,34,84,.16)}",
+  ".direction-option{display:block;padding:var(--space-2) var(--space-3);border-radius:var(--radius-control);color:var(--text);text-decoration:none;font-weight:var(--weight-semibold);white-space:nowrap}",
+  ".direction-option:hover{background:var(--surface-muted);color:var(--accent)}",
+  ".direction-option:focus-visible{outline:3px solid var(--focus);outline-offset:-2px}",
+  ".direction-option[data-selected]{color:var(--accent)}",
+  // The history table's heading strip is visually clipped at every width: its
+  // semantic headings stay in the document and keep every column association,
+  // while the rows follow the expanded summary directly. The task table clips
+  // its own headings only at phone width.
+  ".tasks-history-table thead{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}",
+  // Phone width: the label and the direction picker share one row above the
+  // three segmented field choices.
+  "@media (max-width:560px){" +
+    ".sort-tools{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:var(--space-1) var(--space-2);padding:var(--space-1) var(--space-3) var(--space-3);border-bottom:1px solid var(--divider)}" +
+    ".field-set{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr) minmax(0,1fr);gap:var(--space-1)}" +
+    ".sort-field{padding:var(--space-2) var(--space-1);gap:6px;min-height:40px;overflow-wrap:anywhere;white-space:normal}" +
+    ".direction>summary{border-color:transparent;padding-right:var(--space-6)}" +
+    ".direction .caret{right:var(--space-0)}" +
+    ".tasks-table thead{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}" +
+    ".tasks-table thead>tr{display:block}" +
+    "}",
+  "@media (max-width:350px){.sort-field .ico{display:none}}",
+  "@media (forced-colors:active){.sort-field[aria-current]{border:2px solid Highlight}}",
   // Phone width: the heading and its bounded artwork share one row, so the
   // text can wrap in place while the illustration keeps its own proportional
   // column, and the composed document's own vertical insets shrink around it.
@@ -327,19 +369,8 @@ export const TASK_STYLE = [
     // The board's own bar would otherwise keep its board padding and phone
     // alignment after this sheet; the composed document sets it compact here.
     "[data-panel=task-board] [data-board-header]{padding:var(--space-1) var(--space-3);margin:var(--space-1) var(--space-0);align-items:center}" +
-    ".tasks-sort-label{display:none}" +
     ".tasks-table{display:block;min-width:0;width:100%;max-width:100%}" +
     ".tasks-table thead,.tasks-table tbody{display:block}" +
-    ".tasks-table thead{padding:var(--space-0) var(--space-3) var(--space-3);margin:var(--space-0) var(--space-0) var(--space-3);border-bottom:1px solid var(--divider)}" +
-    ".tasks-table thead>tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-2) var(--space-2)}" +
-    // Each sort control is one pill: the column's own anchor and, on the active
-    // control, its direction words, in the same bordered box.
-    ".tasks-table thead>tr>th{display:flex;align-items:baseline;gap:var(--space-2);padding:var(--space-1) var(--space-2);background:var(--surface);border:1px solid var(--control-border);border-radius:var(--radius-control);font-size:var(--size-sm)}" +
-    ".tasks-table thead>tr>th a{padding:var(--space-0);border:var(--space-0) solid var(--divider);background:var(--surface);font-weight:var(--weight-semibold);color:var(--muted);gap:var(--space-1)}" +
-    ".tasks-table thead>tr>th a .sort-indicator{display:none}" +
-    ".tasks-table thead>tr>th[aria-sort]{background:var(--surface-muted);border-color:var(--accent)}" +
-    ".tasks-table thead>tr>th[aria-sort] a{background:var(--surface-muted);color:var(--text)}" +
-    ".tasks-sort-label{display:block;margin:var(--space-0);padding:var(--space-3) var(--space-3) var(--space-2);color:var(--muted);font-size:var(--size-xs);font-weight:var(--weight-semibold)}" +
     ".tasks-table tbody{display:block}" +
     ".tasks-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-auto-flow:row;align-items:start;column-gap:var(--space-2);row-gap:var(--space-1);padding:var(--space-3);border-bottom:1px solid var(--divider)}" +
     ".tasks-table td,.tasks-table td:first-child{display:block;padding:var(--space-0);min-width:0;overflow-wrap:anywhere}" +
@@ -349,7 +380,6 @@ export const TASK_STYLE = [
     ".tasks-table td.cell-due{grid-column:1/-1;grid-row:3}" +
     ".tasks-table td.cell-client{grid-column:1/-1;grid-row:4}" +
     ".tasks-table td.cell-owner,.tasks-table td.cell-due,.tasks-table td.cell-client{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:var(--space-1) var(--space-2);padding:var(--space-1) var(--space-0)}" +
-    ".tasks-table .sort-direction{display:inline;margin-left:var(--space-2);padding-left:var(--space-2);border-left:1px solid var(--divider);color:var(--muted);font-size:var(--size-xs);font-weight:var(--weight-semibold)}" +
     ".phone-label{display:inline;color:var(--muted);font-size:var(--size-xs);flex:0 0 auto}" +
     // The symbol stays visible on a phone: a compact 21 px tile holding 17 px
     // artwork, so the shape beside the linked title still differs by status.

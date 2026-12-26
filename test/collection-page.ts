@@ -118,6 +118,8 @@ export interface CollectionObservation {
     | undefined;
   /** Every sort control above the records: what it says, where it goes, whether a person sees it. */
   readonly sortLinks: readonly SortControl[];
+  /** The Tasks group's separate direction picker, or undefined for a family without one. */
+  readonly sortDirection: SortDirection | undefined;
   /** Every row's layout at this width: its tracks, cell placement, first-line pair and fields. */
   readonly rows: readonly RowLayout[];
   /** The Meetings presentation the observed record carries: its grouped title, protected identifiers and date room. */
@@ -181,6 +183,20 @@ export interface SortControl {
   readonly directionShown: boolean;
   /** The `aria-sort` the control's own column header states, or "". */
   readonly sort: string;
+  /** True when this field is the sorting group's currently selected choice. */
+  readonly selected: boolean;
+}
+
+/** The Tasks sorting group's separate direction picker, as a person meets it. */
+export interface SortDirection {
+  /** The word the picker shows for the current direction, such as `Ascending`. */
+  readonly word: string;
+  /** True when the picker's own word paints at this width. */
+  readonly shown: boolean;
+  /** True when the native disclosure is open, so its two choices are shown. */
+  readonly open: boolean;
+  /** The two absolute choices it offers, each with its destination and whether it paints. */
+  readonly options: readonly (CollectionLink & { readonly visible: boolean })[];
 }
 
 /** One labelled field a person reads after the first line of a card. */
@@ -1476,6 +1492,45 @@ export class CollectionPage {
     return found.length === 1 ? found[0] : undefined;
   }
 
+  /**
+   * The Tasks List's own labelled sorting group, read independently of the
+   * plain headings through its semantic controls: the three field choices with
+   * their destinations and which is current, and the native direction picker's
+   * word and its two absolute choices.
+   */
+  observeGroup(): {
+    readonly label: string;
+    readonly fields: readonly { readonly label: string; readonly href: string; readonly current: boolean }[];
+    readonly direction: {
+      readonly word: string;
+      readonly open: boolean;
+      readonly options: readonly { readonly label: string; readonly href: string }[];
+    };
+  } {
+    const group = this.page.withAttr("data-sort-group")[0];
+    assert.ok(group !== undefined, "the Tasks list draws one labelled sorting group");
+    const labelEl = this.page.descendants(group).find((one) => attrOf(one, "id") === attrOf(group, "aria-labelledby"));
+    const picker = this.page.within(group, "data-direction-picker")[0];
+    assert.ok(picker !== undefined, "the group draws one direction picker");
+    const wordEl = this.page.within(picker, "data-direction-value")[0];
+    return {
+      label: visibleText(labelEl),
+      fields: this.page.within(group, "data-sort-field").map((anchor) => ({
+        label: visibleText(anchor),
+        href: anchor.href ?? "",
+        current: attrOf(anchor, "aria-current") === "true",
+      })),
+      direction: {
+        word: visibleText(wordEl),
+        open: picker.attrs.some((entry) => entry.name === "open"),
+        options: this.page.within(picker, "data-direction-option").map((anchor) => ({
+          label: visibleText(anchor),
+          href: anchor.href ?? "",
+        })),
+      },
+    };
+  }
+
   /** The table's own column heading elements, in the order the table draws them. */
   private get headerCells(): readonly PageElement[] {
     const table = this.table;
@@ -1814,20 +1869,64 @@ export class CollectionPage {
             };
           };
           const rowLayouts = Array.from(root.querySelectorAll("[data-record-id]")).map((item) => layoutFor(item as HTMLElement));
-          const sortLinks = (headRow === null ? [] : Array.from(headRow.querySelectorAll("a"))).map((anchor) => {
-            const header = anchor.closest("th");
-            const directionElement = header?.querySelector("[data-sort-direction]") ?? null;
-            const shown = visible(anchor);
-            return {
-              label: text(anchor),
-              href: anchor.getAttribute("href") ?? "",
-              visible: shown,
-              reachable: shown && (anchor as HTMLElement).tabIndex >= 0,
-              direction: directionElement === null ? "" : text(directionElement),
-              directionShown: directionElement !== null && visible(directionElement),
-              sort: header?.getAttribute("aria-sort") ?? "",
-            };
-          });
+          // The Tasks List's own sorting group stands before the scroll region:
+          // its field choices and its native direction picker are read apart
+          // from the plain headings. A family without that group keeps the
+          // header-anchor reader it has always had.
+          const sortGroupEl = root.querySelector("[data-sort-group]") as HTMLElement | null;
+          const pickerEl = sortGroupEl?.querySelector("[data-direction-picker]") ?? null;
+          const pickerValueEl = pickerEl?.querySelector("[data-direction-value]") ?? null;
+          const pickerWord = (pickerValueEl === null ? "" : text(pickerValueEl)).toLowerCase();
+          const pickerShown = pickerEl !== null && visible(pickerEl) && pickerValueEl !== null && visible(pickerValueEl);
+          const headerForField = (field: string): string => {
+            if (table === null) return "";
+            const headers = Array.from(table.querySelectorAll("thead th"));
+            const index = labels.indexOf(field);
+            return index < 0 ? "" : headers[index]?.getAttribute("aria-sort") ?? "";
+          };
+          const fieldAnchors = sortGroupEl === null ? null : Array.from(sortGroupEl.querySelectorAll("a[data-sort-field]"));
+          const sortLinks = fieldAnchors === null
+            ? (headRow === null ? [] : Array.from(headRow.querySelectorAll("a"))).map((anchor) => {
+                const header = anchor.closest("th");
+                const directionElement = header?.querySelector("[data-sort-direction]") ?? null;
+                const shown = visible(anchor);
+                return {
+                  label: text(anchor),
+                  href: anchor.getAttribute("href") ?? "",
+                  visible: shown,
+                  reachable: shown && (anchor as HTMLElement).tabIndex >= 0,
+                  direction: directionElement === null ? "" : text(directionElement),
+                  directionShown: directionElement !== null && visible(directionElement),
+                  selected: false,
+                  sort: header?.getAttribute("aria-sort") ?? "",
+                };
+              })
+            : fieldAnchors.map((anchor) => {
+                const shown = visible(anchor);
+                const selected = anchor.getAttribute("aria-current") === "true";
+                return {
+                  label: text(anchor),
+                  href: anchor.getAttribute("href") ?? "",
+                  visible: shown,
+                  reachable: shown && (anchor as HTMLElement).tabIndex >= 0,
+                  direction: selected ? pickerWord : "",
+                  directionShown: selected && pickerShown,
+                  selected,
+                  sort: headerForField(text(anchor)),
+                };
+              });
+          const sortDirection = pickerEl === null
+            ? undefined
+            : {
+                word: pickerValueEl === null ? "" : text(pickerValueEl),
+                shown: pickerShown,
+                open: (pickerEl as HTMLDetailsElement).open === true,
+                options: Array.from(pickerEl.querySelectorAll("a[data-direction-option]")).map((anchor) => ({
+                  label: text(anchor),
+                  href: anchor.getAttribute("href") ?? "",
+                  visible: visible(anchor),
+                })),
+              };
           let meeting: Record<string, unknown> | undefined;
           const titleCellEl = firstCell;
           const primaryEl = titleCellEl?.querySelector("[data-meeting-primary]") ?? null;
@@ -1922,6 +2021,7 @@ export class CollectionPage {
                       titleCellEl.contains(kindElement),
                   },
             sortLinks,
+            sortDirection,
             rows: rowLayouts.length === 0 && rowEl !== null ? [layoutFor(rowEl)] : rowLayouts,
             meeting,
           };
