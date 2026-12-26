@@ -766,6 +766,52 @@ describe("history preference destinations", () => {
     }
   });
 
+  it("accepts a done date-desc return to /tasks without touching the workspace", async () => {
+    const captured: Captured[] = [];
+    const app = await running({ routes: (store) => captureRoutes(registerRoutes(store), captured) });
+    try {
+      await seed(app.store);
+      const workspace = join(app.directory, "workspace.json");
+      const beforeBytes = readFileSync(workspace);
+      const beforeSnapshot = snapshotJson(app.store.snapshot());
+      const beforeActivity = JSON.stringify(app.store.snapshot().activity);
+      const jar: CookieJar = new Map([["devmesh_show_closed", "1"]]);
+      const reply = await send(app.origin, {
+        method: "POST",
+        path: "/preferences/history",
+        body: "kind=done&value=1&returnTo=%2Ftasks&sort=date-desc",
+        headers: { cookie: cookieHeader(jar) },
+      });
+      assert.equal(reply.status, 303);
+      assert.equal(reply.headers.location, "/tasks?sort=date-desc");
+      assert.equal(reply.headers["cache-control"], "no-store");
+      const cookies = setCookies(reply);
+      assert.equal(cookies.length, 1, "exactly one preference cookie is written");
+      assert.equal(
+        cookies[0],
+        "devmesh_show_done=1; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax",
+      );
+      applySetCookies(jar, cookies);
+
+      captured.length = 0;
+      const followed = await send(app.origin, {
+        method: "GET",
+        path: reply.headers.location as string,
+        headers: { cookie: cookieHeader(jar) },
+      });
+      assert.equal(followed.status, 200);
+      const seen = historyOf(captured);
+      assert.equal(seen.path, "/tasks");
+      assert.equal(seen.hasHistory, true);
+      assert.deepEqual(seen.history, { showDone: true, showClosed: true });
+      assert.deepEqual(readFileSync(workspace), beforeBytes, "workspace.json bytes are unchanged");
+      assert.equal(snapshotJson(app.store.snapshot()), beforeSnapshot, "snapshots are unchanged");
+      assert.equal(JSON.stringify(app.store.snapshot().activity), beforeActivity, "activity is unchanged");
+    } finally {
+      await app.close();
+    }
+  });
+
   it("refuses invalid sorts, empty sorts, wrong sorts for items and non-allowlisted destinations", async () => {
     const app = await running();
     try {
