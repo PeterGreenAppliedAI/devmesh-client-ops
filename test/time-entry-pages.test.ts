@@ -347,7 +347,7 @@ async function openLive(page: BrowserPage, origin: string, path: string): Promis
 async function openRendered(page: BrowserPage, origin: string, body: string, status = 400): Promise<void> {
   await page.route(`${origin}/**`, async (route) => {
     const url = new URL(route.request().url());
-    if (url.pathname === "/new/time-entry") {
+    if (url.pathname === "/new/time-entry" && route.request().method() === "GET") {
       await route.fulfill({ status, contentType: "text/html; charset=utf-8", body });
       return;
     }
@@ -450,6 +450,245 @@ async function readEditor(page: BrowserPage): Promise<BrowserEditorState> {
       rule,
     };
   });
+}
+
+/** The two Engagement messages a refused manual correction shows, verbatim. */
+const ENGAGEMENT_CHOICE_REASON = "Choose an engagement for this client.";
+const ENGAGEMENT_INSTRUCTION = "Choose an engagement for Northwind Advisory.";
+
+/** What the open manual editor shows beside its refused Engagement field. */
+interface BrowserGrouping {
+  readonly action: string;
+  readonly instruction: string;
+  readonly instructionsShown: number;
+  readonly engagementReason: string;
+  readonly engagementReasonCount: number;
+  readonly engagementInvalid: boolean;
+  readonly minutesReason: string | null;
+  readonly reasonGrouped: boolean;
+  readonly instructionGrouped: boolean;
+  readonly reasonFollowsSelector: boolean;
+  readonly instructionFollowsSelector: boolean;
+  readonly reasonBeforeProject: boolean;
+  readonly instructionBeforeProject: boolean;
+  readonly insideViewport: boolean;
+}
+
+/**
+ * The refused manual editor's Engagement guidance as the browser lays it out:
+ * the control's own accessible reason, the client-specific instruction, and
+ * where each sits relative to the selector and the optional Project label.
+ */
+async function readRefusedGrouping(page: BrowserPage): Promise<BrowserGrouping> {
+  const form = page.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+  return await form.evaluate((node) => {
+    const root = node as HTMLFormElement;
+    const words = (element: Element | null): string =>
+      element === null ? "" : ((element as HTMLElement).innerText ?? "").replace(/\s+/g, " ").trim();
+    const visible = (element: Element | null): boolean =>
+      element !== null && (element as HTMLElement).getClientRects().length > 0;
+    const engagement = root.querySelector('[data-placement-select="engagement"]');
+    const project = root.querySelector('[data-placement-select="project"]');
+    if (engagement === null || project === null) throw new Error("the placement selectors are shown");
+    const projectLabel = root.querySelector(`label[for="${project.id}"]`);
+    // The nearest wrapper around Engagement that holds no part of Project is
+    // the field group the two messages are expected to sit inside.
+    let group: Element | null = engagement;
+    while (group.parentElement !== null && !group.parentElement.contains(project)) group = group.parentElement;
+    const reasonOf = (control: Element, field: string): Element | null => {
+      const tokens = (control.getAttribute("aria-describedby") ?? "").split(/\s+/).filter((token) => token !== "");
+      for (const token of tokens) {
+        const target = root.querySelector(`#${CSS.escape(token)}`);
+        if (target !== null && target.getAttribute("data-field-error") === field) return target;
+      }
+      return null;
+    };
+    const minutesControl = root.querySelector('[data-field="minutes"]');
+    const engagementReason = reasonOf(engagement, "engagementId");
+    const minutesReason = minutesControl === null ? null : reasonOf(minutesControl, "minutes");
+    const instruction = root.querySelector("[data-placement-prerequisite]");
+    const wanted = "Choose an engagement for Northwind Advisory.";
+    const shown = root.innerText.split(wanted).length - 1;
+    const groupText = group === null ? "" : ((group as HTMLElement).innerText ?? "");
+    const shownReason = groupText.split("Choose an engagement for this client.").length - 1;
+    const box = (element: Element): DOMRect => element.getBoundingClientRect();
+    const engagementBox = box(engagement);
+    const projectLabelBox = projectLabel === null ? null : box(projectLabel);
+    const reasonBox = engagementReason === null ? null : box(engagementReason);
+    const instructionBox = instruction === null ? null : box(instruction);
+    const instructionShown = visible(instruction);
+    return {
+      action: root.getAttribute("action") ?? "",
+      instruction: instructionShown ? words(instruction) : "",
+      instructionsShown: shown,
+      engagementReason: visible(engagementReason) ? words(engagementReason) : "",
+      engagementReasonCount: shownReason,
+      engagementInvalid: engagement.getAttribute("aria-invalid") === "true",
+      minutesReason: minutesReason === null ? null : words(minutesReason),
+      reasonGrouped: engagementReason !== null && group !== null && group.contains(engagementReason),
+      instructionGrouped: instruction !== null && group !== null && group.contains(instruction),
+      reasonFollowsSelector: reasonBox !== null && reasonBox.top >= engagementBox.bottom - 1,
+      instructionFollowsSelector: instructionShown && instructionBox !== null && instructionBox.top >= engagementBox.bottom - 1,
+      reasonBeforeProject: projectLabelBox !== null && reasonBox !== null && reasonBox.bottom <= projectLabelBox.top + 1,
+      instructionBeforeProject:
+        projectLabelBox !== null && instructionShown && instructionBox !== null && instructionBox.bottom <= projectLabelBox.top + 1,
+      insideViewport:
+        reasonBox !== null &&
+        instructionBox !== null &&
+        [reasonBox, instructionBox].every((one) => one.left >= -0.5 && one.right <= window.innerWidth + 0.5),
+    };
+  });
+}
+
+/** The browser's own reading of a refused editor's Engagement grouping. */
+function assertVisibleGrouping(grouping: BrowserGrouping): void {
+  assert.equal(grouping.engagementReason, ENGAGEMENT_CHOICE_REASON, "the Engagement reason is visible");
+  assert.equal(grouping.engagementInvalid, true, "Engagement is marked invalid in the browser");
+  assert.equal(grouping.instruction, ENGAGEMENT_INSTRUCTION, "the instruction is visible with the client name");
+  assert.equal(grouping.instructionsShown, 1, "the instruction is shown once in the refused editor");
+  assert.equal(grouping.engagementReasonCount, 1, "the Engagement field group shows its reason once");
+  assert.equal(grouping.reasonGrouped, true, "the Engagement reason stays inside Engagement's field group");
+  assert.equal(grouping.instructionGrouped, true, "the instruction stays inside Engagement's field group");
+  assert.equal(grouping.reasonFollowsSelector, true, "the reason sits below the Engagement selector");
+  assert.equal(grouping.instructionFollowsSelector, true, "the instruction sits below the Engagement selector");
+  assert.equal(grouping.reasonBeforeProject, true, "the reason finishes before the Project label");
+  assert.equal(grouping.instructionBeforeProject, true, "the instruction finishes before the Project label");
+  assert.equal(grouping.insideViewport, true, "both messages fit the phone viewport");
+}
+
+/** One control's invalid mark and the visible reason its own aria-describedby names. */
+function controlReason(
+  page: Page,
+  control: PageElement,
+  field: string,
+): { readonly invalid: boolean; readonly reason: string } {
+  const tokens = attrOf(control, "aria-describedby").split(/\s+/).filter((token) => token !== "");
+  assert.ok(tokens.length > 0, `${field} carries an accessible description`);
+  const targets = tokens.map((token) => page.byId(token));
+  assert.ok(
+    targets.every((target) => target !== undefined),
+    `every ${field} description token resolves to a rendered element`,
+  );
+  for (const target of targets) {
+    assert.equal(attrOf(target, "data-field-error"), field, `the description names the ${field} reason`);
+  }
+  return {
+    invalid: attrOf(control, "aria-invalid") === "true",
+    reason: targets.map((target) => visibleText(target)).join(" "),
+  };
+}
+
+/** True when a message shares a wrapper with its control and never with the next field. */
+function groupedWith(
+  page: Page,
+  message: PageElement,
+  control: PageElement,
+  outsider: PageElement,
+): boolean {
+  return message.ancestors.some(
+    (ancestor) => page.descendants(ancestor).includes(control) && !page.descendants(ancestor).includes(outsider),
+  );
+}
+
+/**
+ * The refused manual editor's Engagement grouping as parsed from its 400 body:
+ * the retained details, the accessible reasons and the reading order of the
+ * client-specific instruction and the Engagement reason before optional Project.
+ */
+function assertGroupedRefusal(
+  body: string,
+  expected: { readonly minutes: string; readonly minutesReason: boolean },
+): { readonly selected: Readonly<Record<string, string>>; readonly labels: Readonly<Record<string, string>> } {
+  const page = new Page(body);
+  const scope = editorScope(page, "manual");
+  assert.equal(attrOf(scope, "action"), "/new/time-entry", "the refused form keeps its own POST target");
+  const editor = readMarkupEditor(page, scope);
+  assert.equal(editor.selected.clientId, "client-1", "the refused client is retained");
+  assert.equal(editor.labels.client, "Northwind Advisory", "Client names the submitted client");
+  assert.equal(editor.selected.engagementId, "", "Engagement keeps the empty choice");
+  assert.equal(editor.labels.engagement, "Choose an engagement", "Engagement shows its empty choice");
+  assert.equal(editor.selected.projectId, "", "Project starts Unassigned");
+  assert.equal(editor.labels.project, "Unassigned", "Project keeps Unassigned");
+  assert.equal(namedControl(page, scope, "minutes").value, expected.minutes, "the submitted minutes are retained");
+  assert.equal(editor.labels.kind, "Prep", "Kind is retained");
+  assert.equal(editor.labels.type, "Billable", "Type is retained");
+  assert.equal(namedControl(page, scope, "description").value, "Planning", "the description is retained");
+  assert.equal(namedControl(page, scope, "rate").value, "", "the rate stays blank");
+
+  const engagement = page.descendants(scope).find((element) => attrOf(element, "data-placement-select") === "engagement");
+  const project = page.descendants(scope).find((element) => attrOf(element, "data-placement-select") === "project");
+  assert.ok(engagement !== undefined && project !== undefined, "the refusal shows both placement selectors");
+  const projectLabel = page
+    .descendants(scope)
+    .find((element) => element.tag === "label" && attrOf(element, "for") === project.id);
+  assert.ok(projectLabel !== undefined, "the refusal labels Project");
+  assert.equal(visibleText(projectLabel), "Project (optional)", "Project is labelled optional");
+
+  const engagementCheck = controlReason(page, engagement, "engagementId");
+  assert.equal(engagementCheck.invalid, true, "Engagement is marked invalid");
+  assert.equal(engagementCheck.reason, ENGAGEMENT_CHOICE_REASON, "Engagement's own reason is its accessible description");
+  const engagementReason = page
+    .descendants(scope)
+    .find((element) => attrOf(element, "data-field-error") === "engagementId");
+  assert.ok(engagementReason !== undefined, "the refusal renders the Engagement reason");
+  if (expected.minutesReason) {
+    const minutes = page.descendants(scope).find((element) => attrOf(element, "data-field") === "minutes");
+    assert.ok(minutes !== undefined, "the editor shows a Minutes control");
+    const minutesCheck = controlReason(page, minutes, "minutes");
+    assert.equal(minutesCheck.invalid, true, "Minutes is marked invalid");
+    assert.equal(minutesCheck.reason, "minutes must be a whole number of at least 1.", "Minutes carries its own reason");
+  }
+
+  const instruction = page
+    .descendants(scope)
+    .find((element) => element.attrs.some((entry) => entry.name === "data-placement-prerequisite"));
+  assert.ok(instruction !== undefined, "the refusal keeps the engagement instruction");
+  const shownPrompts = page
+    .descendants(instruction)
+    .filter((element) =>
+      element.attrs.some((entry) => entry.name === "data-prereq-for" || entry.name === "data-prereq-empty"),
+    );
+  const visiblePrompts = shownPrompts.filter(
+    (element) => !element.attrs.some((entry) => entry.name === "hidden"),
+  );
+  assert.equal(visiblePrompts.length, 1, "exactly one instruction is visible");
+  assert.equal(visibleText(visiblePrompts[0]), ENGAGEMENT_INSTRUCTION, "the visible instruction names the submitted client");
+  assert.equal(
+    occurrences(visibleText(scope), ENGAGEMENT_INSTRUCTION),
+    1,
+    "the instruction is shown once across the refused editor",
+  );
+  assert.equal(groupedWith(page, engagementReason, engagement, projectLabel), true, "the reason shares Engagement's field group");
+  assert.equal(groupedWith(page, instruction, engagement, projectLabel), true, "the instruction shares Engagement's field group");
+  const order = page.elements;
+  for (const message of [engagementReason, instruction]) {
+    assert.ok(order.indexOf(engagement) < order.indexOf(message), "the guidance follows the Engagement selector");
+    assert.ok(order.indexOf(message) < order.indexOf(projectLabel), "the guidance precedes Project (optional)");
+  }
+  return editor;
+}
+
+/** The manual editor's placement and field labels as parsed from a response body. */
+function readMarkupEditor(page: Page, scope: PageElement): {
+  readonly selected: Readonly<Record<string, string>>;
+  readonly labels: Readonly<Record<string, string>>;
+} {
+  const selected: Record<string, string> = {};
+  const labels: Record<string, string> = {};
+  for (const key of ["client", "engagement", "project"]) {
+    const choice = placementChoice(page, scope, key);
+    selected[`${key}Id`] = choice.value;
+    labels[key] = choice.label;
+  }
+  for (const field of ["kind", "type"]) {
+    const control = page.descendants(scope).find((element) => attrOf(element, "data-field") === field);
+    assert.ok(control !== undefined, `the editor shows a ${field} control`);
+    const chosen = page
+      .descendants(control)
+      .find((element) => element.attrs.some((entry) => entry.name === "selected"));
+    labels[field] = visibleText(chosen);
+  }
+  return { selected, labels };
 }
 
 /**
@@ -680,11 +919,15 @@ async function seedReplacementSite(seeded: Store): Promise<void> {
  * every control, option and submitter is the browser's own successful-control
  * behavior rather than the page script's.
  */
-async function withScriptlessPage<T>(callback: (page: BrowserPage) => Promise<T> | T): Promise<T> {
+async function withScriptlessPage<T>(
+  callback: (page: BrowserPage) => Promise<T> | T,
+  options: { readonly width?: number; readonly theme?: "light" | "dark" } = {},
+): Promise<T> {
   const browser = await launchChromium();
   const context = await browser.newContext({
     javaScriptEnabled: false,
-    viewport: { width: 1366, height: VIEWPORT_HEIGHT },
+    viewport: { width: options.width ?? 1366, height: VIEWPORT_HEIGHT },
+    ...(options.theme === undefined ? {} : { colorScheme: options.theme }),
   });
   try {
     const page = await context.newPage();
@@ -2868,6 +3111,182 @@ describe("manual time-entry corrections", () => {
       assert.equal(entry.projectId, replacement === "" ? undefined : replacement);
     }
     assert.equal((store.snapshot().timeEntries ?? []).length, 0, "no unresolved conflict writes an entry");
+  });
+
+  it("groups Engagement guidance on a refused confirmation and saves the correction", async () => {
+    const { store, base } = await startApp({ seed: seedRetainerSite });
+    assert.equal(ledgerOf(store), "[]", "the retainer ledger starts empty");
+    let refusedBody = "";
+    await withDetachedPage({ width: 390, theme: "light" }, async (page) => {
+      await page.goto(`${base}/new/time-entry`, { waitUntil: "load" });
+      const form = page.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      assert.equal(await form.locator('[data-placement-select="client"]').inputValue(), "client-1", "Client starts at Northwind Advisory");
+      assert.equal(await form.locator('[data-placement-select="engagement"]').inputValue(), "", "Engagement starts empty");
+      assert.equal(await form.locator('[data-placement-select="project"]').inputValue(), "", "Project starts Unassigned");
+      await form.locator('[data-field="date"]').fill("2026-12-18");
+      await form.locator('[data-field="minutes"]').fill("0");
+      await form.locator('[data-field="kind"]').selectOption("prep");
+      await form.locator('[data-field="type"]').selectOption("billable");
+      await form.locator('[data-field="description"]').fill("Planning");
+      assert.equal(await form.locator("[data-rate-input]").inputValue(), "", "the rate stays blank");
+      const navigation = page.waitForNavigation({ waitUntil: "load" });
+      navigation.catch(() => undefined);
+      const response = page.waitForResponse(
+        (candidate) =>
+          candidate.url() === new URL("/new/time-entry", base).href && candidate.request().method() === "POST",
+      );
+      const [reply] = await Promise.all([
+        response,
+        navigation,
+        form.locator('button[name="action"][value="confirm"]').click(),
+      ]);
+      assert.equal(reply.status(), 400, "the empty Engagement confirmation is refused");
+      refusedBody = await reply.text();
+    });
+    assertGroupedRefusal(refusedBody, { minutes: "0", minutesReason: true });
+    assert.equal(ledgerOf(store), "[]", "the refused confirmation writes nothing");
+
+    const live = await withDetachedPage({ width: 390, theme: "light" }, async (page) => {
+      await openRendered(page, base, refusedBody);
+      const editor = await readEditor(page);
+      assert.equal(editor.minutes, "0", "the refund retains the zero minutes in the served form");
+      assert.equal(editor.engagementReason, ENGAGEMENT_CHOICE_REASON, "Engagement's own reason is read from its described control");
+      const grouping = await readRefusedGrouping(page);
+      return { editor, grouping };
+    });
+    assert.equal(live.editor.action, "/new/time-entry");
+    assert.deepEqual(live.editor.selected, { client: "client-1", engagement: "", project: "" });
+    assert.equal(live.editor.labels.engagement, "Choose an engagement");
+    assert.equal(live.editor.labels.project, "Unassigned");
+    assert.equal(live.editor.minutes, "0");
+    assert.equal(live.editor.rate, "", "the blank rate survives initialization");
+    assertVisibleGrouping(live.grouping);
+    assert.equal(live.grouping.minutesReason, "minutes must be a whole number of at least 1.", "Minutes keeps its own reason");
+    assert.equal(ledgerOf(store), "[]", "the grouped refusal writes nothing");
+
+    await withDetachedPage({ width: 390, theme: "light" }, async (page) => {
+      await page.route(`${base}/**`, async (route) => {
+        const url = new URL(route.request().url());
+        if (url.pathname === "/new/time-entry" && route.request().method() === "GET") {
+          await route.fulfill({ status: 400, contentType: "text/html; charset=utf-8", body: refusedBody });
+          return;
+        }
+        if (url.pathname === UI_STYLESHEET_PATH) {
+          await route.fulfill({ status: 200, contentType: "text/css; charset=utf-8", body: UI_STYLE });
+          return;
+        }
+        await route.continue();
+      });
+      await page.goto(`${base}/new/time-entry`, { waitUntil: "load" });
+      const form = page.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
+      await form.locator('[data-field="minutes"]').fill("30");
+      assert.equal(await form.locator('[data-field="date"]').inputValue(), "2026-12-18", "the date is still retained");
+      assert.equal(await form.locator('[data-field="kind"]').inputValue(), "prep", "Kind is still retained");
+      assert.equal(await form.locator('[data-field="type"]').inputValue(), "billable", "Type is still retained");
+      assert.equal(await form.locator('[data-field="description"]').inputValue(), "Planning", "the description is still retained");
+      assert.equal(await form.locator("[data-rate-input]").inputValue(), "", "the rate is still blank");
+      assert.equal(await form.locator('[data-placement-select="project"]').inputValue(), "", "Project stays Unassigned");
+      await Promise.all([
+        page.waitForURL((url) => new URL(url).pathname === "/time", { timeout: 15000 }),
+        form.locator('button[name="action"][value="confirm"]').click(),
+      ]);
+    });
+    const entry = onlyEntry(store);
+    assert.equal(entry.clientId, "client-1", "the entry belongs to Northwind Advisory");
+    assert.equal(entry.engagementId, "engagement-1", "the entry belongs to Spring Planning Review");
+    assert.equal(entry.projectId, undefined, "the entry carries no project");
+    assert.equal(entry.state, "confirmed", "the entry is confirmed");
+    assert.equal(entry.minutes, 30, "the corrected 30 minutes are stored");
+    assert.equal(entry.date, "2026-12-18", "the submitted date is stored");
+    assert.equal(entry.kind, "prep", "the submitted kind is stored");
+    assert.equal(entry.type, "billable", "the submitted type is stored");
+    assert.equal(entry.description, "Planning", "the submitted description is stored");
+  });
+
+  it("groups Engagement guidance across scriptless draft refusals and saves the correction", async () => {
+    const { store, base } = await startApp({ seed: seedRetainerSite });
+    assert.equal(ledgerOf(store), "[]", "the retainer ledger starts empty");
+    const draftPost = new URL("/new/time-entry", base).href;
+    const submitDraft = async (page: BrowserPage) => {
+      const navigation = page.waitForNavigation({ waitUntil: "load" });
+      navigation.catch(() => undefined);
+      const response = page.waitForResponse(
+        (candidate) => candidate.url() === draftPost && candidate.request().method() === "POST",
+      );
+      const form = page.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      const [reply] = await Promise.all([
+        response,
+        navigation,
+        form.locator('button[name="action"][value="draft"]').click(),
+      ]);
+      return {
+        status: reply.status(),
+        body: await reply.text(),
+        posted: Object.fromEntries(new URLSearchParams(reply.request().postData() ?? "")),
+      };
+    };
+    await withScriptlessPage(
+      async (page) => {
+        await page.goto(`${base}/new/time-entry`, { waitUntil: "load" });
+        const form = page.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+        assert.equal(await form.locator('[data-placement-select="client"]').inputValue(), "client-1", "Client starts at Northwind Advisory");
+        assert.equal(await form.locator('[data-placement-select="engagement"]').inputValue(), "", "Engagement starts empty");
+        assert.equal(await form.locator('[data-placement-select="project"]').inputValue(), "", "Project starts Unassigned");
+        await form.locator('[data-field="date"]').fill("2026-12-18");
+        await form.locator('[data-field="minutes"]').fill("30");
+        await form.locator('[data-field="kind"]').selectOption("prep");
+        await form.locator('[data-field="type"]').selectOption("billable");
+        await form.locator('[data-field="description"]').fill("Planning");
+        assert.equal(await form.locator("[data-rate-input]").inputValue(), "", "the rate stays blank");
+
+        const first = await submitDraft(page);
+        assert.equal(first.posted["action"], "draft", "Save draft submits the draft action without the page script");
+        assert.equal(first.status, 400, "the empty Engagement draft is refused");
+        assertGroupedRefusal(first.body, { minutes: "30", minutesReason: false });
+        assert.equal(
+          (await readEditor(page)).engagementReason,
+          ENGAGEMENT_CHOICE_REASON,
+          "the scriptless form keeps Engagement's accessible reason",
+        );
+        assertVisibleGrouping(await readRefusedGrouping(page));
+        assert.equal(ledgerOf(store), "[]", "the first draft refusal writes nothing");
+
+        const second = await submitDraft(page);
+        assert.equal(second.posted["action"], "draft", "the unchanged retry still asks for a draft");
+        assert.equal(second.posted["engagementId"], "", "the retry submits the empty Engagement unchanged");
+        assert.equal(second.posted["minutes"], "30", "the retry submits the same 30 minutes unchanged");
+        assert.equal(second.posted["description"], "Planning", "the retry submits the same description unchanged");
+        assert.equal(second.status, 400, "the unchanged draft retry is refused again");
+        assertGroupedRefusal(second.body, { minutes: "30", minutesReason: false });
+        const retried = await readEditor(page);
+        assert.deepEqual(retried.selected, { client: "client-1", engagement: "", project: "" }, "the second correction keeps the submitted placement");
+        assert.equal(retried.labels.client, "Northwind Advisory");
+        assert.equal(retried.minutes, "30", "the second correction keeps the 30 minutes");
+        assert.equal(retried.rate, "", "the second correction keeps the blank rate");
+        assertVisibleGrouping(await readRefusedGrouping(page));
+        assert.equal(ledgerOf(store), "[]", "the second draft refusal writes nothing");
+
+        const returned = page.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+        await returned.locator('[data-placement-select="engagement"]').selectOption("engagement-2");
+        assert.equal(await returned.locator('[data-placement-select="project"]').inputValue(), "", "Project stays Unassigned");
+        await Promise.all([
+          page.waitForURL((url) => new URL(url).pathname === "/time", { timeout: 15000 }),
+          returned.locator('button[name="action"][value="draft"]').click(),
+        ]);
+      },
+      { width: 390, theme: "light" },
+    );
+    const entry = onlyEntry(store);
+    assert.equal(entry.clientId, "client-1", "the entry belongs to Northwind Advisory");
+    assert.equal(entry.engagementId, "engagement-2", "the entry belongs to Annual Advisory Retainer");
+    assert.equal(entry.projectId, undefined, "the entry carries no project");
+    assert.equal(entry.state, "draft", "the entry is a draft");
+    assert.equal(entry.minutes, 30, "the 30 minutes are stored");
+    assert.equal(entry.date, "2026-12-18", "the submitted date is stored");
+    assert.equal(entry.kind, "prep", "the submitted kind is stored");
+    assert.equal(entry.type, "billable", "the submitted type is stored");
+    assert.equal(entry.description, "Planning", "the submitted description is stored");
   });
 });
 
