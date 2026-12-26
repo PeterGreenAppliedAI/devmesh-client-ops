@@ -55,6 +55,9 @@ const COLLECTION_SORTS: Readonly<Record<CollectionPath, readonly string[]>> = Ob
   "/items": Object.freeze(["title", "client"]),
 });
 
+/** The descending Tasks sorts a `Show done` submission may return to `/tasks` with. */
+const DONE_DESCENDING_SORTS: readonly string[] = Object.freeze(["title-desc"]);
+
 /** The id grammar the existing internal redirect patterns already accept. */
 const ID_GRAMMAR = /^[A-Za-z0-9_-]+$/;
 
@@ -192,7 +195,10 @@ export function historyPreference(
   if (path === "/tasks" || path === "/items") {
     const sort = form.sort;
     if (sort !== undefined) {
-      if (!COLLECTION_SORTS[path].includes(sort)) return HISTORY_PREFERENCE_FAILURE;
+      const allowed =
+        COLLECTION_SORTS[path].includes(sort) ||
+        (kind === "done" && path === "/tasks" && DONE_DESCENDING_SORTS.includes(sort));
+      if (!allowed) return HISTORY_PREFERENCE_FAILURE;
       location = `${path}?sort=${sort}`;
     }
   }

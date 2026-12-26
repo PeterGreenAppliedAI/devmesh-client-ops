@@ -302,6 +302,76 @@ describe("history preferences", () => {
   });
 
   // -------------------------------------------------------------------------
+  // D1: a descending Tasks sort survives correcting only the submitted value
+  // -------------------------------------------------------------------------
+
+  it("D1: a bad value beside a descending sort is refused, and correcting only the value keeps the descending sort", async () => {
+    const captured: Captured[] = [];
+    const app = await running({ routes: (store) => captureRoutes(registerRoutes(store), captured) });
+    try {
+      await seed(app.store);
+      const jar: CookieJar = new Map([
+        ["devmesh_show_done", "0"],
+        ["devmesh_show_closed", "1"],
+      ]);
+      const refused = await send(app.origin, {
+        method: "POST",
+        path: "/preferences/history",
+        body: "kind=done&value=2&returnTo=%2Ftasks&sort=title-desc",
+        headers: { cookie: cookieHeader(jar) },
+      });
+      assert.equal(refused.status, 400);
+      assert.match(refused.body, /Choose a valid history preference\./);
+      assert.equal(refused.headers.location, undefined, "a refused submission redirects nowhere");
+      assert.equal(setCookies(refused).length, 0, "a refused submission writes no cookie");
+      assert.equal(refused.headers["cache-control"], "no-store");
+
+      captured.length = 0;
+      const before = await send(app.origin, {
+        method: "GET",
+        path: "/tasks",
+        headers: { cookie: cookieHeader(jar) },
+      });
+      assert.equal(before.status, 200);
+      const seenBefore = historyOf(captured);
+      assert.equal(seenBefore.path, "/tasks");
+      assert.equal(seenBefore.hasHistory, true);
+      assert.deepEqual(seenBefore.history, { showDone: false, showClosed: true });
+
+      const corrected = await send(app.origin, {
+        method: "POST",
+        path: "/preferences/history",
+        body: "kind=done&value=1&returnTo=%2Ftasks&sort=title-desc",
+        headers: { cookie: cookieHeader(jar) },
+      });
+      assert.equal(corrected.status, 303);
+      assert.equal(corrected.headers.location, "/tasks?sort=title-desc");
+      assert.equal(corrected.headers["cache-control"], "no-store");
+      const cookies = setCookies(corrected);
+      assert.equal(cookies.length, 1, "exactly one preference cookie is written");
+      assert.equal(
+        cookies[0],
+        "devmesh_show_done=1; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax",
+      );
+      applySetCookies(jar, cookies);
+
+      captured.length = 0;
+      const followed = await send(app.origin, {
+        method: "GET",
+        path: corrected.headers.location as string,
+        headers: { cookie: cookieHeader(jar) },
+      });
+      assert.equal(followed.status, 200);
+      const seen = historyOf(captured);
+      assert.equal(seen.path, "/tasks");
+      assert.equal(seen.hasHistory, true);
+      assert.deepEqual(seen.history, { showDone: true, showClosed: true });
+    } finally {
+      await app.close();
+    }
+  });
+
+  // -------------------------------------------------------------------------
   // D2: independent cookies, replacing only the submitted choice
   // -------------------------------------------------------------------------
 
