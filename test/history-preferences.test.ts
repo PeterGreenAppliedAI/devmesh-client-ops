@@ -663,6 +663,34 @@ describe("history preference destinations", () => {
       await app.close();
     }
   });
+
+  it("refuses descending sorts for Work items, for Show closed and for Tasks destinations carrying a query", async () => {
+    const app = await running();
+    try {
+      await seed(app.store);
+      const descending = ["title-desc", "date-desc", "client-desc"];
+      const invalidBodies: string[] = [];
+      for (const sort of descending) {
+        for (const kind of ["done", "closed"]) {
+          invalidBodies.push(`kind=${kind}&value=1&returnTo=%2Fitems&sort=${sort}`);
+        }
+        invalidBodies.push(`kind=closed&value=1&returnTo=%2Ftasks&sort=${sort}`);
+      }
+      // A destination that already carries an encoded query is still refused
+      // even beside a descending sort the kind=done Tasks branch would accept.
+      invalidBodies.push("kind=done&value=1&returnTo=%2Ftasks%3Fsort%3Dclient&sort=title-desc");
+      for (const body of invalidBodies) {
+        const reply = await send(app.origin, { method: "POST", path: "/preferences/history", body });
+        assert.equal(reply.status, 400, `${body} is refused`);
+        assert.match(reply.body, /Choose a valid history preference\./);
+        assert.equal(reply.headers.location, undefined, `${body} sets no Location`);
+        assert.equal(setCookies(reply).length, 0, `${body} writes no cookie`);
+        assert.equal(reply.headers["cache-control"], "no-store");
+      }
+    } finally {
+      await app.close();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
