@@ -24,6 +24,7 @@ import {
 } from "./html.ts";
 import { currentInstant, layoutContextFor, layoutContextForFormError } from "./layout.ts";
 import { MissingRecordError } from "./model.ts";
+import { INVOICE_REVIEW_CHANGED } from "./invoice-memo.ts";
 import { isEffectivelyArchived } from "./archive.ts";
 import {
   defaultInvoicePeriod,
@@ -31,6 +32,7 @@ import {
   invoicePrefixOf,
   openingReviewState,
   refusedReviewState,
+  type ReviewState,
   renderInvoicePeriodForm,
   renderInvoicePreviewFromContext,
   renderInvoiceReviewArea,
@@ -633,10 +635,59 @@ function unpricedEditors(
 }
 
 /**
- * The corrected period form a refused preview or stale mark returns to, plus
- * the editor requirement of the rendered composition. A refused mark stays the
- * period form alone and needs no editor; a refused preview tells the page
- * whether the unpriced-entry selection supplied compact editors.
+ * The guidance the two unreviewed review cards show beside a refused invoice
+ * submission. A prefix-less workspace keeps the setup instruction; a suffix
+ * refusal asks for the suffix, a From or To refusal keeps the period wording,
+ * an unpriced preview explains the listed entry's hourly rate and a stale mark
+ * asks for an updated preview. Anything else directs the person to the
+ * displayed correction without diagnosing a date the submission never named.
+ */
+function refusedInvoiceGuidance(
+  snapshot: Snapshot,
+  error: FormError,
+  matched: TimeMatch,
+  hasUnpricedEditors: boolean,
+): ReviewState {
+  if (invoicePrefixOf(snapshot) === "") return setupReviewState();
+  const fields = error.fieldErrors.map((fieldError) => fieldError.field);
+  if (matched.pattern === "/time/invoice-memo/mark") {
+    if (error.message === INVOICE_REVIEW_CHANGED) {
+      return {
+        kind: "unreviewed",
+        memoGuidance: "Time entries changed since this preview. Update the preview to build the memo from the current entries.",
+        totalGuidance: "The total follows a successful preview. Update the preview to refresh the hours, amount and client subtotals.",
+      };
+    }
+    return {
+      kind: "unreviewed",
+      memoGuidance: "Follow the displayed correction above and update the preview to build the memo.",
+      totalGuidance: "The total follows a successful preview. Follow the displayed correction above and update the preview.",
+    };
+  }
+  if (fields.includes("suffix")) return openingReviewState();
+  if (fields.includes("from") || fields.includes("to")) return refusedReviewState(true);
+  if (hasUnpricedEditors) {
+    return {
+      kind: "unreviewed",
+      memoGuidance:
+        "Time entries without a rate cannot be invoiced. Open the listed entry, enter and save its hourly rate, then update the preview again.",
+      totalGuidance: "The total follows a successful preview. Update the preview once every listed entry has an hourly rate.",
+    };
+  }
+  return {
+    kind: "unreviewed",
+    memoGuidance: "Follow the displayed correction above and update the preview to build the memo.",
+    totalGuidance: "The total follows a successful preview. Follow the displayed correction above and update the preview.",
+  };
+}
+
+/**
+ * The corrected invoice composition a refused preview or refused mark returns
+ * to: the restored period form followed by one unreviewed review area, with the
+ * refusal's guidance chosen from the correction it named. A refused preview
+ * appends the compact rate editors of its unpriced entries and tells the page
+ * whether the trusted `timeEditor` script must drive them; a refused mark
+ * carries no editor.
  */
 function correctedInvoiceForm(
   snapshot: Snapshot,
@@ -654,12 +705,17 @@ function correctedInvoiceForm(
     summary: error.message,
   };
   const period = renderInvoicePeriodForm(input);
-  if (matched.pattern !== "/time/invoice-memo/preview") return { body: period, editor: false };
-  const review = renderInvoiceReviewArea(input, refusedReviewState(invoicePrefixOf(snapshot) !== ""));
   const defaults = defaultInvoicePeriod(snapshot, now);
   const from = error.values.from ?? defaults.from;
   const to = error.values.to ?? defaults.to;
-  const unpriced = unpricedEditors(snapshot, now, from, to, prefix);
+  const unpriced =
+    matched.pattern === "/time/invoice-memo/preview"
+      ? unpricedEditors(snapshot, now, from, to, prefix)
+      : { body: "", editor: false };
+  const review = renderInvoiceReviewArea(
+    input,
+    refusedInvoiceGuidance(snapshot, error, matched, unpriced.editor),
+  );
   return { body: period + review + unpriced.body, editor: unpriced.editor };
 }
 

@@ -765,6 +765,75 @@ describe("registered invoice memo pages", () => {
     assert.equal(page.withAttr("data-invoice-confirm").length, 0, "no confirmation form is generated on opening");
   });
 
+  it("refuses a blank suffix with suffix guidance while keeping the valid dates", async () => {
+    const { store, base, dir } = await startApp();
+    const refused = await send(base, {
+      method: "POST",
+      path: "/time/invoice-memo/preview",
+      form: { suffix: "", from: "2026-12-14", to: "2026-12-18" },
+    });
+    assert.equal(refused.status, 400, "a blank suffix refuses the preview for correction");
+    const page = new Page(refused.body);
+    const period = scopedForm(refused.body, "data-invoice-period");
+    assert.equal(period.action, "/time/invoice-memo/preview");
+    assert.equal(period.submitLabel, "Update preview");
+    assert.equal(period.value("suffix"), "", "the blank suffix stays an editable blank");
+    assert.equal(period.value("from"), "2026-12-14", "the valid From date is restored");
+    assert.equal(period.value("to"), "2026-12-18", "the valid To date is restored");
+    const suffix = period.controlLabeled("Invoice suffix");
+    assert.ok(suffix !== undefined, "the invoice suffix control keeps its label");
+    assert.equal(suffix.value, "", "the suffix control is editable and blank");
+    assert.equal(suffix.invalid, true, "the suffix control is marked invalid");
+    assert.equal(suffix.inlineErrors.length, 1, "the suffix control carries one associated correction");
+    assert.match(suffix.inlineErrors[0], /invoice suffix must be nonblank/u);
+    assert.equal(period.control("from")?.invalid, false, "the valid From date is not challenged");
+    assert.equal(period.control("to")?.invalid, false, "the valid To date is not challenged");
+    assert.equal(page.having("role", "alert").length, 1, "the original alert heads the correction");
+
+    // Both unreviewed cards: the memo names the suffix step, the total stays
+    // neutral, marking is refused and no reviewed output is shown.
+    const memoCards = page.withAttr("data-invoice-memo");
+    const totalCards = page.withAttr("data-invoice-total");
+    assert.equal(memoCards.length, 1, "one Memo preview card stands beside the correction");
+    assert.equal(totalCards.length, 1, "one Invoice total card stands beside the correction");
+    assert.equal(page.withAttr("data-invoice-unreviewed").length, 2, "both cards are unreviewed");
+    const memoGuidance = visibleText(page.withAttr("data-invoice-memo-guidance")[0]);
+    assert.match(memoGuidance, /suffix/u, "the memo guidance names the suffix correction");
+    assert.match(memoGuidance, /preview/u, "the memo guidance asks for an updated preview");
+    assert.equal(/period/u.test(memoGuidance), false, "the memo guidance does not diagnose the valid period");
+    const totalGuidance = visibleText(page.withAttr("data-invoice-total-guidance")[0]);
+    assert.match(totalGuidance, /follows a successful preview/u);
+    assert.equal(/period/u.test(totalGuidance), false, "the total guidance does not diagnose the valid period");
+    assert.equal(page.within(totalCards[0], "disabled").length, 1, "marking stays disabled on refusal");
+    assert.equal(visibleText(page.within(totalCards[0], "disabled")[0]), "Mark entries invoiced");
+    assert.equal(page.withAttr("data-invoice-mark-trigger").length, 0);
+    assert.equal(page.withAttr("data-invoice-memo-text").length, 0, "no reviewed memo text appears");
+    assert.equal(page.withAttr("data-invoice-amount").length, 0, "no calculated amount appears");
+    assert.equal(page.withAttr("data-invoice-confirm").length, 0, "no confirmation form appears");
+    assert.deepEqual(
+      storedTimeEntries(dir).map((entry) => entry["invoiceNumber"]),
+      ["", ""],
+      "the refusal leaves every invoice number empty",
+    );
+
+    // Retrying the restored form's own values with the suffix entered reviews.
+    const retry = await send(base, {
+      method: "POST",
+      path: period.action,
+      form: { ...period.values, suffix: "012" },
+    });
+    assert.equal(retry.status, 200, "entering the suffix alone previews the selection");
+    const reviewed = new Page(retry.body);
+    assert.equal(reviewed.withAttr("data-invoice-review").length, 1);
+    assert.match(
+      exactText(reviewed.withAttr("data-invoice-memo-text")[0]),
+      /^Invoice DEMO-012, period 12\/14 to 12\/18$/mu,
+    );
+    assert.equal(visibleText(reviewed.withAttr("data-invoice-amount")[0]), "$175");
+    assert.equal(reviewed.withAttr("data-invoice-mark-trigger").length, 1, "marking is available again");
+    assert.equal(storedEntry(store, "time-1").invoiceNumber, "", "previewing still writes nothing");
+  });
+
   it("renders a populated reviewed preview with ordered memo, subtotals and mark confirmation", async () => {
     const { store, base, dir } = await startExampleApp();
     const snapshotBefore = store.snapshot();
@@ -848,6 +917,183 @@ describe("registered invoice memo pages", () => {
     // Previewing writes nothing.
     assert.deepEqual(store.snapshot(), snapshotBefore);
     assert.equal(workspaceBytes(dir), bytesBefore);
+  });
+
+  it("names the actual correction in the cards for unrelated, period and setup refusals", async () => {
+    const { base } = await startApp();
+
+    // An unsupported control is an unrelated refusal: the alert stays and
+    // neither card diagnoses a date problem.
+    const unsupported = await send(base, {
+      method: "POST",
+      path: "/time/invoice-memo/preview",
+      form: { suffix: "12", from: "2026-12-14", to: "2026-12-18", note: "unexpected" },
+    });
+    assert.equal(unsupported.status, 400);
+    const unsupportedPage = new Page(unsupported.body);
+    assert.equal(unsupportedPage.having("role", "alert").length, 1, "the original alert stays visible");
+    assert.match(alertText(unsupported.body), /unsupported field/u);
+    const unrelatedMemo = visibleText(unsupportedPage.withAttr("data-invoice-memo-guidance")[0]);
+    assert.match(unrelatedMemo, /displayed correction above/u, "the memo card points at the displayed correction");
+    assert.match(unrelatedMemo, /update the preview/u);
+    assert.equal(/\bperiod\b|\bdate\b/iu.test(unrelatedMemo), false, "the memo card diagnoses no date problem");
+    const unrelatedTotal = visibleText(unsupportedPage.withAttr("data-invoice-total-guidance")[0]);
+    assert.match(unrelatedTotal, /follows a successful preview/u);
+    assert.equal(/\bperiod\b|\bdate\b/iu.test(unrelatedTotal), false, "the total card diagnoses no date problem");
+    assert.equal(unsupportedPage.withAttr("data-invoice-unreviewed").length, 2, "both cards stay unreviewed");
+    assert.equal(unsupportedPage.within(unsupportedPage.withAttr("data-invoice-total")[0], "disabled").length, 1);
+
+    // Reversed dates and a missing To keep the period guidance on both cards.
+    for (const form of [
+      { suffix: "12", from: "2026-12-18", to: "2026-12-14" },
+      { suffix: "12", from: "2026-12-14", to: "" },
+    ]) {
+      const periodRefusal = await send(base, { method: "POST", path: "/time/invoice-memo/preview", form });
+      assert.equal(periodRefusal.status, 400);
+      const periodPage = new Page(periodRefusal.body);
+      assert.match(visibleText(periodPage.withAttr("data-invoice-memo-guidance")[0]), /Correct the period above/u);
+      assert.match(visibleText(periodPage.withAttr("data-invoice-total-guidance")[0]), /Correct the period above/u);
+    }
+
+    // A prefix-less workspace keeps the setup guidance on both cards.
+    const bare = await startAt(NOW);
+    await bare.store.updateTimeSettings({ invoice_prefix: "" });
+    const setup = await send(bare.base, {
+      method: "POST",
+      path: "/time/invoice-memo/preview",
+      form: { from: "2026-12-14", to: "2026-12-18" },
+    });
+    assert.equal(setup.status, 400);
+    const setupPage = new Page(setup.body);
+    assert.match(
+      visibleText(setupPage.withAttr("data-invoice-memo-guidance")[0]),
+      /memo text appears here once a preview has been built/u,
+    );
+    assert.match(
+      visibleText(setupPage.withAttr("data-invoice-total-guidance")[0]),
+      /follows a successful preview, showing the hours/u,
+    );
+  });
+
+  it("keeps the stale mark usable in the browser and refreshes the preview", async () => {
+    const { store, base } = await startApp();
+    await withNavigationBrowser(true, async (page) => {
+      await page.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+      const period = page.locator("[data-invoice-period]");
+      await period.locator('[data-field="suffix"]').fill("12");
+      await period.locator('[data-field="from"]').fill("2026-12-14");
+      await period.locator('[data-field="to"]').fill("2026-12-18");
+      await Promise.all([
+        page.waitForSelector("[data-invoice-mark-trigger]"),
+        period.locator('button[type="submit"]').click(),
+      ]);
+      await store.createTimeEntry({ engagementId: "engagement-1", date: "2026-12-16", minutes: 30, kind: "prep", description: "Late work", state: "confirmed" });
+      const [stale] = await Promise.all([
+        page.waitForResponse((response) =>
+          response.url() === new URL("/time/invoice-memo/mark", base).href && response.request().method() === "POST"),
+        page.locator("[data-invoice-mark-trigger]").click().then(() =>
+          page.locator("[data-invoice-confirm] form button[type=\"submit\"]").click()),
+      ]);
+      assert.equal(stale.status(), 400, "the stale confirmation is refused");
+      await page.waitForSelector('[role="alert"]');
+      assert.equal((await page.locator('[role="alert"]').innerText()).trim(), "Time entries changed. Update the preview.");
+      const restored = page.locator("[data-invoice-period]");
+      assert.equal(await restored.locator('[data-field="suffix"]').inputValue(), "12");
+      assert.equal(await restored.locator('[data-field="from"]').inputValue(), "2026-12-14");
+      assert.equal(await restored.locator('[data-field="to"]').inputValue(), "2026-12-18");
+      assert.equal(await page.locator("[data-invoice-unreviewed]").count(), 2, "both cards stay unreviewed");
+      assert.equal(await page.locator("[data-invoice-mark-trigger]").count(), 0, "marking stays unavailable");
+      assert.equal(await page.locator("[data-unpriced-editors]").count(), 0, "no editor is offered");
+      assert.match(await page.locator("[data-invoice-memo-guidance]").innerText(), /changed since this preview/u);
+
+      // Update preview from the restored form shows the fresh review.
+      await Promise.all([
+        page.waitForResponse((response) =>
+          response.url() === new URL("/time/invoice-memo/preview", base).href && response.request().method() === "POST"),
+        restored.locator('button[type="submit"]').click(),
+      ]);
+      await page.waitForSelector("[data-invoice-memo-text]");
+      assert.equal((await page.locator("[data-invoice-amount]").innerText()).trim(), "$225");
+      assert.equal((await page.locator("[data-invoice-summary]").innerText()).trim(), "2.25 hours · 3 entries · 2 clients");
+      await page.locator("[data-invoice-mark-trigger]").click();
+      assert.match(await page.locator("[data-invoice-confirm]").innerText(), /Mark 3 entries invoiced\?/u);
+    });
+    assert.deepEqual(storedEntry(store, "time-1").invoiceNumber, "");
+  });
+
+  it("keeps the unreviewed cards on a stale mark and refreshes the preview", async () => {
+    const { store, base, dir } = await startApp();
+    const preview = await send(base, {
+      method: "POST",
+      path: "/time/invoice-memo/preview",
+      form: { suffix: "12", from: "2026-12-14", to: "2026-12-18" },
+    });
+    assert.equal(preview.status, 200);
+    const captured = scopedForm(preview.body, "data-invoice-confirm").values;
+    assert.notEqual(captured["digest"] ?? "", "", "the review carries a digest");
+
+    // A changed selection makes the reviewed digest stale.
+    await store.createTimeEntry({ engagementId: "engagement-1", date: "2026-12-16", minutes: 30, kind: "prep", description: "Late work", state: "confirmed" });
+    const stale = await send(base, { method: "POST", path: "/time/invoice-memo/mark", form: captured });
+    assert.equal(stale.status, 400);
+    assert.equal(alertText(stale.body), "Time entries changed. Update the preview.");
+    const page = new Page(stale.body);
+    const restored = scopedForm(stale.body, "data-invoice-period");
+    assert.equal(restored.action, "/time/invoice-memo/preview", "the mark target is not offered again");
+    assert.equal(restored.submitLabel, "Update preview");
+    assert.equal(restored.value("suffix"), "12");
+    assert.equal(restored.value("from"), "2026-12-14");
+    assert.equal(restored.value("to"), "2026-12-18");
+
+    // One Memo preview card then one Invoice total card, both unreviewed.
+    const memoCards = page.withAttr("data-invoice-memo");
+    const totalCards = page.withAttr("data-invoice-total");
+    assert.equal(memoCards.length, 1, "a stale mark shows the Memo preview card");
+    assert.equal(totalCards.length, 1, "a stale mark shows the Invoice total card");
+    assert.equal(page.withAttr("data-invoice-unreviewed").length, 2, "both cards stay unreviewed");
+    const order = [page.elements.indexOf(memoCards[0]), page.elements.indexOf(totalCards[0])];
+    assert.ok(order[0] >= 0 && order[1] > order[0], "the memo card precedes the total card");
+    assert.match(visibleText(memoCards[0]), /Memo preview/u);
+    assert.match(visibleText(totalCards[0]), /Invoice total/u);
+    assert.equal(visibleText(page.withAttr("data-invoice-status")[0]), "Unbilled");
+    assert.match(visibleText(memoCards[0]), /Only confirmed, unbilled billable time is included\./u);
+    assert.match(visibleText(page.withAttr("data-invoice-memo-guidance")[0]), /changed since this preview/u);
+    assert.match(visibleText(page.withAttr("data-invoice-memo-guidance")[0]), /Update the preview/u);
+    assert.match(visibleText(page.withAttr("data-invoice-total-guidance")[0]), /follows a successful preview/u);
+    assert.match(visibleText(page.withAttr("data-invoice-total-guidance")[0]), /Update the preview/u);
+    const disabled = page.within(totalCards[0], "disabled");
+    assert.equal(disabled.length, 1, "marking is refused on the stale card");
+    assert.equal(visibleText(disabled[0]), "Mark entries invoiced");
+
+    // No editor, reviewed output or stored assignment appears on the refusal.
+    assert.equal(page.withAttr("data-unpriced-editors").length, 0, "a stale mark carries no compact editor");
+    assert.equal(page.withAttr("data-invoice-memo-text").length, 0, "the old memo is withheld");
+    assert.equal(page.withAttr("data-invoice-amount").length, 0, "the old amount is withheld");
+    assert.equal(page.withAttr("data-invoice-summary").length, 0, "the old summary is withheld");
+    assert.equal(page.withAttr("data-invoice-subtotals").length, 0, "no client subtotal is shown");
+    assert.equal(page.withAttr("data-invoice-confirm").length, 0, "no confirmation is offered");
+    assert.equal(page.withAttr("data-invoice-mark-trigger").length, 0);
+    assert.deepEqual(
+      storedTimeEntries(dir).map((entry) => entry["invoiceNumber"]),
+      ["", "", ""],
+      "the refused batch leaves every invoice number empty",
+    );
+
+    // Updating the preview shows the fresh three-entry review.
+    const fresh = await send(base, {
+      method: "POST",
+      path: "/time/invoice-memo/preview",
+      form: { ...restored.values },
+    });
+    assert.equal(fresh.status, 200);
+    const freshPage = new Page(fresh.body);
+    assert.match(exactText(freshPage.withAttr("data-invoice-memo-text")[0]), /Late work/u);
+    assert.equal(visibleText(freshPage.withAttr("data-invoice-amount")[0]), "$225");
+    assert.equal(visibleText(freshPage.withAttr("data-invoice-summary")[0]), "2.25 hours · 3 entries · 2 clients");
+    assert.equal(freshPage.withAttr("data-invoice-mark-trigger").length, 1);
+    const confirm = scopedForm(fresh.body, "data-invoice-confirm");
+    assert.equal(confirm.action, "/time/invoice-memo/mark");
+    assert.match(visibleText(freshPage.withAttr("data-invoice-confirm")[0]), /Mark 3 entries invoiced\?/u);
   });
 
   it("refuses a stale mark on the restored period form and marks a fresh review", async () => {
@@ -1835,6 +2081,85 @@ describe("refused preview compact rate editors", () => {
     assert.deepEqual(storedEntry(store, "time-1"), { rate: 100, state: "confirmed", invoiceNumber: "" });
   });
 
+  it("D3: explains the unpriced rate in the cards, prices the entry and retries the review", async () => {
+    const { store, base } = await startUnpricedApp();
+
+    await withNavigationBrowser(true, async (page) => {
+      await page.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+      const period = page.locator("[data-invoice-period]");
+      await period.locator('[data-field="suffix"]').fill("12");
+      await period.locator('[data-field="from"]').fill("2026-12-14");
+      await period.locator('[data-field="to"]').fill("2026-12-18");
+      const [refused] = await Promise.all([
+        page.waitForResponse((response) =>
+          response.url() === new URL("/time/invoice-memo/preview", base).href && response.request().method() === "POST"),
+        period.locator('button[type="submit"]').click(),
+      ]);
+      assert.equal(refused.status(), 400, "an unpriced selection refuses the preview for correction");
+
+      // The cards explain the pricing correction, keep the dates unchallenged
+      // and withhold every reviewed figure.
+      assert.equal(await page.locator("[data-invoice-unreviewed]").count(), 2, "both cards stay unreviewed");
+      const memoGuidance = (await page.locator("[data-invoice-memo-guidance]").innerText()).trim();
+      assert.match(memoGuidance, /listed entry/u, "the memo guidance names the listed entry");
+      assert.match(memoGuidance, /hourly rate/u, "the memo guidance names the hourly rate");
+      assert.match(memoGuidance, /update the preview again/u, "the memo guidance asks for another preview");
+      assert.equal(/\bperiod\b/u.test(memoGuidance), false, "the memo guidance does not diagnose the dates");
+      const totalGuidance = (await page.locator("[data-invoice-total-guidance]").innerText()).trim();
+      assert.match(totalGuidance, /follows a successful preview/u, "the total guidance stays neutral");
+      assert.equal(/\bperiod\b/u.test(totalGuidance), false, "the total guidance does not diagnose the dates");
+      assert.equal(await page.locator("[data-invoice-period] [data-field-errors]").count(), 0, "no date is challenged");
+      assert.equal(await page.locator("[data-invoice-mark-trigger]").count(), 0, "marking stays unavailable");
+      assert.equal(await page.locator("[data-invoice-memo-text]").count(), 0, "no memo is shown on refusal");
+      assert.equal(await page.locator("[data-invoice-amount]").count(), 0, "no amount is shown on refusal");
+      assert.equal(await page.locator("[data-invoice-confirm]").count(), 0, "no confirmation is offered on refusal");
+      assert.equal(await page.locator("[data-unpriced-editors]").count(), 1, "the single editor section stays");
+
+      // The served fragment link opens the entry's compact editor.
+      const editor = fragmentEditor(page, "time-1");
+      await editorSection(page).locator('[data-unpriced-editor="time-1"]').click();
+      assert.equal(new URL(page.url()).hash, "#time-1", "the fragment opens the compact editor");
+      const rate = editor.locator('input[name="rate"]');
+      assert.equal(await rate.inputValue(), "", "an unset rate starts blank");
+      await rate.fill("100");
+      assert.equal((await editor.locator("[data-preview-hours]").innerText()).trim(), "1 h");
+      assert.equal((await editor.locator("[data-preview-amount]").innerText()).trim(), "$100.00");
+      await editor.locator("[data-rate-reset]").click();
+      assert.equal(await rate.inputValue(), "", "Discard empties the rate");
+      assert.equal((await editor.locator("[data-preview-amount]").innerText()).trim(), "No rate set");
+      await rate.fill("100");
+      const [saved] = await Promise.all([
+        page.waitForResponse((response) =>
+          response.url() === new URL("/time/time-1", base).href && response.request().method() === "POST"),
+        editor.locator('button[type="submit"]').click(),
+      ]);
+      assert.equal(saved.status(), 303, "saving the compact editor redirects");
+      await page.waitForURL((url) => url.pathname === "/time");
+      assert.deepEqual(storedEntry(store, "time-1"), { rate: 100, state: "confirmed", invoiceNumber: "" });
+
+      // Retrying the same suffix and dates shows the priced review.
+      await page.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+      const retry = page.locator("[data-invoice-period]");
+      await retry.locator('[data-field="suffix"]').fill("12");
+      await retry.locator('[data-field="from"]').fill("2026-12-14");
+      await retry.locator('[data-field="to"]').fill("2026-12-18");
+      const [reviewed] = await Promise.all([
+        page.waitForResponse((response) =>
+          response.url() === new URL("/time/invoice-memo/preview", base).href && response.request().method() === "POST"),
+        retry.locator('button[type="submit"]').click(),
+      ]);
+      assert.equal(reviewed.status(), 200);
+      await page.waitForSelector("[data-invoice-memo-text]");
+      const memo = (await page.locator("[data-invoice-memo-text]").innerText()).trim();
+      assert.match(memo, /^Invoice DEMO-12, period 12\/14 to 12\/18$/mu);
+      assert.match(memo, /^Total: 1 hrs \$100$/mu);
+      assert.match((await page.locator("[data-invoice-amount]").innerText()).trim(), /\$100/u);
+      await page.locator("[data-invoice-mark-trigger]").click();
+      assert.equal((await page.locator("[data-invoice-confirm]").innerText()).includes("Mark 1 entry invoiced?"), true);
+    });
+    assert.deepEqual(storedEntry(store, "time-1"), { rate: 100, state: "confirmed", invoiceNumber: "" });
+  });
+
   it("D2: keeps the blank-suffix editor live, refuses zero minutes and repairs the rate", async () => {
     const { store, base } = await startUnpricedApp();
 
@@ -1851,6 +2176,8 @@ describe("refused preview compact rate editors", () => {
       ]);
       assert.equal(refused.status(), 400);
       assert.match(await page.locator('[role="alert"]').innerText(), /nonblank/u, "the refusal names the required suffix");
+      assert.match(await page.locator("[data-invoice-memo-guidance]").innerText(), /suffix/u, "the suffix correction takes precedence over the pricing wording");
+      assert.equal(/hourly rate/u.test(await page.locator("[data-invoice-memo-guidance]").innerText()), false, "the suffix guidance replaces the pricing wording");
       const editor = fragmentEditor(page, "time-1");
       assert.equal(await editor.count(), 1, "the suffix refusal still offers the compact editor");
       await editorSection(page).locator('[data-unpriced-editor="time-1"]').click();
