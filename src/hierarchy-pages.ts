@@ -1022,11 +1022,11 @@ function scopeTally(
  * grouped history of the client's done tasks. Beneath it a populated Open
  * blockers card is drawn as its own icon-led card in the left column, while the
  * other open kinds keep their grouped bands inside the one Work items card,
- * which also carries the shared counted Show closed switch and its one
- * chronological history across every closed kind. The Meetings stack holds the
- * meeting history with the client's one Add meeting chooser, then the Decisions
- * card carrying the client's one Add work item chooser (or its quiet sentence
- * when no decision is open). Each card carries its own marker key where it is
+ * which owns the counted Show closed switch followed by the client's one
+ * guarded primary Add work item link and the one chronological history across
+ * every closed kind. The Meetings stack holds the meeting history with the
+ * client's one Add meeting chooser, then the Decisions card retaining its rows
+ * or its quiet guidance without a creation action of its own. Each card carries its own marker key where it is
  * rendered, so a reader picks a card by that key rather than by its position on
  * the page. The Work stack carries the `#work` destination and the Meetings
  * stack carries `#meetings`.
@@ -1127,15 +1127,20 @@ function clientWorkPanels(
   ]
     .filter((part) => part !== "")
     .join("\n");
-  // The one Work items card keeps the shared Show closed switch over the one
-  // chronological history across every closed kind and the grouped bands of the
-  // remaining populated kinds, so a closed kind still lives in one place even
-  // though its open rows are drawn in their own cards above.
+  // The one Work items card owns the shared Show closed switch followed by the
+  // client's one guarded primary Add work item link, grouped beside the heading
+  // in the header's action group, over the one chronological history across
+  // every closed kind and the grouped bands of the remaining populated kinds, so
+  // a closed kind still lives in one place even though its open rows are drawn
+  // in their own cards above. The creation link sits outside the history form.
   const workItemsPanel = panelWith(
     {
       title: "Work items",
       icon: "items",
-      action: itemList.switch,
+      action: headerActions(
+        itemList.switch,
+        choosers.item === "" ? "" : primaryAddLink(choosers.item, "Add work item"),
+      ),
       body: workItemsBody,
     },
     { marker: 'data-work-group="work-items"', className: "client-items" },
@@ -1149,15 +1154,15 @@ function clientWorkPanels(
     },
     { marker: 'data-panel="meetings"', className: "client-meetings" },
   );
-  // Decisions is the right column's closing card and owns the one Add work item
-  // action of the page, beside its heading. It always renders, so the creation
-  // action keeps a stable home even when no decision is open, and states its
-  // one quiet sentence there instead of a misleading empty heading row.
+  // Decisions is the right column's closing card: it retains its own decision
+  // rows, or states its one quiet guidance sentence when no decision is open,
+  // and carries no creation action — the client's one Add work item lives in
+  // the Work items header.
   const decisionsPanel = panelWith(
     {
       title: CLIENT_DECISION_CATEGORY.title,
       icon: CLIENT_DECISION_CATEGORY.icon,
-      action: choosers.item === "" ? "" : secondaryAddLink(choosers.item, "Add work item"),
+      action: "",
       body:
         decisionEntries.length === 0
           ? `<p>${escapeHtml("No decisions recorded yet.")}</p>`
@@ -1172,8 +1177,7 @@ function clientWorkPanels(
   // the `#work` destination (Current tasks leads it, the populated Open
   // blockers card follows, and one Work items card carries the remaining
   // populated bands and the shared closed history) and the Meetings stack
-  // carries `#meetings` (Meetings leads it, Decisions closes it with the one
-  // Add work item). The page puts both of them, and the Profile and Engagements
+  // carries `#meetings` (Meetings leads it, Decisions closes it). The page puts both of them, and the Profile and Engagements
   // panels, in one flow container whose columns continue independently at a
   // desktop width, so a long engagement list never pushes Current tasks down
   // and a long work list never widens the meetings column.

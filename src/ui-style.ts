@@ -1620,6 +1620,17 @@ export const UI_STYLE = [
   ".client-pair.client-pair.client-grid .panelhead [data-history-switch]{flex:1 1 auto;margin:var(--space-0) auto var(--space-0) var(--space-0);min-width:0;max-width:100%}",
   ".client-pair.client-pair.client-grid .panelhead [data-history-switch] button{margin-top:var(--space-0);margin-bottom:var(--space-0)}",
   ".client-pair.client-grid [data-work-group] .panelhead{flex-wrap:wrap}",
+  // The client Work items header owns the only client creation action: the
+  // counted Show closed switch first, then the filled plus Add work item link,
+  // grouped in the card's header action group with token gaps, a leading auto
+  // margin and locally reset control margins. On a phone the group takes the
+  // second row beneath the icon and heading, the switch leading and the link
+  // trailing, with the history form no longer claiming a full row of its own.
+  ".client-pair.client-pair.client-grid [data-work-group=work-items] .panelhead [data-header-actions]{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);margin-left:auto;min-width:0;max-width:100%}",
+  ".client-pair.client-pair.client-grid [data-work-group=work-items] .panelhead [data-header-actions]>form{margin:var(--space-0);min-width:0}",
+  ".client-pair.client-pair.client-grid [data-work-group=work-items] .panelhead [data-header-actions] [data-history-switch]{flex:0 0 auto;margin:var(--space-0)}",
+  ".client-pair.client-pair.client-grid [data-work-group=work-items] .panelhead [data-header-actions]>.primary-add{margin:var(--space-0) var(--space-0) var(--space-0) auto;min-height:44px}",
+  "@media (max-width:760px){.client-pair.client-pair.client-grid [data-work-group=work-items] .panelhead [data-header-actions]{flex-basis:100%;margin:var(--space-1) var(--space-0) var(--space-0)}.client-pair.client-pair.client-grid [data-work-group=work-items] .panelhead [data-header-actions] [data-history-switch]{flex:0 0 auto;margin:var(--space-0)}}",
   // One open category band: an icon-led heading on the quiet inset surface of
   // the mockup, spanning the card with the card's own gutter, followed by that
   // category's rows.

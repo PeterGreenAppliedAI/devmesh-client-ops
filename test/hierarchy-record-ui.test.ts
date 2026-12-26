@@ -22,7 +22,7 @@ import { openStore, type Store } from "../src/store.ts";
 import { statusBadge } from "../src/ui-values.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 import { ClientPage } from "./client-page.ts";
-import { FormPage, readForm } from "./form-page.ts";
+import { FormPage, readChooser, readForm } from "./form-page.ts";
 import { readRecord } from "./record-page.ts";
 import { readScopedHistorySwitch } from "./history-page.ts";
 import type { PageElement } from "./page-reader.ts";
@@ -1310,13 +1310,13 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       assert.ok(!work.includes(`href="/tasks/${s.siblingTask.id}"`));
       assert.ok(!page.body.includes("Sibling task"));
       // The client's one Add task chooser leads its Current tasks panel, before
-      // that panel's rows; its one Add work item chooser leads the Decisions
-      // card that closes the Meetings stack.
+      // that panel's rows; its one Add work item chooser leads the Work items
+      // card's header beside that card's counted Show closed switch.
       const current = sectionIn(work, "Current tasks");
       assert.equal(anchorLabelled(current, "Add task").href, `/new/task?client=${s.client.id}`);
-      assert.equal(anchorLabelled(current, "Add task").href, `/new/task?client=${s.client.id}`);
       const meetingsStack = fragmentOf(mainBody(page.body), "meetings");
-      assert.equal(anchorLabelled(meetingsStack, "Add work item").href, `/new/work-item?client=${s.client.id}`);
+      const workItemsHeader = sectionIn(work, "Work items");
+      assert.equal(anchorLabelled(workItemsHeader, "Add work item").href, `/new/work-item?client=${s.client.id}`);
       assert.ok(current.indexOf("Add task") < current.indexOf('<li class="row">'));
 
       // Following it offers exactly this client's engagements.
@@ -1338,11 +1338,15 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       assert.match(workItemsCard, /No open work items\./);
       assert.deepEqual(
         anchorsOf(workItemsCard).filter((a) => a.label === "Add work item"),
-        [],
-        "the Work items card carries no creation action of its own",
+        [{ label: "Add work item", href: `/new/work-item?client=${s.client.id}` }],
+        "the Work items card carries the client's one scoped creation action",
       );
       const decisionsCard = sectionIn(meetingsStack, "Decisions");
-      assert.equal(anchorLabelled(decisionsCard, "Add work item").href, `/new/work-item?client=${s.client.id}`);
+      assert.deepEqual(
+        anchorsOf(decisionsCard).filter((a) => a.label === "Add work item"),
+        [],
+        "the Decisions card carries no creation action",
+      );
       assert.match(decisionsCard, /No decisions recorded yet\./);
       for (const empty of ["Open blockers", "Open questions", "Open follow-ups", "Open commitments", "Open waiting items"]) {
         assert.ok(!work.includes(`<h3>${empty}</h3>`), empty);
@@ -1385,10 +1389,10 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       ]) {
         assert.equal((main.match(new RegExp(`<a href="${href.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`, "g")) ?? []).length, 1, href);
       }
-      // The client page's one filled action is its Add task. The Start timer
-      // dialog's own submit control lives in the closed popover, so only the
-      // page's anchors carry a visible filled action.
-      assert.equal((page.body.match(/<a [^>]*class="action-primary[^"]*"/g) ?? []).length, 1);
+      // The client page's two filled actions are its Add task and its Add work
+      // item. The Start timer dialog's own submit control lives in the closed
+      // popover, so only the page's anchors carry a visible filled action.
+      assert.equal((page.body.match(/<a [^>]*class="action-primary[^"]*"/g) ?? []).length, 2);
       const heroActions = new ClientPage(page.body).header!.actions.map((action) => action.label);
       assert.deepEqual(heroActions, ["Start timer", "Edit client"], "the client hero offers Start timer then Edit client");
     } finally {
@@ -1499,6 +1503,90 @@ describe("hierarchy: client-scoped work and creation paths", () => {
     }
   });
 
+  it("follows the client's own Add work item to its scoped chooser and work-item form", async () => {
+    const server = await running();
+    try {
+      // Two clients own one engagement each, so the chooser can only offer the
+      // requested client's own engagement.
+      const acme = await server.store.createClient({ name: "Acme" });
+      const growth = await server.store.createEngagement({ clientId: acme.id, name: "Growth", status: "active" });
+      const birch = await server.store.createClient({ name: "Birch" });
+      const delivery = await server.store.createEngagement({ clientId: birch.id, name: "Delivery", status: "active" });
+      assert.equal(acme.id, "client-1");
+      assert.equal(growth.id, "engagement-1");
+      assert.equal(birch.id, "client-2");
+      assert.equal(delivery.id, "engagement-2");
+
+      const path = `/clients/${birch.id}`;
+      const page = await send(server.origin, path);
+      assert.equal(page.status, 200);
+      const read = new ClientPage(page.body);
+      const workItems = read.section("work-items");
+      assert.ok(workItems !== undefined, "the Work items card is drawn");
+      assert.equal(workItems!.title, "Work items");
+      assert.equal(readScopedHistorySwitch(read.page, workItems!.element, "closed").label, "Show closed 0");
+      assert.equal(workItems!.link("Add work item")?.href, `/new/work-item?client=${birch.id}`);
+      assert.equal(page.body.split(`href="/new/work-item?client=${birch.id}"`).length - 1, 1,
+        "the scoped destination occurs once in the document");
+      assert.equal(read.section("decisions")?.link("Add work item"), undefined);
+
+      for (const theme of ["light", "dark"] as const) {
+        await browserFixture.withPage({ origin: server.origin, path }, { width: 1366, theme }, async (view) => {
+          const head = view.locator('[data-work-group="work-items"] [data-panel-head]');
+          await head.scrollIntoViewIfNeeded();
+          const add = head.getByRole("link", { name: "Add work item", exact: true });
+          assert.equal(await add.count(), 1, `${theme}: the header carries the one Add work item`);
+          const toggle = head.getByRole("switch", { name: /Show closed 0/ });
+          assert.equal(await toggle.count(), 1, `${theme}: Show closed 0 sits in the header`);
+          const switchBox = await renderedBox(toggle, `${theme} switch`);
+          const addBox = await renderedBox(add, `${theme} add`);
+          assert.ok(switchBox.left <= addBox.left, `${theme}: the switch precedes the link`);
+          assert.ok(switchBox.bottom <= addBox.top + LAYOUT_EPSILON || switchBox.right <= addBox.left + LAYOUT_EPSILON,
+            `${theme}: the controls never overlap`);
+          assert.ok(addBox.right <= 1366 + LAYOUT_EPSILON, `${theme}: the link stays in the viewport`);
+          assert.ok(addBox.height >= 44 - LAYOUT_EPSILON, `${theme}: the link keeps a 44 px target`);
+          const overflow = await view.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+          assert.ok(overflow <= 0, `${theme}: no horizontal page overflow`);
+        });
+      }
+
+      // Following the actual link opens the client's own chooser.
+      let chooserBody = "";
+      await browserFixture.withPage({ origin: server.origin, path }, { width: 1366, theme: "light" }, async (view) => {
+        await view.locator('[data-work-group="work-items"] [data-panel-head]')
+          .getByRole("link", { name: "Add work item", exact: true })
+          .click();
+        await view.waitForLoadState("load");
+        const url = new URL(view.url());
+        assert.equal(url.pathname, "/new/work-item", "the link opens the client-scoped chooser");
+        assert.equal(url.searchParams.get("client"), birch.id, "the chooser keeps the client scope");
+        chooserBody = await view.content();
+      });
+      const chooser = readChooser(chooserBody);
+      assert.deepEqual(chooser.choices.map((one) => one.label), ["Birch — Delivery"],
+        "the alone choice is Birch's own engagement");
+      assert.deepEqual(chooser.choices.map((one) => one.href), [`/engagements/${delivery.id}/items/new`]);
+
+      // Following that choice opens the engagement's own work item form.
+      const formPage = await send(server.origin, chooser.choices[0]!.href);
+      assert.equal(formPage.status, 200);
+      const workRecord = readRecord(formPage.body);
+      assert.equal(workRecord.title(), "New work item");
+      const form = readForm(formPage.body);
+      assert.deepEqual(
+        form.groups.map((group) => group.legend),
+        ["Work item details", "Placement"],
+        "the form states its ordered legends",
+      );
+      assert.equal(form.submitLabel, "Create work item");
+      assert.equal(form.method, "post");
+      assert.equal(form.action, `/engagements/${delivery.id}/items/new`);
+      assert.equal(form.groups[1]!.legend, "Placement");
+    } finally {
+      await server.close();
+    }
+  });
+
   it("sends an empty client's lists to its own new-engagement prerequisite", async () => {
     const server = await running();
     try {
@@ -1517,37 +1605,42 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       assert.ok(engagements.indexOf("Add engagement") < engagements.indexOf("Add an engagement before adding projects."));
       assert.equal((engagements.match(/class="secondary-add ui-link"/g) ?? []).length, 1, "one quiet Add engagement in the Engagements card");
       // The Work and Meetings pairs offer their own client-restricted choosers
-      // beside their own quiet empty sentences.
+      // beside their own quiet empty sentences: Current tasks and Work items
+      // each carry a filled Add action in their own header, Meetings carries its
+      // one Add meeting and Decisions carries none.
       const emptyWork = clientWorkFragment(mainBody(page.body));
       assert.match(sectionIn(clientWorkFragment(mainBody(page.body)), "Current tasks"), /No current tasks\./);
       assert.match(sectionIn(clientWorkFragment(mainBody(page.body)), "Work items"), /No open work items\./);
       assert.equal(
         emptyWork.split('class="action-primary primary-add ui-link"').length - 1,
-        1,
-        "one Add task in the Work stack",
+        2,
+        "one Add task and one Add work item in the Work stack",
       );
-      // The one Add work item lives in the Decisions card of the Meetings
-      // stack, beside the one Add meeting of Meetings: each card states its
-      // own creation action exactly once.
+      assert.equal(
+        anchorLabelled(sectionIn(emptyWork, "Work items"), "Add work item").href,
+        `/new/work-item?client=${client.id}`,
+      );
       const emptyMeetings = clientMeetingFragment(mainBody(page.body));
       assert.equal(
         (emptyMeetings.match(/class="secondary-add ui-link"/g) ?? []).length,
-        2,
-        "one Add meeting and one Add work item in the Meetings stack",
-      );
-      assert.equal(
-        anchorLabelled(sectionIn(emptyMeetings, "Decisions"), "Add work item").href,
-        `/new/work-item?client=${client.id}`,
+        1,
+        "one Add meeting in the Meetings stack and no work-item action",
       );
       assert.equal(
         anchorLabelled(sectionIn(emptyMeetings, "Meetings"), "Add meeting").href,
         `/new/meeting?client=${client.id}`,
       );
+      assert.deepEqual(
+        anchorsOf(sectionIn(emptyMeetings, "Decisions")).filter((a) => a.label === "Add work item"),
+        [],
+        "Decisions offers no creation action",
+      );
       assert.match(sectionIn(emptyMeetings, "Meetings"), /No meetings recorded yet\./);
       assert.match(sectionIn(emptyMeetings, "Decisions"), /No decisions recorded yet\./);
-      // The client page's one filled action is its Add task; the timer dialog's
-      // own submit control sits in the closed popover rather than in the flow.
-      assert.equal((page.body.match(/<a [^>]*class="action-primary[^"]*"/g) ?? []).length, 1);
+      // The client page's two filled actions are its Add task and Add work item;
+      // the timer dialog's own submit control sits in the closed popover rather
+      // than in the flow.
+      assert.equal((page.body.match(/<a [^>]*class="action-primary[^"]*"/g) ?? []).length, 2);
 
       // The task, item and meeting choosers offer that same client prerequisite.
       for (const [path, label] of [
@@ -2638,12 +2731,16 @@ describe("hierarchy: the client detail page read by its own panels", () => {
       assert.deepEqual(page.section("current-tasks")?.guidance, ["No current tasks."]);
       assert.deepEqual(page.section("work-items")?.guidance, ["No open work items."]);
       assert.equal(page.section("meetings")?.link("Add meeting")?.href, `/new/meeting?client=${client.id}`);
-      // The one Add work item sits beside the Decisions heading, the right
-      // column's closing card; the Decisions card states its own quiet sentence
-      // until a decision is recorded.
+      // The one Add work item sits in the Work items header beside its counted
+      // Show closed switch, while the Decisions card states its own quiet
+      // sentence without a creation action of its own.
+      assert.equal(
+        page.section("work-items")?.link("Add work item")?.href,
+        `/new/work-item?client=${client.id}`,
+      );
       const decisions = page.section("decisions");
       assert.ok(decisions !== undefined, "the Decisions card is drawn");
-      assert.equal(decisions!.link("Add work item")?.href, `/new/work-item?client=${client.id}`);
+      assert.equal(decisions!.link("Add work item"), undefined, "Decisions offers no creation action");
       assert.deepEqual(decisions!.guidance, ["No decisions recorded yet."]);
 
       // The jump bar follows the header and lands on real fragments.
