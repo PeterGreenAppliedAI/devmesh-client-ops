@@ -1082,7 +1082,7 @@ describe("manual rate separation", () => {
         assert.equal(noDate.status, 400, "a missing date is refused");
         const datePage = new Page(noDate.body);
         const dateScope = editorScope(datePage, "manual");
-        assert.equal(namedControl(datePage, dateScope, "date").reason, "time entry.date must be a YYYY-MM-DD date");
+        assert.equal(namedControl(datePage, dateScope, "date").reason, "Choose a date.");
         assert.equal(namedControl(datePage, dateScope, "rate").value, run.rate, "the rate text survives the date refusal");
         assert.equal(placementChoice(datePage, dateScope, "engagement").value, "engagement-2", "the Spring placement is kept");
         assert.equal(namedControl(datePage, dateScope, "minutes").value, "30", "the minutes are kept");
@@ -1986,7 +1986,7 @@ describe("manual rate separation", () => {
     const springPage = new Page(springRefused.body);
     assert.equal(
       namedControl(springPage, editorScope(springPage, "manual"), "date").reason,
-      "time entry.date must be a YYYY-MM-DD date",
+      "Choose a date.",
       "the Date error is associated with its control",
     );
     assert.equal(namedControl(springPage, editorScope(springPage, "manual"), "rate").value, "80", "the typed override survives");
@@ -2138,7 +2138,7 @@ describe("manual rate separation", () => {
     const annualPage = new Page(annualRefused.body);
     assert.equal(
       namedControl(annualPage, editorScope(annualPage, "manual"), "date").reason,
-      "time entry.date must be a YYYY-MM-DD date",
+      "Choose a date.",
       "Annual's Date error is associated with its control",
     );
 
@@ -2477,7 +2477,7 @@ describe("manual time-entry corrections", () => {
     const foreignScope = editorScope(foreignPage, "manual");
     assert.equal(placementChoice(foreignPage, foreignScope, "client").value, "client-1");
     assert.equal(placementChoice(foreignPage, foreignScope, "engagement").value, "", "a cross-client engagement displays the empty choice");
-    assert.equal(namedControl(foreignPage, foreignScope, "engagementId").reason, "Choose an engagement for this client.");
+    assert.equal(namedControl(foreignPage, foreignScope, "engagementId").reason, FOREIGN_ENGAGEMENT_REASON);
     assert.equal(ledger().length, 0, "the refusals write nothing");
 
     const initialized = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
@@ -2731,8 +2731,8 @@ describe("manual time-entry corrections", () => {
         true,
         "the visible replacement stays selectable",
       );
-      assert.equal(namedControl(refusedPage, refusedScope, "engagementId").reason, "Choose an engagement for this client.");
-      assert.equal(occurrences(alertText(refusedPage), "Choose an engagement for this client."), 1);
+      assert.equal(namedControl(refusedPage, refusedScope, "engagementId").reason, "Spring Planning Review is unavailable. Choose another engagement.");
+      assert.equal(occurrences(alertText(refusedPage), "Spring Planning Review is unavailable. Choose another engagement."), 1);
       assert.equal(namedControl(refusedPage, refusedScope, "rate").value, "", "the empty rate control stays empty");
 
       const replaced = await withScriptlessPage(async (browser) => {
@@ -2897,7 +2897,7 @@ describe("manual time-entry corrections", () => {
     const foreignPage = new Page(foreign);
     const foreignScope = editorScope(foreignPage, "manual");
     assert.equal(placementChoice(foreignPage, foreignScope, "engagement").value, "", "a foreign engagement shows the empty choice");
-    assert.equal(namedControl(foreignPage, foreignScope, "engagementId").reason, "Choose an engagement for this client.");
+    assert.equal(namedControl(foreignPage, foreignScope, "engagementId").reason, FOREIGN_ENGAGEMENT_REASON);
     assert.equal(namedControl(foreignPage, foreignScope, "rate").value, "80", "the literal override is retained");
     await withScriptlessPage(async (browser) => {
       for (const body of [missingClient, foreign]) {
@@ -5192,7 +5192,7 @@ describe("the dedicated Time entry pages", () => {
     assert.equal(association.invalid, true, "the Invoice description control is marked invalid");
     assert.equal(
       association.reason,
-      "time entry.description must be nonblank on a confirmed entry",
+      "Enter an invoice description to confirm this entry.",
       "the accessible description resolves to the visible nonblank reason",
     );
     const minutes = page
@@ -5201,7 +5201,7 @@ describe("the dedicated Time entry pages", () => {
     assert.equal(attrOf(minutes, "value"), "30", "Minutes stays 30");
     assert.match(
       alertText(page),
-      /nonblank on a confirmed entry/,
+      /Enter an invoice description to confirm this entry\./,
       "the alert explains the nonblank reason",
     );
     assert.equal((store.snapshot().timeEntries ?? []).length, before, "the refusal writes nothing");
@@ -5264,14 +5264,14 @@ describe("the dedicated Time entry pages", () => {
     assert.equal(association.invalid, true, "the Date control is marked invalid");
     assert.equal(
       association.reason,
-      "time entry edit.date must be a real calendar date",
+      "Choose a valid calendar date.",
       "the accessible description resolves to the visible real-calendar-date reason",
     );
     const description = page
       .descendants(scope)
       .find((element) => attrOf(element, "data-field") === "description");
     assert.equal(attrOf(description, "value"), "Keep this", "the supplied description is retained");
-    assert.match(alertText(page), /real calendar date/);
+    assert.match(alertText(page), /Choose a valid calendar date\./);
     assert.equal(JSON.stringify(storedEntry(store, "time-1")), before, "the stored entry is unchanged");
 
     const corrected = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
@@ -5853,6 +5853,9 @@ function alertText(page: Page): string {
 const UNAVAILABLE_PROJECT_REASON =
   "Website Refresh is unavailable. Choose another project or select Unassigned.";
 
+/** The reason and remedy a visible engagement owned by another client reports. */
+const FOREIGN_ENGAGEMENT_REASON = "Support belongs to South, not North. Choose an engagement for North.";
+
 /** How many separate times one phrase is read in a piece of page text. */
 function occurrences(haystack: string, needle: string): number {
   return haystack.split(needle).length - 1;
@@ -6003,7 +6006,7 @@ describe("scriptless selection-aware billing guidance", () => {
     assert.equal(refused.status, 400, "an empty Date is refused");
     const page = new Page(refused.body);
     const scope = editorScope(page, "manual");
-    assert.equal(namedControl(page, scope, "date").reason, "time entry.date must be a YYYY-MM-DD date", "the Date error is associated with Date");
+    assert.equal(namedControl(page, scope, "date").reason, "Choose a date.", "the Date error is associated with Date");
     assert.equal(namedControl(page, scope, "description").value, "Planning", "the entered details are retained");
     assert.equal(ledger().length, 0, "the refusal writes nothing");
 

@@ -260,6 +260,8 @@ function renderSummary(input: EditorInput): string {
 interface UnavailableChoice {
   readonly id: string;
   readonly name: string;
+  /** The displayed instruction this retained option explains. */
+  readonly reason?: string;
 }
 
 /** A visible submitted project whose stored engagement is not the submitted one. */
@@ -294,6 +296,20 @@ function unavailableEngagementMessage(unavailable: UnavailableChoice): string {
   return `${unavailable.name} is unavailable. Choose another engagement.`;
 }
 
+/** The reason and remedy an unavailable submitted client reports, verbatim. */
+function unavailableClientMessage(name: string): string {
+  return `${name} is unavailable. Choose another client.`;
+}
+
+/** The reason and remedy a visible engagement belonging to another client reports. */
+function foreignEngagementMessage(
+  engagement: { readonly label: string },
+  owner: { readonly label: string },
+  client: { readonly label: string },
+): string {
+  return `${engagement.label} belongs to ${owner.label}, not ${client.label}. Choose an engagement for ${client.label}.`;
+}
+
 /**
  * One retained unavailable choice: a selected, enabled option carrying its
  * original value, an escaped `data-unavailable` marker and its escaped stored
@@ -301,7 +317,7 @@ function unavailableEngagementMessage(unavailable: UnavailableChoice): string {
  * the fixed script never counts the retained choice as a compatible one.
  */
 function unavailableChoiceOption(unavailable: UnavailableChoice): string {
-  return `<option value="${escapeHtml(unavailable.id)}"${dataAttr("data-unavailable", "true")}${dataAttr("data-name", unavailable.name)} selected>${escapeHtml(unavailable.name)} (unavailable)</option>`;
+  return `<option value="${escapeHtml(unavailable.id)}"${dataAttr("data-unavailable", "true")}${dataAttr("data-name", unavailable.name)}${unavailable.reason === undefined ? "" : dataAttr("data-reason", unavailable.reason)} selected>${escapeHtml(unavailable.name)} (unavailable)</option>`;
 }
 
 /**
@@ -1676,6 +1692,7 @@ export function renderManualEditor(input: EditorInput): string {
   const fresh = input.values === undefined;
   const suppliedClient = values["clientId"] ?? "";
   const requestedEngagement = values["engagementId"] ?? "";
+  const requestedClient = suppliedClient;
   const requestedProject = values["projectId"] ?? "";
   // Only a fresh editor defaults its client to the first visible one. Every
   // correction keeps the submitted selectors exactly as submitted.
@@ -1722,30 +1739,112 @@ export function renderManualEditor(input: EditorInput): string {
           message: incompatibleProjectMessage(projectOption, owningEngagement, engagementOption),
         }
       : undefined;
+  // The snapshot-derived placement reasons this refused form must show, in the
+  // order the person meets them, each attached to its own control.
   const derived: FieldError[] = [];
   if (!fresh) {
     if (clientId === "") {
-      if (requestedEngagement !== "" || requestedProject !== "") {
+      const storedClient = requestedClient === "" ? undefined : input.snapshot.clients.find((client) => client.id === requestedClient);
+      if (storedClient !== undefined) {
+        derived.push({
+          field: "clientId",
+          message: unavailableClientMessage(storedClient.name),
+          display: unavailableClientMessage(storedClient.name),
+        });
+      } else if (requestedEngagement !== "" || requestedProject !== "") {
         derived.push({ field: "clientId", message: "Choose a client." });
       }
     } else if (engagementId === "") {
-      derived.push({ field: "engagementId", message: "Choose an engagement for this client." });
+      const storedEngagement = requestedEngagement === "" || engagementOption !== undefined
+        ? undefined
+        : input.snapshot.engagements.find((engagement) => engagement.id === requestedEngagement);
+      if (storedEngagement !== undefined) {
+        derived.push({
+          field: "engagementId",
+          message: unavailableEngagementMessage(storedEngagement),
+          display: unavailableEngagementMessage(storedEngagement),
+        });
+      } else if (engagementOption !== undefined) {
+        const owner = options.clients.find((client) => client.id === engagementOption.clientId);
+        const selectedClient = options.clients.find((client) => client.id === clientId);
+        if (owner !== undefined && selectedClient !== undefined) {
+          const foreign = foreignEngagementMessage(engagementOption, owner, selectedClient);
+          derived.push({ field: "engagementId", message: foreign, display: foreign });
+        } else {
+          derived.push({ field: "engagementId", message: "Choose an engagement for this client." });
+        }
+      } else if (requestedEngagement !== "" && input.snapshot.engagements.every((engagement) => engagement.id !== requestedEngagement)) {
+        derived.push({
+          field: "engagementId",
+          message: "Choose an available engagement.",
+          display: "Choose an available engagement.",
+        });
+      } else {
+        derived.push({ field: "engagementId", message: "Choose an engagement for this client." });
+      }
     }
     if (unavailableProject !== undefined) {
-      derived.push({ field: "projectId", message: unavailableProjectMessage(unavailableProject) });
+      derived.push({
+        field: "projectId",
+        message: unavailableProjectMessage(unavailableProject),
+        display: unavailableProjectMessage(unavailableProject),
+      });
     }
     if (placementConflict !== undefined) {
-      derived.push({ field: "projectId", message: placementConflict.message });
+      derived.push({ field: "projectId", message: placementConflict.message, display: placementConflict.message });
     }
   }
-  const mergedErrors: FieldError[] = [...errors];
+  // Reconcile: a confirmed parent mismatch or unknown-project summary is
+  // replaced in place by its snapshot-derived Project reason while retaining
+  // the raw summary as the FieldError message, so the person reads the readable
+  // instruction once; every independently discovered problem follows.
+  const mergedErrors: FieldError[] = [];
+  const placements: { raw: RegExp; replacement: FieldError }[] = [];
+  if (placementConflict !== undefined) {
+    placements.push({
+      raw: /^Project .+ does not belong to Engagement .+$/u,
+      replacement: { field: "projectId", message: "placement conflict", display: placementConflict.message },
+    });
+  }
+  if (unavailableProject !== undefined) {
+    const displayed = unavailableProjectMessage(unavailableProject);
+    placements.push({
+      raw: /^(?:No project with id|Project .+ does not belong to Engagement )/u,
+      replacement: { field: "projectId", message: "unavailable project", display: displayed },
+    });
+  }
+  for (const fieldError of errors) {
+    const matched = placements.find(
+      (placement) => placement.replacement.field === fieldError.field && placement.raw.test(fieldError.message),
+    );
+    if (matched === undefined) {
+      mergedErrors.push(fieldError);
+      continue;
+    }
+    if (fieldError.display === matched.replacement.display) {
+      mergedErrors.push(fieldError);
+      continue;
+    }
+    mergedErrors.push({
+      ...fieldError,
+      display: matched.replacement.display,
+    });
+  }
   for (const candidate of derived) {
-    if (!mergedErrors.some((error) => error.field === candidate.field && error.message === candidate.message)) {
-      mergedErrors.push(candidate);
+    const generic = "Choose an engagement for this client.";
+    const existing = mergedErrors.findIndex(
+      (error) =>
+        error.field === candidate.field &&
+        ((error.display ?? error.message) === (candidate.display ?? candidate.message) ||
+          (candidate.field === "engagementId" && error.message === generic && candidate.message !== generic)),
+    );
+    if (existing >= 0) {
+      mergedErrors[existing] = { ...mergedErrors[existing]!, ...candidate };
+      continue;
     }
+    mergedErrors.push(candidate);
   }
-  const prepared: EditorInput =
-    mergedErrors.length === errors.length ? input : { ...input, errors: mergedErrors };
+  const prepared: EditorInput = { ...input, errors: mergedErrors };
   const rule: RoundingRule = compatible?.roundingRule ?? DEFAULT_ROUNDING_RULE;
   const fallbackRate = compatible === undefined || compatible.applicableRate === null ? null : compatible.applicableRate;
   const defaultRate = fallbackRate === null ? "" : String(fallbackRate);
