@@ -302,6 +302,76 @@ describe("history preferences", () => {
   });
 
   // -------------------------------------------------------------------------
+  // D1: a descending Tasks sort survives correcting only the submitted value
+  // -------------------------------------------------------------------------
+
+  it("D1: a bad value beside a descending sort is refused, and correcting only the value keeps the descending sort", async () => {
+    const captured: Captured[] = [];
+    const app = await running({ routes: (store) => captureRoutes(registerRoutes(store), captured) });
+    try {
+      await seed(app.store);
+      const jar: CookieJar = new Map([
+        ["devmesh_show_done", "0"],
+        ["devmesh_show_closed", "1"],
+      ]);
+      const refused = await send(app.origin, {
+        method: "POST",
+        path: "/preferences/history",
+        body: "kind=done&value=2&returnTo=%2Ftasks&sort=title-desc",
+        headers: { cookie: cookieHeader(jar) },
+      });
+      assert.equal(refused.status, 400);
+      assert.match(refused.body, /Choose a valid history preference\./);
+      assert.equal(refused.headers.location, undefined, "a refused submission redirects nowhere");
+      assert.equal(setCookies(refused).length, 0, "a refused submission writes no cookie");
+      assert.equal(refused.headers["cache-control"], "no-store");
+
+      captured.length = 0;
+      const before = await send(app.origin, {
+        method: "GET",
+        path: "/tasks",
+        headers: { cookie: cookieHeader(jar) },
+      });
+      assert.equal(before.status, 200);
+      const seenBefore = historyOf(captured);
+      assert.equal(seenBefore.path, "/tasks");
+      assert.equal(seenBefore.hasHistory, true);
+      assert.deepEqual(seenBefore.history, { showDone: false, showClosed: true });
+
+      const corrected = await send(app.origin, {
+        method: "POST",
+        path: "/preferences/history",
+        body: "kind=done&value=1&returnTo=%2Ftasks&sort=title-desc",
+        headers: { cookie: cookieHeader(jar) },
+      });
+      assert.equal(corrected.status, 303);
+      assert.equal(corrected.headers.location, "/tasks?sort=title-desc");
+      assert.equal(corrected.headers["cache-control"], "no-store");
+      const cookies = setCookies(corrected);
+      assert.equal(cookies.length, 1, "exactly one preference cookie is written");
+      assert.equal(
+        cookies[0],
+        "devmesh_show_done=1; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax",
+      );
+      applySetCookies(jar, cookies);
+
+      captured.length = 0;
+      const followed = await send(app.origin, {
+        method: "GET",
+        path: corrected.headers.location as string,
+        headers: { cookie: cookieHeader(jar) },
+      });
+      assert.equal(followed.status, 200);
+      const seen = historyOf(captured);
+      assert.equal(seen.path, "/tasks");
+      assert.equal(seen.hasHistory, true);
+      assert.deepEqual(seen.history, { showDone: true, showClosed: true });
+    } finally {
+      await app.close();
+    }
+  });
+
+  // -------------------------------------------------------------------------
   // D2: independent cookies, replacing only the submitted choice
   // -------------------------------------------------------------------------
 
@@ -348,6 +418,77 @@ describe("history preferences", () => {
       assert.equal(fresh.status, 200);
       const freshSeen = historyOf(captured);
       assert.deepEqual(freshSeen.history, { showDone: false, showClosed: false });
+    } finally {
+      await app.close();
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // D2: a refused descending sort leaves both choices on, and a corrected sort is accepted
+  // -------------------------------------------------------------------------
+
+  it("D2: an unlisted descending sort is refused with both preferences intact and retrying with client-desc turns only Show done off", async () => {
+    const captured: Captured[] = [];
+    const app = await running({ routes: (store) => captureRoutes(registerRoutes(store), captured) });
+    try {
+      await seed(app.store);
+      const jar: CookieJar = new Map([
+        ["devmesh_show_done", "1"],
+        ["devmesh_show_closed", "1"],
+      ]);
+      const refused = await send(app.origin, {
+        method: "POST",
+        path: "/preferences/history",
+        body: "kind=done&value=0&returnTo=%2Ftasks&sort=owner-desc",
+        headers: { cookie: cookieHeader(jar) },
+      });
+      assert.equal(refused.status, 400);
+      assert.match(refused.body, /Choose a valid history preference\./);
+      assert.equal(refused.headers.location, undefined, "a refused submission redirects nowhere");
+      assert.equal(setCookies(refused).length, 0, "a refused submission writes no cookie");
+      assert.equal(refused.headers["cache-control"], "no-store");
+
+      captured.length = 0;
+      const before = await send(app.origin, {
+        method: "GET",
+        path: "/tasks",
+        headers: { cookie: cookieHeader(jar) },
+      });
+      assert.equal(before.status, 200);
+      const seenBefore = historyOf(captured);
+      assert.equal(seenBefore.path, "/tasks");
+      assert.equal(seenBefore.hasHistory, true);
+      assert.deepEqual(seenBefore.history, { showDone: true, showClosed: true });
+
+      const retried = await send(app.origin, {
+        method: "POST",
+        path: "/preferences/history",
+        body: "kind=done&value=0&returnTo=%2Ftasks&sort=client-desc",
+        headers: { cookie: cookieHeader(jar) },
+      });
+      assert.equal(retried.status, 303);
+      assert.equal(retried.headers.location, "/tasks?sort=client-desc");
+      assert.equal(retried.headers["cache-control"], "no-store");
+      const cookies = setCookies(retried);
+      assert.equal(cookies.length, 1, "exactly one preference cookie is written");
+      assert.equal(
+        cookies[0],
+        "devmesh_show_done=0; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax",
+      );
+      applySetCookies(jar, cookies);
+      assert.equal(jar.get("devmesh_show_closed"), "1", "the other preference stays");
+
+      captured.length = 0;
+      const followed = await send(app.origin, {
+        method: "GET",
+        path: retried.headers.location as string,
+        headers: { cookie: cookieHeader(jar) },
+      });
+      assert.equal(followed.status, 200);
+      const seen = historyOf(captured);
+      assert.equal(seen.path, "/tasks");
+      assert.equal(seen.hasHistory, true);
+      assert.deepEqual(seen.history, { showDone: false, showClosed: true });
     } finally {
       await app.close();
     }
@@ -625,6 +766,52 @@ describe("history preference destinations", () => {
     }
   });
 
+  it("accepts a done date-desc return to /tasks without touching the workspace", async () => {
+    const captured: Captured[] = [];
+    const app = await running({ routes: (store) => captureRoutes(registerRoutes(store), captured) });
+    try {
+      await seed(app.store);
+      const workspace = join(app.directory, "workspace.json");
+      const beforeBytes = readFileSync(workspace);
+      const beforeSnapshot = snapshotJson(app.store.snapshot());
+      const beforeActivity = JSON.stringify(app.store.snapshot().activity);
+      const jar: CookieJar = new Map([["devmesh_show_closed", "1"]]);
+      const reply = await send(app.origin, {
+        method: "POST",
+        path: "/preferences/history",
+        body: "kind=done&value=1&returnTo=%2Ftasks&sort=date-desc",
+        headers: { cookie: cookieHeader(jar) },
+      });
+      assert.equal(reply.status, 303);
+      assert.equal(reply.headers.location, "/tasks?sort=date-desc");
+      assert.equal(reply.headers["cache-control"], "no-store");
+      const cookies = setCookies(reply);
+      assert.equal(cookies.length, 1, "exactly one preference cookie is written");
+      assert.equal(
+        cookies[0],
+        "devmesh_show_done=1; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax",
+      );
+      applySetCookies(jar, cookies);
+
+      captured.length = 0;
+      const followed = await send(app.origin, {
+        method: "GET",
+        path: reply.headers.location as string,
+        headers: { cookie: cookieHeader(jar) },
+      });
+      assert.equal(followed.status, 200);
+      const seen = historyOf(captured);
+      assert.equal(seen.path, "/tasks");
+      assert.equal(seen.hasHistory, true);
+      assert.deepEqual(seen.history, { showDone: true, showClosed: true });
+      assert.deepEqual(readFileSync(workspace), beforeBytes, "workspace.json bytes are unchanged");
+      assert.equal(snapshotJson(app.store.snapshot()), beforeSnapshot, "snapshots are unchanged");
+      assert.equal(JSON.stringify(app.store.snapshot().activity), beforeActivity, "activity is unchanged");
+    } finally {
+      await app.close();
+    }
+  });
+
   it("refuses invalid sorts, empty sorts, wrong sorts for items and non-allowlisted destinations", async () => {
     const app = await running();
     try {
@@ -656,6 +843,34 @@ describe("history preference destinations", () => {
         const reply = await send(app.origin, { method: "POST", path: "/preferences/history", body });
         assert.equal(reply.status, 400, `${body} is refused`);
         assert.match(reply.body, /Choose a valid history preference\./);
+        assert.equal(setCookies(reply).length, 0, `${body} writes no cookie`);
+        assert.equal(reply.headers["cache-control"], "no-store");
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("refuses descending sorts for Work items, for Show closed and for Tasks destinations carrying a query", async () => {
+    const app = await running();
+    try {
+      await seed(app.store);
+      const descending = ["title-desc", "date-desc", "client-desc"];
+      const invalidBodies: string[] = [];
+      for (const sort of descending) {
+        for (const kind of ["done", "closed"]) {
+          invalidBodies.push(`kind=${kind}&value=1&returnTo=%2Fitems&sort=${sort}`);
+        }
+        invalidBodies.push(`kind=closed&value=1&returnTo=%2Ftasks&sort=${sort}`);
+      }
+      // A destination that already carries an encoded query is still refused
+      // even beside a descending sort the kind=done Tasks branch would accept.
+      invalidBodies.push("kind=done&value=1&returnTo=%2Ftasks%3Fsort%3Dclient&sort=title-desc");
+      for (const body of invalidBodies) {
+        const reply = await send(app.origin, { method: "POST", path: "/preferences/history", body });
+        assert.equal(reply.status, 400, `${body} is refused`);
+        assert.match(reply.body, /Choose a valid history preference\./);
+        assert.equal(reply.headers.location, undefined, `${body} sets no Location`);
         assert.equal(setCookies(reply).length, 0, `${body} writes no cookie`);
         assert.equal(reply.headers["cache-control"], "no-store");
       }

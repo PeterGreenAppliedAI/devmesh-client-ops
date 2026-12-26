@@ -55,6 +55,9 @@ const COLLECTION_SORTS: Readonly<Record<CollectionPath, readonly string[]>> = Ob
   "/items": Object.freeze(["title", "client"]),
 });
 
+/** The descending Tasks sorts a `Show done` submission may return to `/tasks` with. */
+const DONE_DESCENDING_SORTS: readonly string[] = Object.freeze(["title-desc", "client-desc", "date-desc"]);
+
 /** The id grammar the existing internal redirect patterns already accept. */
 const ID_GRAMMAR = /^[A-Za-z0-9_-]+$/;
 
@@ -173,8 +176,10 @@ export function isHistoryDestination(path: string): boolean {
  * The kind names which fixed cookie to write, and the value must be the literal
  * `1` or `0`. The destination is validated before anything is built: only the
  * allowlisted paths reach the redirect builder. A collection destination takes
- * its optional sort from its own closed list and nothing else; a hierarchy or
- * board destination keeps its canonical path and ignores a supplied sort.
+ * its optional sort from its own closed list and nothing else, with one
+ * kind-specific exception: a `done` submission returning to `/tasks` may also
+ * use the literal descending Tasks sorts in `DONE_DESCENDING_SORTS`; a
+ * hierarchy or board destination keeps its canonical path and ignores a supplied sort.
  * Anything else yields the failure sentinel, so the caller answers `400`
  * without echoing the submitted destination and without writing a cookie.
  */
@@ -192,7 +197,10 @@ export function historyPreference(
   if (path === "/tasks" || path === "/items") {
     const sort = form.sort;
     if (sort !== undefined) {
-      if (!COLLECTION_SORTS[path].includes(sort)) return HISTORY_PREFERENCE_FAILURE;
+      const allowed =
+        COLLECTION_SORTS[path].includes(sort) ||
+        (kind === "done" && path === "/tasks" && DONE_DESCENDING_SORTS.includes(sort));
+      if (!allowed) return HISTORY_PREFERENCE_FAILURE;
       location = `${path}?sort=${sort}`;
     }
   }
