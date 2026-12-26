@@ -181,7 +181,13 @@ function controlErrors(
   };
 }
 
-/** One labelled field wrapper: a real label-for, the control and any error slot. */
+/**
+ * One labelled field wrapper: a real label-for, the control, any error slot and
+ * optional trailing field content. Inline field content may name the element it
+ * renders as the control's ordinary accessible description; a submitted field
+ * error keeps its exclusive association and the content stays an unassociated
+ * helper.
+ */
 function labelled(
   prefix: string,
   name: string,
@@ -190,16 +196,21 @@ function labelled(
   errors: readonly FieldError[],
   cls = "te-field",
   optional = false,
+  content?: { readonly id: string; readonly html: string },
 ): string {
   const { attrs, message } = controlErrors(prefix, name, errors);
   const optionalTag = optional && !label.includes("(optional)")
     ? ` <span class="te-optional">(optional)</span>`
     : "";
-  const labelledControl = control.replace(`name="${escapeHtml(name)}"`, `name="${escapeHtml(name)}"${attrs}`);
+  const describedBy = content === undefined || attrs !== ""
+    ? ""
+    : dataAttr("aria-describedby", content.id);
+  const labelledControl = control.replace(`name="${escapeHtml(name)}"`, `name="${escapeHtml(name)}"${attrs}${describedBy}`);
   return (
     `<div class="${escapeHtml(cls)}">` +
     `<label class="te-label" for="${escapeHtml(controlId(prefix, name))}">${escapeHtml(label)}${optionalTag}</label>` +
     `<div class="te-control">${labelledControl}${message}</div>` +
+    (content === undefined ? "" : content.html) +
     `</div>`
   );
 }
@@ -365,16 +376,20 @@ function renderPlacementMarkup(
       );
       const body = clientEngagements.length === 0
         ? `Add an engagement for ${escapeHtml(client.label)} before logging this time. ${setupLink}`
-        : `Choose an engagement for ${escapeHtml(client.label)}.`;
+        : `Choose an engagement for <strong>${escapeHtml(client.label)}.</strong>`;
       return `<span class="te-pre te-pre-c${clientIndex.get(client.id)}" data-prereq-for="${escapeHtml(client.id)}"${active ? "" : " hidden"}>${body}</span>`;
     });
     const emptyPrereq = `<span class="te-pre te-pre-empty" data-prereq-empty${selection.clientId === "" ? "" : " hidden"}>Choose a client to set the placement.</span>`;
+    const guidanceId = `${controlId(prefix, "engagementId")}-guidance`;
+    const guidance = `<p class="te-prerequisite" id="${escapeHtml(guidanceId)}" data-placement-prerequisite>${emptyPrereq}${prerequisiteSpans.join("")}</p>`;
     return (
       `<div class="te-placement" data-placement-group>` +
       labelled(prefix, "clientId", "Client (required)", clientControl, errors, "te-field te-wide") +
-      labelled(prefix, "engagementId", "Engagement (required)", engagementControl, errors, "te-field te-placement-field") +
+      labelled(prefix, "engagementId", "Engagement (required)", engagementControl, errors, "te-field te-placement-field", false, {
+        id: guidanceId,
+        html: guidance,
+      }) +
       labelled(prefix, "projectId", "Project", projectControl, errors, "te-field te-placement-field", true) +
-      `<p class="te-prerequisite te-wide" data-placement-prerequisite>${emptyPrereq}${prerequisiteSpans.join("")}</p>` +
       `</div>`
     );
   }

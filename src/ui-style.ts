@@ -299,7 +299,13 @@ const MANUAL_RATE_STYLES = [
   'form.te-editor-manual[data-mode="manual"] .te-pane-title h2 .ico{width:20px;height:20px;color:var(--link)}',
   'form.te-editor-manual[data-mode="manual"] .te-placement,form.te-editor-manual[data-mode="manual"] .te-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-6) var(--space-4);padding:var(--space-6) var(--space-4) var(--space-4)}',
   'form.te-editor-manual[data-mode="manual"] .te-placement{margin-top:var(--space-0);padding-bottom:var(--space-0);border-bottom:var(--space-0) solid var(--divider)}',
-  'form.te-editor-manual[data-mode="manual"] .te-prerequisite{margin:var(--space-0);font-size:var(--size-sm);font-weight:var(--weight-bold);padding:var(--space-2) var(--space-3);background:var(--warning-bg);color:var(--warning-text);border-radius:var(--radius-control)}',
+  // The engagement instruction is plain helper text on the field background,
+  // comfortably wrapped beneath its selector with only a small top gap; the
+  // escaped client name is the only emphasized part and the setup link stays
+  // underlined so it remains identifiable within the sentence.
+  'form.te-editor-manual[data-mode="manual"] .te-prerequisite{margin:var(--space-1) var(--space-0) var(--space-0);padding:var(--space-0);background:var(--surface);color:var(--muted);font-size:var(--size-sm);font-weight:var(--weight-normal);line-height:var(--line-height);text-wrap:balance;overflow-wrap:anywhere}',
+  'form.te-editor-manual[data-mode="manual"] .te-prerequisite strong{color:var(--text);font-weight:var(--weight-semibold)}',
+  'form.te-editor-manual[data-mode="manual"] .te-prerequisite a{color:var(--muted);text-decoration:underline;text-underline-offset:0.15em}',
   'form.te-editor-manual[data-mode="manual"] .te-calc,form.te-editor-manual[data-mode="manual"] .te-amount{padding:var(--space-4)}',
   'form.te-editor-manual[data-mode="manual"] .te-conversion{justify-content:space-between;padding:var(--space-3) var(--space-4) var(--space-2);color:var(--info-text);background:var(--info-bg);border-radius:var(--radius-control)}',
   'form.te-editor-manual[data-mode="manual"] .te-conversion b{display:block;font-size:var(--size-md);line-height:1.5;letter-spacing:var(--tracking-heading)}',

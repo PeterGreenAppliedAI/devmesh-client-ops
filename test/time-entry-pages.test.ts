@@ -940,40 +940,28 @@ describe("manual rate separation", () => {
       await form.locator('[data-placement-select="client"]').selectOption("client-1");
       await form.locator('[data-placement-select="engagement"]').selectOption("engagement-2");
       await form.locator('[data-field="minutes"]').fill("30");
-      const divider = await form.evaluate((node) => {
+      const placement = await form.evaluate((node) => {
         const root = node as HTMLFormElement;
-        const group = root.querySelector("[data-placement-group]");
-        if (!(group instanceof HTMLElement)) return null;
-        const panel = group.parentElement;
-        const style = getComputedStyle(group);
-        const rect = group.getBoundingClientRect();
-        const panelRect = panel === null ? null : panel.getBoundingClientRect();
-        const controls = Array.from(group.querySelectorAll("select, input, button"));
+        const placement = root.querySelector("[data-placement-group]");
+        if (!(placement instanceof HTMLElement)) return null;
+        const controls = Array.from(placement.querySelectorAll("select, input, button"));
         const controlsBottom = controls.reduce(
           (lowest, control) => Math.max(lowest, control.getBoundingClientRect().bottom),
           Number.NEGATIVE_INFINITY,
         );
+        const eng = root.querySelector('[data-placement-select="engagement"]')!;
+        const proj = root.querySelector('[data-placement-select="project"]')!;
         return {
-          borderStyle: style.borderBottomStyle,
-          borderWidth: style.borderBottomWidth,
-          borderColor: style.borderBottomColor,
-          bottomPadding: style.paddingBottom,
-          left: rect.left,
-          right: rect.right,
-          panelLeft: panelRect === null ? Number.NaN : panelRect.left,
-          panelRight: panelRect === null ? Number.NaN : panelRect.right,
-          borderTop: rect.bottom,
           controlsBottom,
+          projectBeside: proj.getBoundingClientRect().left > eng.getBoundingClientRect().right - 1,
           dateTop: root.querySelector('[data-field="date"]')?.getBoundingClientRect().top ?? Number.NaN,
           minutesTop: root.querySelector('[data-field="minutes"]')?.getBoundingClientRect().top ?? Number.NaN,
         };
       });
-      assert.ok(divider !== null, "the manual form renders one placement group");
-      assert.equal(computedPixel(divider.borderWidth, "placement bottom border"), 0, "the placement group draws no separate divider");
-      assert.ok(Math.abs(divider.left - divider.panelLeft) <= 1.5, "the placement group spans the panel's width on the left");
-      assert.ok(Math.abs(divider.right - divider.panelRight) <= 1.5, "the placement group spans the panel's width on the right");
-      assert.ok(divider.controlsBottom <= divider.dateTop, "the Date field follows the placement controls in the same field grid");
-      assert.ok(divider.controlsBottom <= divider.minutesTop, "the Minutes field follows the placement controls in the same field grid");
+      assert.ok(placement !== null, "the manual form renders one placement group");
+      assert.equal(placement.projectBeside, true, "optional Project sits beside Engagement on the desktop");
+      assert.ok(placement.controlsBottom <= placement.dateTop, "the Date field follows the placement controls in the same field grid");
+      assert.ok(placement.controlsBottom <= placement.minutesTop, "the Minutes field follows the placement controls in the same field grid");
       const card = await readAmountCard(browser);
       assert.equal(card.rate, "", "the rate box starts empty");
       assert.equal(card.rule, "Nearest half hour", "the retainer's rounding rule is named");
@@ -3162,6 +3150,148 @@ describe("the dedicated Time entry pages", () => {
     assert.equal(saved.description, "Revised");
     assert.equal(saved.minutes, 45);
     assert.equal(saved.endedAt, localInstant(10, 0, 45), "the original end seconds are kept");
+  });
+
+  it("D1: the phone placement groups the engagement instruction between Engagement and optional Project", async () => {
+    const { base } = await startApp({ seed: seedRetainerSite });
+    await withDetachedPage({ width: 390, theme: "light" }, async (browser) => {
+      await browser.goto(`${base}/new/time-entry`, { waitUntil: "load" });
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      const engagement = form.locator('[data-placement-select="engagement"]');
+      const project = form.locator('[data-placement-select="project"]');
+      const instruction = form.locator("[data-placement-prerequisite]");
+      assert.equal(await engagement.inputValue(), "", "Engagement shows Choose an engagement");
+      assert.equal(
+        await engagement.locator("option:checked").innerText(),
+        "Choose an engagement",
+        "Engagement shows its empty choice",
+      );
+      assert.equal(await project.inputValue(), "", "Project starts Unassigned");
+      assert.equal(await project.locator("option:checked").innerText(), "Unassigned", "Project shows Unassigned");
+      const wanted = "Choose an engagement for Northwind Advisory.";
+      const visibleInstruction = (await instruction.innerText()).replace(/\s+/g, " ").trim();
+      assert.equal(visibleInstruction, wanted, "the instruction is shown once with the client name");
+      const described = await engagement.evaluate((node) => {
+        const tokens = (node.getAttribute("aria-describedby") ?? "").split(/\s+/).filter((token) => token !== "");
+        const doc = node.ownerDocument;
+        return tokens
+          .map((token) => doc.getElementById(token))
+          .filter((one): one is HTMLElement => one !== null)
+          .map((one) =>
+            Array.from(one.querySelectorAll("[data-prereq-for],[data-prereq-empty]"))
+              .filter((span) => !(span as HTMLElement).hidden && span.getClientRects().length > 0)
+              .map((span) => (span as HTMLElement).innerText.replace(/\s+/g, " ").trim())
+              .join(" "),
+          )
+          .join(" ");
+      });
+      assert.equal(described, wanted, "Engagement's accessible description is the visible instruction");
+      const bounds = await form.evaluate((node) => {
+        const root = node as HTMLFormElement;
+        const eng = root.querySelector('[data-placement-select="engagement"]')!;
+        const proj = root.querySelector('[data-placement-select="project"]')!;
+        const prereq = root.querySelector("[data-placement-prerequisite]")!;
+        const labelOf = (control: Element) => {
+          const label = root.querySelector(`label[for="${control.id}"]`);
+          return label === null ? NaN : label.getBoundingClientRect().top;
+        };
+        const r = (el: Element) => el.getBoundingClientRect();
+        return {
+          engBottom: r(eng).bottom,
+          engLeft: r(eng).left,
+          engRight: r(eng).right,
+          projectLabelTop: labelOf(proj),
+          projectLeft: r(proj).left,
+          projectTop: r(proj).top,
+          instrTop: r(prereq).top,
+          instrBottom: r(prereq).bottom,
+          instrLeft: r(prereq).left,
+          instrRight: r(prereq).right,
+          viewport: window.innerWidth,
+        };
+      });
+      assert.ok(bounds.instrTop >= bounds.engBottom - 1, "the instruction sits directly beneath the Engagement selector");
+      assert.ok(bounds.projectLabelTop >= bounds.instrBottom - 1, "the Project label follows the instruction");
+      assert.ok(bounds.instrLeft >= -0.5 && bounds.instrRight <= bounds.viewport + 0.5, "the instruction fits within the phone viewport");
+      assert.ok(
+        bounds.instrTop - bounds.engBottom < bounds.projectLabelTop - bounds.instrBottom,
+        "the instruction is closer to Engagement than to Project, so it reads as Engagement's helper",
+      );
+      assert.ok(bounds.projectLeft >= -0.5 && bounds.projectLeft < bounds.viewport, "Project stacks below on the phone");
+    });
+  });
+
+  it("D2: the instruction returns beneath Engagement while Project stays on the right and Confirm entry saves the entry", async () => {
+    const { store, base } = await startApp({ seed: seedRetainerSite });
+    const before = (store.snapshot().timeEntries ?? []).length;
+    await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await browser.goto(`${base}/new/time-entry`, { waitUntil: "load" });
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      const engagement = form.locator('[data-placement-select="engagement"]');
+      const project = form.locator('[data-placement-select="project"]');
+      const instruction = form.locator("[data-placement-prerequisite]");
+      assert.equal(await instruction.isVisible(), true, "the fresh form shows the engagement instruction");
+      await engagement.selectOption("engagement-1");
+      assert.equal(await instruction.isVisible(), false, "choosing Spring Planning Review hides the instruction");
+      await engagement.selectOption("");
+      assert.equal(await instruction.isVisible(), true, "clearing Engagement restores the instruction");
+      assert.equal(
+        (await instruction.innerText()).replace(/\s+/g, " ").trim(),
+        "Choose an engagement for Northwind Advisory.",
+        "the restored instruction names the client",
+      );
+      const layout = await form.evaluate((node) => {
+        const root = node as HTMLFormElement;
+        const eng = root.querySelector('[data-placement-select="engagement"]')!;
+        const proj = root.querySelector('[data-placement-select="project"]')!;
+        const prereq = root.querySelector("[data-placement-prerequisite]")!;
+        const r = (el: Element) => el.getBoundingClientRect();
+        const placement = root.querySelector("[data-placement-group]")!;
+        const controls = Array.from(placement.querySelectorAll("select, input, button"));
+        const controlsBottom = controls.reduce((low, c) => Math.max(low, r(c).bottom), Number.NEGATIVE_INFINITY);
+        return {
+          engLeft: r(eng).left,
+          engRight: r(eng).right,
+          engBottom: r(eng).bottom,
+          instrLeft: r(prereq).left,
+          instrRight: r(prereq).right,
+          instrTop: r(prereq).top,
+          projectLeft: r(proj).left,
+          controlsBottom,
+          dateTop: root.querySelector('[data-field="date"]')!.getBoundingClientRect().top,
+          minutesTop: root.querySelector('[data-field="minutes"]')!.getBoundingClientRect().top,
+        };
+      });
+      assert.ok(layout.instrTop >= layout.engBottom - 1, "the instruction sits beneath the Engagement selector");
+      assert.ok(layout.instrLeft >= layout.engLeft - 2 && layout.instrRight <= layout.engRight + 2, "the instruction stays within the Engagement column");
+      assert.ok(layout.projectLeft > layout.instrRight, "Project stays beside Engagement on the right");
+      assert.ok(layout.controlsBottom <= layout.dateTop, "placement precedes Date");
+      assert.ok(layout.controlsBottom <= layout.minutesTop, "placement precedes Minutes");
+      await engagement.selectOption("engagement-2");
+      assert.equal(await instruction.isVisible(), false, "choosing Annual Advisory Retainer hides the instruction");
+      await form.locator('[data-field="date"]').fill("2026-12-18");
+      await form.locator('[data-field="minutes"]').fill("30");
+      await form.locator('[data-field="kind"]').selectOption("prep");
+      await form.locator('[data-field="type"]').selectOption("billable");
+      await form.locator('[data-field="description"]').fill("Planning");
+      assert.equal(await form.locator("[data-rate-input]").inputValue(), "", "the rate stays blank");
+      assert.equal(await project.inputValue(), "", "Project stays Unassigned");
+      await Promise.all([
+        browser.waitForURL((url) => new URL(url).pathname === "/time", { timeout: 15000 }),
+        form.locator('button[name="action"][value="confirm"]').click(),
+      ]);
+    });
+    const entries = store.snapshot().timeEntries ?? [];
+    assert.equal(entries.length, before + 1, "one additional entry is stored");
+    const saved = entries[entries.length - 1]!;
+    assert.equal(saved.state, "confirmed", "the entry is confirmed");
+    assert.equal(saved.engagementId, "engagement-2", "the entry belongs to Annual Advisory Retainer");
+    assert.equal(saved.projectId, undefined, "the entry carries no project");
+    assert.equal(saved.date, "2026-12-18", "the submitted date is stored");
+    assert.equal(saved.minutes, 30, "the submitted minutes are stored");
+    assert.equal(saved.kind, "prep", "the submitted kind is stored");
+    assert.equal(saved.type, "billable", "the submitted type is stored");
+    assert.equal(saved.description, "Planning", "the submitted description is stored");
   });
 
   /**
