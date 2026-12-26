@@ -1,11 +1,9 @@
-# Client work items
+# Client detail
 
-**A · Paired controls** puts a filled Add work item button beside Show closed. On phones the two controls share a row below the heading. I recommend A because it echoes Add task and keeps both controls visible together at 390 px.
+On `clients-client-1.html`, the single **Add work item** button moves from Decisions to the Work items header. Its plus icon and filled style echo **Add task**. People can start a work item beside **Show closed** without scrolling through the meetings list.
 
-**B · Inline action** pairs the title with a small indigo plus and text action, like Add meeting. The switch sits separately on the right on desktop and moves below on phones.
+At 1366 px, the heading and both controls share one line. At 390 px, the controls sit together on a second line below the heading. Both retain a 44 px minimum target height in light and dark themes.
 
-**C · Full-width action** gives creation its own navy button beneath the title and switch. It has the largest tap target and draws the most attention.
+The button opens a static form for the current client. The engagement selector lists that client’s four engagements. Choosing an engagement with projects reveals the optional project field. Cancel, Close or Escape dismisses the form. Saving is disabled in this preview.
 
-All three remove the action from Decisions. The static previews combine the current client's engagement choice and work-item form in a popover. Saving is disabled.
-
-Chromium could not launch here. I checked the markup, contrast and text widths against the supplied page and reference dimensions. Visual verification remains open.
+The shared navigation, client information and other panels retain their existing layout and content.
