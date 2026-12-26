@@ -330,10 +330,11 @@ export const TASK_STYLE = [
   ".direction-option:hover{background:var(--surface-muted);color:var(--accent)}",
   ".direction-option:focus-visible{outline:3px solid var(--focus);outline-offset:-2px}",
   ".direction-option[data-selected]{color:var(--accent)}",
-  // The table's heading strip is visually clipped at every width: its semantic
-  // headings stay in the document and keep every column association, while the
-  // rows follow the expanded summary directly.
-  ".tasks-table thead{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}",
+  // The history table's heading strip is visually clipped at every width: its
+  // semantic headings stay in the document and keep every column association,
+  // while the rows follow the expanded summary directly. The task table clips
+  // its own headings only at phone width.
+  ".tasks-history-table thead{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}",
   // Phone width: the label and the direction picker share one row above the
   // three segmented field choices.
   "@media (max-width:560px){" +
@@ -342,6 +343,7 @@ export const TASK_STYLE = [
     ".sort-field{padding:var(--space-2) var(--space-1);gap:6px;min-height:40px;overflow-wrap:anywhere;white-space:normal}" +
     ".direction>summary{border-color:transparent;padding-right:var(--space-6)}" +
     ".direction .caret{right:var(--space-0)}" +
+    ".tasks-table thead{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}" +
     ".tasks-table thead>tr{display:block}" +
     "}",
   "@media (max-width:350px){.sort-field .ico{display:none}}",
