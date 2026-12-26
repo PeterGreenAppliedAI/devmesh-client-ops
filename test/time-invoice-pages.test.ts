@@ -765,6 +765,75 @@ describe("registered invoice memo pages", () => {
     assert.equal(page.withAttr("data-invoice-confirm").length, 0, "no confirmation form is generated on opening");
   });
 
+  it("D2: refuses a blank suffix with suffix guidance while keeping the valid dates", async () => {
+    const { store, base, dir } = await startApp();
+    const refused = await send(base, {
+      method: "POST",
+      path: "/time/invoice-memo/preview",
+      form: { suffix: "", from: "2026-12-14", to: "2026-12-18" },
+    });
+    assert.equal(refused.status, 400, "a blank suffix refuses the preview for correction");
+    const page = new Page(refused.body);
+    const period = scopedForm(refused.body, "data-invoice-period");
+    assert.equal(period.action, "/time/invoice-memo/preview");
+    assert.equal(period.submitLabel, "Update preview");
+    assert.equal(period.value("suffix"), "", "the blank suffix stays an editable blank");
+    assert.equal(period.value("from"), "2026-12-14", "the valid From date is restored");
+    assert.equal(period.value("to"), "2026-12-18", "the valid To date is restored");
+    const suffix = period.controlLabeled("Invoice suffix");
+    assert.ok(suffix !== undefined, "the invoice suffix control keeps its label");
+    assert.equal(suffix.value, "", "the suffix control is editable and blank");
+    assert.equal(suffix.invalid, true, "the suffix control is marked invalid");
+    assert.equal(suffix.inlineErrors.length, 1, "the suffix control carries one associated correction");
+    assert.match(suffix.inlineErrors[0], /invoice suffix must be nonblank/u);
+    assert.equal(period.control("from")?.invalid, false, "the valid From date is not challenged");
+    assert.equal(period.control("to")?.invalid, false, "the valid To date is not challenged");
+    assert.equal(page.having("role", "alert").length, 1, "the original alert heads the correction");
+
+    // Both unreviewed cards: the memo names the suffix step, the total stays
+    // neutral, marking is refused and no reviewed output is shown.
+    const memoCards = page.withAttr("data-invoice-memo");
+    const totalCards = page.withAttr("data-invoice-total");
+    assert.equal(memoCards.length, 1, "one Memo preview card stands beside the correction");
+    assert.equal(totalCards.length, 1, "one Invoice total card stands beside the correction");
+    assert.equal(page.withAttr("data-invoice-unreviewed").length, 2, "both cards are unreviewed");
+    const memoGuidance = visibleText(page.withAttr("data-invoice-memo-guidance")[0]);
+    assert.match(memoGuidance, /suffix/u, "the memo guidance names the suffix correction");
+    assert.match(memoGuidance, /preview/u, "the memo guidance asks for an updated preview");
+    assert.equal(/period/u.test(memoGuidance), false, "the memo guidance does not diagnose the valid period");
+    const totalGuidance = visibleText(page.withAttr("data-invoice-total-guidance")[0]);
+    assert.match(totalGuidance, /follows a successful preview/u);
+    assert.equal(/period/u.test(totalGuidance), false, "the total guidance does not diagnose the valid period");
+    assert.equal(page.within(totalCards[0], "disabled").length, 1, "marking stays disabled on refusal");
+    assert.equal(visibleText(page.within(totalCards[0], "disabled")[0]), "Mark entries invoiced");
+    assert.equal(page.withAttr("data-invoice-mark-trigger").length, 0);
+    assert.equal(page.withAttr("data-invoice-memo-text").length, 0, "no reviewed memo text appears");
+    assert.equal(page.withAttr("data-invoice-amount").length, 0, "no calculated amount appears");
+    assert.equal(page.withAttr("data-invoice-confirm").length, 0, "no confirmation form appears");
+    assert.deepEqual(
+      storedTimeEntries(dir).map((entry) => entry["invoiceNumber"]),
+      ["", ""],
+      "the refusal leaves every invoice number empty",
+    );
+
+    // Retrying the restored form's own values with the suffix entered reviews.
+    const retry = await send(base, {
+      method: "POST",
+      path: period.action,
+      form: { ...period.values, suffix: "012" },
+    });
+    assert.equal(retry.status, 200, "entering the suffix alone previews the selection");
+    const reviewed = new Page(retry.body);
+    assert.equal(reviewed.withAttr("data-invoice-review").length, 1);
+    assert.match(
+      exactText(reviewed.withAttr("data-invoice-memo-text")[0]),
+      /^Invoice DEMO-012, period 12\/14 to 12\/18$/mu,
+    );
+    assert.equal(visibleText(reviewed.withAttr("data-invoice-amount")[0]), "$175");
+    assert.equal(reviewed.withAttr("data-invoice-mark-trigger").length, 1, "marking is available again");
+    assert.equal(storedEntry(store, "time-1").invoiceNumber, "", "previewing still writes nothing");
+  });
+
   it("renders a populated reviewed preview with ordered memo, subtotals and mark confirmation", async () => {
     const { store, base, dir } = await startExampleApp();
     const snapshotBefore = store.snapshot();
