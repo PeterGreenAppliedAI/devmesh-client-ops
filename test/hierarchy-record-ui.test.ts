@@ -1540,9 +1540,16 @@ describe("hierarchy: client-scoped work and creation paths", () => {
           assert.equal(await toggle.count(), 1, `${theme}: Show closed 0 sits in the header`);
           const switchBox = await renderedBox(toggle, `${theme} switch`);
           const addBox = await renderedBox(add, `${theme} add`);
+          const headingBox = await renderedBox(head.locator("h2").first(), `${theme} heading`);
           assert.ok(switchBox.left <= addBox.left, `${theme}: the switch precedes the link`);
-          assert.ok(switchBox.bottom <= addBox.top + LAYOUT_EPSILON || switchBox.right <= addBox.left + LAYOUT_EPSILON,
+          assert.ok(Math.abs(switchBox.top - addBox.top) <= LAYOUT_EPSILON,
+            `${theme}: the switch and the link share one row (${switchBox.top} vs ${addBox.top})`);
+          assert.ok(switchBox.right <= addBox.left + LAYOUT_EPSILON,
             `${theme}: the controls never overlap`);
+          assert.ok(
+            Math.abs(headingBox.top + headingBox.height / 2 - (switchBox.top + switchBox.height / 2)) <= LAYOUT_EPSILON + 2,
+            `${theme}: the icon, heading and both controls share one row at 1366 px`,
+          );
           assert.ok(addBox.right <= 1366 + LAYOUT_EPSILON, `${theme}: the link stays in the viewport`);
           assert.ok(addBox.height >= 44 - LAYOUT_EPSILON, `${theme}: the link keeps a 44 px target`);
           const overflow = await view.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);

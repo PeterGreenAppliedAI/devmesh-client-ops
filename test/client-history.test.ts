@@ -663,17 +663,31 @@ describe("client detail: remembered Show done and Show closed", () => {
             assert.equal(await view.locator(`a[href="${addHref}"]`).count(), 1, `${at}: the scoped destination occurs once`);
             const switchBox = await renderedBox(toggle, `${at} switch`);
             const addBox = await renderedBox(add, `${at} add`);
+            const headingBox = await renderedBox(header.locator("h2").first(), `${at} heading`);
             assert.ok(switchBox.left <= addBox.left, `${at}: the switch precedes the link`);
             const sameRow = Math.abs(switchBox.top - addBox.top) <= LAYOUT_EPSILON;
-            if (sameRow) {
-              assert.ok(switchBox.right <= addBox.left + LAYOUT_EPSILON, `${at}: the two controls never overlap`);
-            } else {
-              assert.ok(switchBox.bottom <= addBox.top + LAYOUT_EPSILON, `${at}: the link follows the switch without overlap`);
-            }
+            assert.ok(sameRow, `${at}: the switch and the link share one row`);
             assert.ok(
-              width <= 760 || sameRow,
-              `${at}: the heading and both controls share one line at desktop width`,
+              switchBox.right <= addBox.left + LAYOUT_EPSILON,
+              `${at}: the two controls never overlap`,
             );
+            const headingCentre = headingBox.top + headingBox.height / 2;
+            const controlsCentre = switchBox.top + switchBox.height / 2;
+            const headingSameRow = Math.abs(headingCentre - controlsCentre) <= LAYOUT_EPSILON + 2;
+            if (width > 760) {
+              assert.ok(
+                headingSameRow,
+                `${at}: the icon, heading and both controls share one row at desktop width (${headingCentre} vs ${controlsCentre})`,
+              );
+            } else {
+              assert.ok(
+                headingBox.bottom <= switchBox.top + LAYOUT_EPSILON,
+                `${at}: the controls take the row beneath the heading on a phone (${headingBox.bottom} vs ${switchBox.top})`,
+              );
+            }
+            const headerBox = await renderedBox(header, `${at} header`);
+            assert.ok(switchBox.left >= headerBox.left - LAYOUT_EPSILON, `${at}: the controls start inside the header gutter`);
+            assert.ok(addBox.right <= headerBox.right + LAYOUT_EPSILON, `${at}: the controls end inside the header gutter`);
             assert.ok(addBox.right <= width + LAYOUT_EPSILON, `${at}: the link stays inside the viewport`);
             assert.ok(switchBox.left >= -LAYOUT_EPSILON, `${at}: the switch stays inside the viewport`);
             assert.ok(switchBox.height >= 44 - LAYOUT_EPSILON, `${at}: the switch keeps a 44 px target`);
@@ -717,6 +731,22 @@ describe("client detail: remembered Show done and Show closed", () => {
               `${at}: the link stays beside the switch once history is revealed`);
             assert.equal(await revealed.getByRole("switch", { name: /Show closed 2/ }).count(), 1,
               `${at}: the switch stays in the header`);
+            const revealedSwitchBox = await renderedBox(
+              revealed.getByRole("switch", { name: /Show closed 2/ }),
+              `${at} revealed switch`,
+            );
+            const revealedAddBox = await renderedBox(
+              revealed.getByRole("link", { name: "Add work item", exact: true }),
+              `${at} revealed add`,
+            );
+            assert.ok(
+              Math.abs(revealedSwitchBox.top - revealedAddBox.top) <= LAYOUT_EPSILON,
+              `${at}: the revealed switch and link still share one row (${revealedSwitchBox.top} vs ${revealedAddBox.top})`,
+            );
+            assert.ok(
+              revealedSwitchBox.right <= revealedAddBox.left + LAYOUT_EPSILON,
+              `${at}: the revealed controls never overlap`,
+            );
             const workPanel = view.locator('[data-work-group="work-items"]');
             assert.equal(await workPanel.getByRole("link", { name: "Closed question", exact: true }).count(), 1,
               `${at}: the closed question is revealed`);
