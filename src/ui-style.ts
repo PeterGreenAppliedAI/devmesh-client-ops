@@ -1620,6 +1620,25 @@ export const UI_STYLE = [
   ".client-pair.client-pair.client-grid .panelhead [data-history-switch]{flex:1 1 auto;margin:var(--space-0) auto var(--space-0) var(--space-0);min-width:0;max-width:100%}",
   ".client-pair.client-pair.client-grid .panelhead [data-history-switch] button{margin-top:var(--space-0);margin-bottom:var(--space-0)}",
   ".client-pair.client-grid [data-work-group] .panelhead{flex-wrap:wrap}",
+  // The client Work items header owns the only client creation action: the
+  // counted Show closed switch first, then the filled plus Add work item link,
+  // grouped in one non-wrapping action row that shares the heading's row at a
+  // desktop width and takes the second row beneath the icon and heading on a
+  // phone, where the switch and the link still fit side by side because both
+  // controls take compact local inline padding and gaps while keeping their
+  // 44 px targets. Narrower widths than a phone let the group wrap instead of
+  // overflowing. The position orients the compact rules above the generic
+  // heading switch rule without depending on source order.
+  ".client-pair.client-pair.client-grid [data-work-group=work-items] .panelhead{gap:var(--space-2);min-width:0}",
+  ".client-pair.client-pair.client-grid [data-work-group=work-items] .panelhead h2{font-size:var(--size-md);line-height:var(--line-height-tight);flex:0 0 auto;min-width:0}",
+  ".client-pair.client-pair.client-grid [data-work-group=work-items] .panelhead [data-header-actions]{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:var(--space-1) var(--space-2);margin-left:auto;min-width:0;max-width:100%;flex:0 1 auto}",
+  ".client-pair.client-pair.client-grid [data-work-group=work-items] .panelhead [data-header-actions]>form{margin:var(--space-0);min-width:0;flex:0 1 auto}",
+  ".client-pair.client-pair.client-grid [data-work-group=work-items] .panelhead [data-header-actions] [data-history-switch]{flex:0 1 auto;margin:var(--space-0);min-width:0}",
+  ".client-pair.client-pair.client-grid [data-work-group=work-items] .panelhead [data-header-actions] .history-toggle{flex:0 1 auto;gap:var(--space-1);padding-inline:var(--space-1);font-size:var(--size-sm);line-height:var(--line-height-tight)}",
+  ".client-pair.client-pair.client-grid [data-work-group=work-items] .panelhead [data-header-actions]>.primary-add{flex:0 1 auto;margin:var(--space-0);min-height:44px;min-width:44px;gap:var(--space-1);padding-inline:var(--space-2);font-size:var(--size-sm);line-height:var(--line-height-tight)}",
+  ".client-pair.client-pair.client-grid [data-work-group=work-items] .panelhead [data-header-actions]>.primary-add .ico{width:16px;height:16px}",
+  "@media (max-width:760px){.client-pair.client-pair.client-grid [data-work-group=work-items] .panelhead{padding-inline:var(--space-2);gap:var(--space-1) var(--space-2)}.client-pair.client-pair.client-grid [data-work-group=work-items] .panelhead [data-header-actions]{flex-basis:100%;flex-wrap:wrap;justify-content:space-between;margin:var(--space-0);gap:var(--space-1) var(--space-2)}}",
+  "@media (max-width:360px){.client-pair.client-pair.client-grid [data-work-group=work-items] .panelhead [data-header-actions]{justify-content:flex-start;flex-wrap:wrap}}",
   // One open category band: an icon-led heading on the quiet inset surface of
   // the mockup, spanning the card with the card's own gutter, followed by that
   // category's rows.

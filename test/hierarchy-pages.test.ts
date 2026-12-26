@@ -1807,31 +1807,36 @@ describe("hierarchy pages", () => {
       assert.equal(rate!.leadsFacts, true, "the rate row leads whatever text facts follow");
       assert.deepEqual(emptyProfile.section("profile")?.guidance, [], "the profile states no empty-profile sentence");
       // The Work stack keeps its Current tasks and Work items cards, each with
-      // its own client-wide chooser and quiet guidance; the Meetings stack holds
-      // Meetings and the closing Decisions card, which owns the page's one Add
-      // work item action. No empty next-step category card renders.
+      // its own client-wide filled chooser in its own header, the Work items
+      // one beside its counted Show closed switch; the Meetings stack holds
+      // Meetings with its quiet Add meeting alone and Decisions with no creation
+      // action at all. No empty next-step category card renders.
       const emptyWork = clientWorkFragment(empty.body);
       const emptyTasks = sectionIn(emptyWork, "Current tasks");
       assert.match(emptyTasks, /No current tasks\./);
       assert.equal(anchorLabelled(emptyTasks, "Add task").href, `/new/task?client=${client.id}`);
       const emptyItems = sectionIn(emptyWork, "Work items");
       assert.match(emptyItems, /No open work items\./);
+      assert.equal(anchorLabelled(emptyItems, "Add work item").href, `/new/work-item?client=${client.id}`);
       assert.equal(
         (emptyWork.match(/class="secondary-add ui-link"/g) ?? []).length,
         0,
-        "the Work stack carries no work-item creation action",
+        "the Work stack carries no secondary creation action",
       );
       assert.equal(
         (emptyWork.match(/class="action-primary primary-add ui-link"/g) ?? []).length,
-        1,
-        "one Add task in the Work stack",
+        2,
+        "one Add task and one Add work item in the Work stack",
       );
       const emptyMeetings = clientMeetingFragment(empty.body);
-      assert.equal(anchorLabelled(sectionIn(emptyMeetings, "Decisions"), "Add work item").href, `/new/work-item?client=${client.id}`);
+      const emptyDecisions = sectionIn(emptyMeetings, "Decisions");
+      assert.match(emptyDecisions, /No decisions recorded yet\./);
+      assert.ok(!emptyDecisions.includes("/new/work-item"), "Decisions offers no creation action");
+      assert.equal(anchorLabelled(sectionIn(emptyMeetings, "Meetings"), "Add meeting").href, `/new/meeting?client=${client.id}`);
       assert.equal(
         (emptyMeetings.match(/class="secondary-add ui-link"/g) ?? []).length,
-        2,
-        "one Add meeting and one Add work item in the Meetings stack",
+        1,
+        "one Add meeting in the Meetings stack and no work-item action",
       );
       for (const title of ["Open blockers", "Open questions", "Open follow-ups", "Open commitments", "Open waiting items"]) {
         assert.ok(!empty.body.includes(`<h2>${title}</h2>`), title);
@@ -1856,12 +1861,18 @@ describe("hierarchy pages", () => {
       assert.ok(work.includes(`href="/new/task?client=${client.id}" class="action-primary primary-add ui-link">`));
       assert.ok(!work.includes("/tasks/new"));
       assert.ok(!work.includes("/items/new"));
-      // The client's one Add work item leads the Decisions card that closes the
-      // Meetings stack, and is the page's only work-item creation action.
+      // The client's one Add work item leads the Work items card's header beside
+      // its counted Show closed switch, and is the page's only work-item
+      // creation action.
+      assert.equal(
+        anchorLabelled(sectionIn(work, "Work items"), "Add work item").href,
+        `/new/work-item?client=${client.id}`,
+        "the client's one Add work item sits in the Work items header",
+      );
       const meetingsFragment = clientMeetingFragment(filled.body);
       assert.ok(
-        meetingsFragment.includes(`href="/new/work-item?client=${client.id}" class="secondary-add ui-link">`),
-        "the client's one Add work item leads the Decisions card",
+        !sectionIn(meetingsFragment, "Decisions").includes("/new/work-item"),
+        "Decisions offers no work-item creation action",
       );
       assert.equal(filled.body.split(`href="/new/work-item?client=${client.id}"`).length - 1, 1,
         "exactly one Add work item on the client page");

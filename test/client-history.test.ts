@@ -7,7 +7,7 @@
  * independent.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -410,7 +410,12 @@ describe("client detail: remembered Show done and Show closed", () => {
       assert.ok(decisionCard !== undefined, "the Decisions card is drawn");
       assert.equal(decisionCard!.title, "Decisions");
       assert.equal(decisionCard!.row(w.decision)?.kind, "Decision");
-      assert.equal(decisionCard!.link("Add work item")?.href, `/new/work-item?client=${w.client}`);
+      assert.equal(decisionCard!.link("Add work item"), undefined, "Decisions offers no creation action");
+      assert.equal(
+        workItems!.link("Add work item")?.href,
+        `/new/work-item?client=${w.client}`,
+        "the Work items header owns the client's one Add work item beside its switch",
+      );
       // The Work items card carries no open band of its own for the two cards,
       // and no closed row is listed before the switch is enabled.
       assert.deepEqual(
@@ -418,7 +423,11 @@ describe("client detail: remembered Show done and Show closed", () => {
         [],
         "the Work items card repeats neither card as a nested band",
       );
-      assert.equal(workItems!.link("Add work item"), undefined, "the Work items card carries no creation action");
+      assert.equal(
+        workItems!.link("Add work item")?.href,
+        `/new/work-item?client=${w.client}`,
+        "the Work items header owns the client's one Add work item",
+      );
       assert.ok(!workItems!.rows.some((row) => row.id === w.closedQuestion));
       assert.ok(!workItems!.rows.some((row) => row.id === w.closedDecision));
       assert.ok(!blockers!.rows.some((row) => row.id === w.closedQuestion));
@@ -470,8 +479,15 @@ describe("client detail: remembered Show done and Show closed", () => {
         readScopedHistorySwitch(revealedRead.page, revealedRead.section("current-tasks")!.element, "done").enabled,
         false,
       );
-      // The Meetings panel still owns its own history alone.
+      // The Meetings panel still owns its own history alone, and the revealed
+      // Work items card keeps its one creation link beside the switch.
       assert.deepEqual(revealedRead.jumpTargetTitles("#meetings"), ["Meetings", "Decisions"]);
+      assert.equal(
+        revealedWork.link("Add work item")?.href,
+        `/new/work-item?client=${w.client}`,
+        "the creation link stays in the Work items header once the history is revealed",
+      );
+      assert.equal(revealedRead.section("decisions")?.link("Add work item"), undefined);
     } finally {
       await app.close();
       restore();
@@ -598,6 +614,157 @@ describe("client detail: remembered Show done and Show closed", () => {
       assert.deepEqual(offWork.guidance, [explanation]);
     } finally {
       await app.close();
+      restore();
+    }
+  });
+
+  it("keeps Show closed and the one Add work item together in the Work items header at both widths", async () => {
+    const restore = clockOn(2026, 12, 18);
+    // Seven additional meetings exist in this case only, so the Work items
+    // header sits above a long Meetings history on the standard client.
+    const dir = seeded();
+    const seedDocument = JSON.parse(readFileSync(join(dir, "workspace.json"), "utf8")) as {
+      meetings: Record<string, unknown>[];
+      nextIds: { meetings: number };
+    };
+    for (let index = 2; index <= 8; index += 1) {
+      seedDocument.meetings.push({
+        id: `meeting-${index}`,
+        clientId: "client-1",
+        engagementId: "engagement-1",
+        title: `Extra meeting ${index}`,
+        date: "2026-12-04",
+        notes: "",
+      });
+    }
+    seedDocument.nextIds.meetings = 9;
+    writeFileSync(join(dir, "workspace.json"), JSON.stringify(seedDocument), "utf8");
+    const store = await openStore(dir, { now: () => new Date(2026, 11, 18, 12, 0, 0) });
+    const server = await startServer({
+      store,
+      port: 0,
+      routes: { ...registerRoutes(store), ...appRoutes(store, { now: () => new Date(2026, 11, 18, 12, 0, 0) }) } as Routes,
+    });
+    const path = `/clients/${IDS.client}`;
+    try {
+      const addHref = `/new/work-item?client=${IDS.client}`;
+      for (const theme of ["light", "dark"] as const) {
+        for (const width of [390, 1366]) {
+          await browserFixture.withPage({ origin: server.origin, path }, { width, theme }, async (view) => {
+            const at = `${width}px ${theme}`;
+            const header = view.locator('[data-work-group="work-items"] [data-panel-head]');
+            await header.scrollIntoViewIfNeeded();
+            assert.equal(await header.count(), 1, `${at}: the Work items header is drawn once`);
+            const toggle = header.getByRole("switch", { name: "Show closed 2 client Work items" });
+            const add = header.getByRole("link", { name: "Add work item", exact: true });
+            assert.equal(await toggle.count(), 1, `${at}: the counted switch is in the Work items header`);
+            assert.equal(await add.count(), 1, `${at}: the single Add work item is in the Work items header`);
+            assert.equal(await add.getAttribute("href"), addHref, `${at}: the link keeps its client scope`);
+            assert.equal(await view.locator(`a[href="${addHref}"]`).count(), 1, `${at}: the scoped destination occurs once`);
+            const switchBox = await renderedBox(toggle, `${at} switch`);
+            const addBox = await renderedBox(add, `${at} add`);
+            const headingBox = await renderedBox(header.locator("h2").first(), `${at} heading`);
+            assert.ok(switchBox.left <= addBox.left, `${at}: the switch precedes the link`);
+            const sameRow = Math.abs(switchBox.top - addBox.top) <= LAYOUT_EPSILON;
+            assert.ok(sameRow, `${at}: the switch and the link share one row`);
+            assert.ok(
+              switchBox.right <= addBox.left + LAYOUT_EPSILON,
+              `${at}: the two controls never overlap`,
+            );
+            const headingCentre = headingBox.top + headingBox.height / 2;
+            const controlsCentre = switchBox.top + switchBox.height / 2;
+            const headingSameRow = Math.abs(headingCentre - controlsCentre) <= LAYOUT_EPSILON + 2;
+            if (width > 760) {
+              assert.ok(
+                headingSameRow,
+                `${at}: the icon, heading and both controls share one row at desktop width (${headingCentre} vs ${controlsCentre})`,
+              );
+            } else {
+              assert.ok(
+                headingBox.bottom <= switchBox.top + LAYOUT_EPSILON,
+                `${at}: the controls take the row beneath the heading on a phone (${headingBox.bottom} vs ${switchBox.top})`,
+              );
+            }
+            const headerBox = await renderedBox(header, `${at} header`);
+            assert.ok(switchBox.left >= headerBox.left - LAYOUT_EPSILON, `${at}: the controls start inside the header gutter`);
+            assert.ok(addBox.right <= headerBox.right + LAYOUT_EPSILON, `${at}: the controls end inside the header gutter`);
+            assert.ok(addBox.right <= width + LAYOUT_EPSILON, `${at}: the link stays inside the viewport`);
+            assert.ok(switchBox.left >= -LAYOUT_EPSILON, `${at}: the switch stays inside the viewport`);
+            assert.ok(switchBox.height >= 44 - LAYOUT_EPSILON, `${at}: the switch keeps a 44 px target`);
+            assert.ok(addBox.height >= 44 - LAYOUT_EPSILON, `${at}: the link keeps a 44 px target`);
+            const focused = await add.evaluate((element) => {
+              (element as HTMLElement).focus();
+              const style = getComputedStyle(element);
+              return { outlineStyle: style.outlineStyle, outlineWidth: style.outlineWidth };
+            });
+            assert.equal(focused.outlineStyle, "solid", `${at}: the link shows a visible focus outline`);
+            const overflow = await view.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+            assert.ok(overflow <= 0, `${at}: no horizontal page overflow (${overflow})`);
+            // The header controls precede the guidance and the eight meetings,
+            // and Decisions keeps its row without a creation action.
+            const decisions = view.locator('[data-work-group="decisions"]');
+            assert.equal(await decisions.getByRole("link", { name: "Add work item" }).count(), 0,
+              `${at}: Decisions offers no creation action`);
+            assert.equal(await decisions.getByRole("link", { name: "Pricing sheet is out of date", exact: true }).count(), 1,
+              `${at}: Decisions keeps its decision row`);
+            const meetings = view.locator('[data-panel="meetings"]');
+            assert.equal(await meetings.locator("[data-record-id]").count(), 8, `${at}: eight meetings are listed`);
+            const headerTop = (await renderedBox(header, `${at} header`)).top;
+            const guidance = await view.locator('[data-work-group="work-items"]').getByText(
+              "Open items are listed under Open blockers and Decisions.",
+              { exact: true },
+            ).evaluate((element) => element.getBoundingClientRect().top + window.scrollY);
+            const meetingsTop = await meetings.evaluate((element) => element.getBoundingClientRect().top + window.scrollY);
+            assert.ok(headerTop <= guidance, `${at}: the header precedes the guidance`);
+            assert.ok(headerTop < meetingsTop, `${at}: the header precedes the meetings`);
+
+            // Turning Show closed on through its native submission reveals both
+            // closed items and keeps the creation link beside the switch.
+            const [response] = await Promise.all([
+              view.waitForNavigation({ waitUntil: "load" }),
+              toggle.click(),
+            ]);
+            assert.equal(response?.status(), 200, `${at}: the switch returns the same client page`);
+            assert.equal(new URL(view.url()).pathname, path, `${at}: the return URL is the client page`);
+            const revealed = view.locator('[data-work-group="work-items"] [data-panel-head]');
+            assert.equal(await revealed.getByRole("link", { name: "Add work item", exact: true }).count(), 1,
+              `${at}: the link stays beside the switch once history is revealed`);
+            assert.equal(await revealed.getByRole("switch", { name: /Show closed 2/ }).count(), 1,
+              `${at}: the switch stays in the header`);
+            const revealedSwitchBox = await renderedBox(
+              revealed.getByRole("switch", { name: /Show closed 2/ }),
+              `${at} revealed switch`,
+            );
+            const revealedAddBox = await renderedBox(
+              revealed.getByRole("link", { name: "Add work item", exact: true }),
+              `${at} revealed add`,
+            );
+            assert.ok(
+              Math.abs(revealedSwitchBox.top - revealedAddBox.top) <= LAYOUT_EPSILON,
+              `${at}: the revealed switch and link still share one row (${revealedSwitchBox.top} vs ${revealedAddBox.top})`,
+            );
+            assert.ok(
+              revealedSwitchBox.right <= revealedAddBox.left + LAYOUT_EPSILON,
+              `${at}: the revealed controls never overlap`,
+            );
+            const workPanel = view.locator('[data-work-group="work-items"]');
+            assert.equal(await workPanel.getByRole("link", { name: "Closed question", exact: true }).count(), 1,
+              `${at}: the closed question is revealed`);
+            assert.equal(await workPanel.getByRole("link", { name: "Closed decision", exact: true }).count(), 1,
+              `${at}: the closed decision is revealed`);
+            // Following the link opens the client's own work item chooser.
+            await view.locator('[data-work-group="work-items"] [data-panel-head]')
+              .getByRole("link", { name: "Add work item", exact: true })
+              .click();
+            await view.waitForLoadState("load");
+            assert.equal(new URL(view.url()).pathname, "/new/work-item", `${at}: the link leaves for the chooser`);
+            assert.equal(new URL(view.url()).searchParams.get("client"), IDS.client, `${at}: the chooser keeps the client scope`);
+          });
+        }
+      }
+    } finally {
+      await server.close();
+      await store.close();
       restore();
     }
   });

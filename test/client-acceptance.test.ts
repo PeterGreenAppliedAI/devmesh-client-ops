@@ -889,17 +889,18 @@ describe("client page: the approved mockup, component for component", () => {
       assert.equal(kickoffRow!.datetime, "2026-12-03");
       assert.equal(kickoffRow!.editName, "Edit Kickoff with the leadership team");
 
-      // The Decisions card closes the right column beside Meetings: its own
-      // icon-led heading carries the one Add work item action of the page, and
-      // the open decisions beneath it keep their kind, state chip and pencil.
+      // The Work items card owns the page's one creation link in its header,
+      // beside its counted Show closed switch, and the Decisions card that
+      // closes the right column beside Meetings carries none: its open
+      // decisions keep their kind, state chip and pencil.
       const workItems = read.section("work-items");
       assert.ok(workItems !== undefined, "the Work items card is read by its own key");
       assert.equal(workItems!.title, "Work items");
-      assert.equal(workItems!.link("Add work item"), undefined, "the Work items card carries no creation action");
+      assert.equal(workItems!.link("Add work item")?.href, `/new/work-item?client=${w.client.id}`);
       const decisions = read.section("decisions");
       assert.ok(decisions !== undefined, "the Decisions card is drawn");
       assert.equal(decisions!.title, "Decisions");
-      assert.equal(decisions!.link("Add work item")?.href, `/new/work-item?client=${w.client.id}`);
+      assert.equal(decisions!.link("Add work item"), undefined, "the Decisions card offers no creation action");
       const decisionRow = decisions!.row(w.decision.id);
       assert.ok(decisionRow !== undefined);
       assert.equal(decisionRow!.title, "Pricing sheet is out of date");
@@ -967,9 +968,9 @@ describe("client page: the approved mockup, component for component", () => {
         { name: "Add engagement", href: `${path}/engagements/new` },
         { name: "Add project", href: `/engagements/${w.engagement.id}/projects/new` },
         { name: "Add meeting", href: `/new/meeting?client=${w.client.id}` },
-        { name: "Add work item", href: `/new/work-item?client=${w.client.id}` },
       ];
       const addTaskHref = `/new/task?client=${w.client.id}`;
+      const addItemHref = `/new/work-item?client=${w.client.id}`;
       const pencilHref = `/tasks/${w.open.id}/edit`;
       for (const theme of THEMES) {
         for (const width of [390, 1366]) {
@@ -1019,9 +1020,9 @@ describe("client page: the approved mockup, component for component", () => {
               }
             });
 
-            // The four secondary Add actions keep their accent words, the filled
-            // Add task its inverted pair, and the row pencil the muted ink of
-            // its own glyph.
+            // The three secondary Add actions keep their accent words, the filled
+            // Add task and Add work item their inverted pair, and the row pencil
+            // the muted ink of its own glyph.
             for (const one of adds) {
               const add = view.locator(`a[href="${one.href}"]`).filter({ hasText: one.name });
               assert.equal(await add.count(), 1, `${at}: the ${one.name} action is on the page`);
@@ -1029,13 +1030,15 @@ describe("client page: the approved mockup, component for component", () => {
               assert.ok(sameComputedColor(rest["color"]!, tokens.colors["--accent"]!),
                 `${at}: ${one.name} keeps its accent word (${describeColor(rest["color"]!)})`);
             }
-            const addTask = view.locator(`a[href="${addTaskHref}"]`).filter({ hasText: "Add task" });
-            assert.equal(await addTask.count(), 1, `${at}: the filled Add task is on the card`);
-            const filled = await restingStyle(view, addTask, ["background-color", "color"]);
-            assert.ok(sameComputedColor(filled["background-color"]!, tokens.colors["--accent"]!),
-              `${at}: the Add task is filled with the accent (${describeColor(filled["background-color"]!)})`);
-            assert.ok(sameComputedColor(filled["color"]!, tokens.colors["--on-accent"]!),
-              `${at}: the Add task reads its inverted pair (${describeColor(filled["color"]!)})`);
+            for (const [name, href] of [["Add task", addTaskHref], ["Add work item", addItemHref]] as const) {
+              const filledAdd = view.locator(`a[href="${href}"]`).filter({ hasText: name });
+              assert.equal(await filledAdd.count(), 1, `${at}: the filled ${name} is on the card header`);
+              const filled = await restingStyle(view, filledAdd, ["background-color", "color"]);
+              assert.ok(sameComputedColor(filled["background-color"]!, tokens.colors["--accent"]!),
+                `${at}: ${name} is filled with the accent (${describeColor(filled["background-color"]!)})`);
+              assert.ok(sameComputedColor(filled["color"]!, tokens.colors["--on-accent"]!),
+                `${at}: ${name} reads its inverted pair (${describeColor(filled["color"]!)})`);
+            }
             const pencil = view.locator(`a[href="${pencilHref}"]`);
             assert.equal(await pencil.count(), 1, `${at}: the task pencil is on the row`);
             const pencilRest = await restingStyle(view, pencil, ["color"]);
@@ -2952,10 +2955,11 @@ describe("client page: the blocker panel and both tally scopes", () => {
       assert.equal(row!.kind, "Blocker", "the row names its kind");
       assert.equal(row!.status, "Open", "the row badges its open state");
       assert.equal(row!.editHref, `/items/${blocker.id}/edit`, "the row's pencil opens its edit");
-      // Exactly one action offers a work item, and it lives beside the
-      // Decisions heading that closes the right column.
+      // Exactly one action offers a work item, and it lives in the Work items
+      // card's header beside its counted Show closed switch.
       assert.equal(blockers!.link("Add work item"), undefined, "the blocker card carries no creation action");
-      assert.equal(read.section("decisions")?.link("Add work item")?.href, `/new/work-item?client=${client.id}`);
+      assert.equal(workItemsCard!.link("Add work item")?.href, `/new/work-item?client=${client.id}`);
+      assert.equal(read.section("decisions")?.link("Add work item"), undefined, "Decisions offers no creation action");
       assert.equal(read.sections.at(-1)?.title, "Record management", "Record management closes the page");
 
       // The same page with no open blocker omits the panel entirely, and the
@@ -2972,6 +2976,8 @@ describe("client page: the blocker panel and both tally scopes", () => {
         "the closed blocker leaves no card behind",
       );
       assert.deepEqual(closedRead.section("work-items")?.guidance, ["No open work items."], "the Work items card states its quiet empty sentence");
+      assert.equal(closedRead.section("work-items")?.link("Add work item")?.href, `/new/work-item?client=${client.id}`);
+      assert.equal(closedRead.section("decisions")?.link("Add work item"), undefined);
 
       // The Decisions card follows the same icon-led card pattern as the
       // blockers card, beneath Meetings: its own head carries the shared
@@ -2991,7 +2997,7 @@ describe("client page: the blocker panel and both tally scopes", () => {
       assert.ok(decisionsCard !== undefined, "the page draws its Decisions card");
       assert.equal(decisionsCard!.title, "Decisions");
       assert.deepEqual(decisionsRead.jumpTargetTitles("#meetings"), ["Meetings", "Decisions"], "Decisions closes the Meetings destination");
-      assert.equal(decisionsCard!.link("Add work item")?.href, `/new/work-item?client=${client.id}`);
+      assert.equal(decisionsCard!.link("Add work item"), undefined, "Decisions offers no creation action");
       const decisionHead = decisionsRead.page
         .descendants(decisionsCard!.element)
         .find((element) => attrOf(element, "class") === "panelhead");
