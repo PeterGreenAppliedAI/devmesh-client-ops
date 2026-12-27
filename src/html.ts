@@ -1320,10 +1320,20 @@ export function renderForm(options: {
     parts.push(renderFormSummary(options.summary, errors, options.fields, presentation));
   }
   const enctype = options.enctype === undefined ? "" : ` enctype="${escapeHtml(options.enctype)}"`;
+  // The refused full engagement edit form is the one record correction that
+  // keeps its required Name control without letting native browser validation
+  // swallow the submission: the server's own refusal is shown beside each
+  // control, and the corrected form must be able to post again (including with
+  // an intentionally emptied Name) so that refusal can be read and fixed.
+  const engagementCorrection =
+    presentation?.engagement !== undefined &&
+    options.summary !== undefined &&
+    options.fields.some((field) => field.hidden === true && field.name === "id");
+  const novalidate = engagementCorrection ? " novalidate" : "";
   // The form element is marked once, so a test reader finds the page's own
   // submission controls natively -- grouped record form or flat correction.
   parts.push(
-    `<form method="post" action="${escapeHtml(options.action)}"${enctype} data-form${presentation?.engagement === undefined ? "" : " data-engagement-form"}>`,
+    `<form method="post" action="${escapeHtml(options.action)}"${enctype}${novalidate} data-form${presentation?.engagement === undefined ? "" : " data-engagement-form"}>`,
   );
   // The hidden identity and parent controls are rendered once, from the fixed
   // field and value data, before any visible control.
