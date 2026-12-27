@@ -3151,8 +3151,17 @@ describe("manual time-entry corrections", () => {
     assert.equal(scripted.chosen.projectReason, "", "the obsolete explanation is removed on replacement");
     assert.equal(scripted.serialized.controls.projectId, "project-3");
     const second = await send(base, { method: "POST", path: scripted.serialized.action, form: scripted.serialized.controls });
-    assert.equal(second.status, 303);
-    assert.equal(ledger().length, 2, "the scripted replacement saves a second entry");
+    assert.equal(second.status, 303, "the scripted replacement saves");
+    const entries = store.snapshot().timeEntries ?? [];
+    assert.equal(entries.length, 2, "the scripted replacement saves a second entry");
+    const replacedEntry = entries[1]!;
+    assert.equal(replacedEntry.engagementId, "engagement-2", "the scripted replacement keeps Annual Advisory Retainer");
+    assert.equal(replacedEntry.projectId, "project-3", "the scripted replacement selects Retainer Review");
+    assert.equal(replacedEntry.rate, 200, "Annual's rate is inherited on the scripted replacement");
+    assert.equal(replacedEntry.roundingRule, "half_hour", "Annual's rounding rule is inherited on the scripted replacement");
+    assert.equal(replacedEntry.minutes, 30, "the corrected Minutes are saved on the scripted replacement");
+    assert.equal(replacedEntry.date, "2026-12-18", "the submitted date is saved on the scripted replacement");
+    assert.equal(replacedEntry.state, "confirmed", "the scripted replacement is confirmed");
   });
 
   it("keeps a conflicting correction unresolved through scriptless retries until the project is replaced or cleared", async () => {
