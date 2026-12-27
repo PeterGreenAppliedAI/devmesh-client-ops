@@ -1419,6 +1419,191 @@ describe("board pages over HTTP", () => {
       await second.close();
     }
   });
+
+  it("names the selected client in a client board's heading summary even with no tasks", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Northwind Advisory" });
+      assert.equal(client.id, "client-1");
+      const reply = await send(server.origin, { path: `/clients/${client.id}/kanban` });
+      assert.equal(reply.status, 200);
+      const board = readKanban(reply.body);
+      assert.equal(board.heading, "Kanban");
+      // The original formatter counted no distinct clients here and read
+      // `0 tasks across 0 clients`; the client board names its own client.
+      assert.equal(board.summary, "0 tasks for Northwind Advisory",
+        "the empty client board names the client it shows");
+      assert.equal(board.picker, "Scope: Client \u00b7 Northwind Advisory");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("follows the scriptless scope links to another client and names it in the summary", async () => {
+    const server = await running();
+    try {
+      const northwind = await server.store.createClient({ name: "Northwind Advisory" });
+      const cedar = await server.store.createClient({ name: "Cedar & Pine" });
+      assert.equal(northwind.id, "client-1");
+      assert.equal(cedar.id, "client-2");
+      const northwindEngagement = await server.store.createEngagement({ clientId: northwind.id, name: "Delivery" });
+      const cedarEngagement = await server.store.createEngagement({ clientId: cedar.id, name: "Delivery" });
+      await server.store.createTask({
+        clientId: northwind.id,
+        engagementId: northwindEngagement.id,
+        title: "Waiting task",
+        status: "waiting",
+      });
+      await server.store.createTask({
+        clientId: cedar.id,
+        engagementId: cedarEngagement.id,
+        title: "Open task",
+        status: "open",
+      });
+      // The scriptless navigation is a request to the served link's own href.
+      const origin = await send(server.origin, { path: `/clients/${northwind.id}/kanban` });
+      assert.equal(origin.status, 200);
+      const originBoard = readKanban(origin.body);
+      assert.equal(originBoard.summary, "1 task for Northwind Advisory");
+      const cedarLink = originBoard.scopes.find((scope) => scope.label === "Cedar & Pine");
+      assert.ok(cedarLink !== undefined, "the scope navigation lists Cedar & Pine");
+      assert.equal(cedarLink!.href, `/clients/${cedar.id}/kanban`);
+      const destination = await send(server.origin, { path: cedarLink!.href });
+      assert.equal(destination.status, 200);
+      const destinationPage = new Page(destination.body);
+      const destinationBoard = readKanban(destination.body);
+      const intro = destinationPage
+        .withAttr("data-board-intro")
+        .find((element) => destinationPage.descendants(element).some((one) => one.tag === "h1"));
+      assert.ok(intro !== undefined, "the client board opens on its own introduction");
+      const summary = destinationPage
+        .within(intro!, "data-field")
+        .find((one) => attrOf(one, "data-field") === "summary");
+      assert.ok(summary !== undefined, "the introduction marks its summary");
+      // The original formatter read `1 task across 1 client` here; the client
+      // board now names the client it opens, escaped once in its own markup.
+      assert.equal(destinationBoard.summary, "1 task for Cedar & Pine");
+      assert.ok(summary!.outer.includes("1 task for Cedar &amp; Pine"),
+        "the stored client name is escaped once in the summary markup");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps the workspace across wording and counts a client board's finished task while Show done is off", async () => {
+    const server = await running();
+    try {
+      const northwind = await server.store.createClient({ name: "Northwind Advisory" });
+      const cedar = await server.store.createClient({ name: "Cedar & Pine" });
+      const northwindEngagement = await server.store.createEngagement({ clientId: northwind.id, name: "Delivery" });
+      const cedarEngagement = await server.store.createEngagement({ clientId: cedar.id, name: "Delivery" });
+      await server.store.createTask({
+        clientId: northwind.id,
+        engagementId: northwindEngagement.id,
+        title: "Waiting task",
+        status: "waiting",
+      });
+      await server.store.createTask({
+        clientId: northwind.id,
+        engagementId: northwindEngagement.id,
+        title: "Finished task",
+        status: "done",
+      });
+      await server.store.createTask({
+        clientId: cedar.id,
+        engagementId: cedarEngagement.id,
+        title: "Open task",
+        status: "open",
+      });
+      const workspace = await send(server.origin, { path: "/kanban" });
+      assert.equal(workspace.status, 200);
+      const workspaceBoard = readKanban(workspace.body);
+      // The whole-workspace board keeps its distinct-client count and wording,
+      // including the finished task that Show done keeps hidden.
+      assert.equal(workspaceBoard.summary, "3 tasks across 2 clients");
+      const northwindLink = workspaceBoard.scopes.find((scope) => scope.label === "Northwind Advisory");
+      assert.ok(northwindLink !== undefined, "the scope navigation lists Northwind Advisory");
+      assert.equal(northwindLink!.href, `/clients/${northwind.id}/kanban`);
+      const clientReply = await send(server.origin, { path: northwindLink!.href });
+      assert.equal(clientReply.status, 200);
+      const clientBoard = readKanban(clientReply.body);
+      assert.equal(clientBoard.showDone?.enabled, false, "the client board arrives with Show done off");
+      assert.equal(clientBoard.summary, "2 tasks for Northwind Advisory",
+        "the client board sums every selected task, finished ones included");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("shows an empty client board's named summary in full without clipping or overlap", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Northwind Advisory" });
+      const origin = server.origin;
+      const path = `/clients/${client.id}/kanban`;
+      const overlaps = (
+        first: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number },
+        second: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number },
+      ): boolean =>
+        first.left < second.right - LAYOUT_EPSILON &&
+        second.left < first.right - LAYOUT_EPSILON &&
+        first.top < second.bottom - LAYOUT_EPSILON &&
+        second.top < first.bottom - LAYOUT_EPSILON;
+      for (const width of [390, 1366]) {
+        for (const theme of ["light", "dark"] as const) {
+          const at = `${width}px ${theme}`;
+          await browserFixture.withPage({ origin, path }, { width, theme }, async (view) => {
+            const intro = view.locator("[data-board-intro]").first();
+            const heading = intro.locator("h1").first();
+            const summary = intro.locator('[data-field="summary"]').first();
+            const add = intro.locator('[data-action="add-task"]').first();
+            const header = view.locator("[data-board-header]").first();
+            assert.equal(await heading.innerText(), "Kanban", `${at}: Kanban heads the introduction`);
+            assert.equal(await summary.innerText(), "0 tasks for Northwind Advisory",
+              `${at}: the complete summary is displayed`);
+            const summaryBox = await renderedBox(summary, `${at} summary`);
+            const introBox = await renderedBox(intro, `${at} introduction`);
+            const headingBox = await renderedBox(heading, `${at} heading`);
+            const addBox = await renderedBox(add, `${at} add task`);
+            const headerBox = await renderedBox(header, `${at} board header`);
+            const lines = await summary.evaluate((element) => {
+              const rects: { left: number; top: number; right: number; bottom: number; width: number; height: number }[] = [];
+              const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+              for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+                if ((node.textContent ?? "").trim() === "") continue;
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                for (const rect of Array.from(range.getClientRects())) {
+                  if (rect.width > 0 && rect.height > 0) {
+                    rects.push({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height });
+                  }
+                }
+              }
+              return rects;
+            });
+            assert.ok(lines.length >= 1, `${at}: the summary draws at least one line of text`);
+            assert.ok(summaryBox.width > 0 && summaryBox.height > 0, `${at}: the summary is laid out`);
+            for (const line of lines) {
+              assert.ok(line.left >= summaryBox.left - LAYOUT_EPSILON && line.right <= summaryBox.right + LAYOUT_EPSILON,
+                `${at}: a summary line fits inside the summary box`);
+              assert.ok(line.top >= summaryBox.top - LAYOUT_EPSILON && line.bottom <= summaryBox.bottom + LAYOUT_EPSILON,
+                `${at}: a summary line fits vertically inside the summary`);
+              assert.ok(line.left >= introBox.left - LAYOUT_EPSILON && line.right <= introBox.right + LAYOUT_EPSILON,
+                `${at}: a summary line fits inside the introduction`);
+              assert.ok(line.left >= -LAYOUT_EPSILON && line.right <= width + LAYOUT_EPSILON,
+                `${at}: a summary line stays inside the viewport width`);
+              assert.ok(line.top >= headingBox.bottom - LAYOUT_EPSILON,
+                `${at}: the summary sits below the Kanban heading`);
+              assert.ok(!overlaps(line, addBox), `${at}: the summary clears the Add task control`);
+              assert.ok(!overlaps(line, headerBox), `${at}: the summary clears the following board header`);
+            }
+          });
+        }
+      }
+    } finally {
+      await server.close();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
