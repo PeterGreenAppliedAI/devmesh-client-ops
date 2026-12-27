@@ -17,7 +17,8 @@ import { openStore, type Store } from "../src/store.ts";
 import { FormPage, readForm } from "./form-page.ts";
 import { attrOf, Page, visibleText, type PageElement } from "./page-reader.ts";
 import { readRecord } from "./record-page.ts";
-import { browserStyles, type BrowserPage } from "./browser-styles.ts";
+import { browserStyles, launchChromium, VIEWPORT_HEIGHT, type BrowserPage } from "./browser-styles.ts";
+import type { Locator } from "playwright-core";
 
 /** The file-scoped lazy Chromium fixture this suite shares. */
 const browserFixture = browserStyles();
@@ -152,6 +153,124 @@ function markedForm(body: string, marker: string): FormPage {
   return new FormPage(parsed, unique[0]!);
 }
 
+/**
+ * Every visible label the rendered form associates with one control through the
+ * control's own id, read from the document rather than by position. A form
+ * that associates none, or more than one, fails at the callers that read the
+ * words a person sees.
+ */
+function associatedLabels(form: FormPage, name: string): readonly string[] {
+  const control = form.control(name);
+  assert.ok(control !== undefined, `the form renders one ${name} control`);
+  assert.notEqual(control.id, "", `${name} carries its own id`);
+  return form.page
+    .descendants(form.element)
+    .filter((element) => element.tag === "label" && attrOf(element, "for") === control.id)
+    .map((label) => visibleText(label).replace(/\s+/g, " ").trim());
+}
+
+/** The one label the rendered form associates with a control. */
+function singleLabel(form: FormPage, name: string): string {
+  const labels = associatedLabels(form, name);
+  assert.equal(labels.length, 1, `${name} has exactly one associated label`);
+  return labels[0]!;
+}
+
+/**
+ * The one visible label the live document associates with a control of the
+ * active form, found through the control's actual id. A control with no label,
+ * several labels or a hidden label fails here rather than being read by
+ * position.
+ */
+async function visibleLabelOf(form: Locator, name: string): Promise<string> {
+  const control = form.locator(`[name="${name}"]`);
+  assert.equal(await control.count(), 1, `${name} renders once in the active form`);
+  const id = (await control.first().getAttribute("id")) ?? "";
+  assert.notEqual(id, "", `${name} carries its own id`);
+  const labels = form.locator(`label[for="${id}"]`);
+  assert.equal(await labels.count(), 1, `${name} has exactly one associated label`);
+  assert.equal(await labels.first().isVisible(), true, `${name}'s label is visible`);
+  return (await labels.first().innerText()).replace(/\s+/g, " ").trim();
+}
+
+/**
+ * A fresh application with the shared seed and Discovery's own 100 at Quarter
+ * hour, without changing the seed or the workspace's default rate limits.
+ */
+async function startDiscovery(): Promise<{ store: Store; base: string }> {
+  const clock = controlledClock();
+  const { store, base } = await startApp(clock);
+  await seed(store);
+  await store.updateEngagement("engagement-1", { hourlyRate: 100, roundingRule: "quarter_hour" });
+  return { store, base };
+}
+
+/**
+ * The engagement page's Details terms form and quick editor each carry their
+ * own single optional rate label: both are read inside their own marked form,
+ * with the stored terms they submit.
+ */
+function assertEngagementRateLabels(
+  body: string,
+  engagementPath: string,
+  rate: string,
+  rule: string,
+): void {
+  const details = markedForm(body, "data-engagement-terms");
+  assert.equal(details.action, `${engagementPath}/edit`, "Details posts to the edit handler");
+  assert.equal(singleLabel(details, "hourlyRate"), "Hourly rate ($) (optional)", "Details shows the single optional rate label");
+  assert.equal(details.value("hourlyRate"), rate, "Details shows the stored own rate to two places");
+  assert.equal(details.value("roundingRule"), rule, "Details keeps the stored rule selected");
+
+  const editor = markedForm(body, "data-edit-dialog");
+  assert.equal(editor.action, `${engagementPath}/edit`, "the quick editor posts to the edit handler");
+  assert.equal(singleLabel(editor, "hourlyRate"), "Hourly rate ($) (optional)", "the quick editor shows its own single optional rate label");
+  assert.equal(editor.value("hourlyRate"), rate, "the quick editor shows the stored own rate to two places");
+  assert.equal(editor.value("roundingRule"), rule, "the quick editor keeps the stored rule selected");
+  assert.notEqual(
+    details.control("hourlyRate")?.id,
+    editor.control("hourlyRate")?.id,
+    "the two rate labels name distinct controls",
+  );
+}
+
+/** Read the Details rate control a person sees at the supplied width and theme. */
+async function assertDetailsRateControl(
+  page: BrowserPage,
+  rate: string,
+  rule: string,
+  ruleLabel: string,
+): Promise<void> {
+  const details = page.locator("form[data-engagement-terms]");
+  assert.equal(await details.count(), 1, "the engagement page shows one Details terms form");
+  assert.equal(
+    await visibleLabelOf(details, "hourlyRate"),
+    "Hourly rate ($) (optional)",
+    "Details has exactly one associated visible rate label",
+  );
+  assert.equal(await details.locator('[name="hourlyRate"]').inputValue(), rate, "Details shows the stored rate to two places");
+  const select = details.locator('[name="roundingRule"]');
+  assert.equal(await select.inputValue(), rule, "the stored rounding rule stays selected");
+  assert.equal((await select.locator("option:checked").innerText()).trim(), ruleLabel, "the selected rule reads as its label");
+}
+
+/** Run one callback in a fresh JavaScript-disabled context at 390 px in dark theme. */
+async function withDisabledJavaScriptPhone<T>(callback: (page: BrowserPage) => Promise<T>): Promise<T> {
+  const browser = await launchChromium();
+  const context = await browser.newContext({
+    javaScriptEnabled: false,
+    viewport: { width: 390, height: VIEWPORT_HEIGHT },
+    colorScheme: "dark",
+  });
+  try {
+    const page = await context.newPage();
+    return await callback(page);
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+}
+
 describe("engagement terms: create, Details edit, popover and scoped timer", () => {
   it("creates at 100 and Quarter hour, saves 120 and Half hour in Details, and keeps a 50-minute entry's hours and amount", async () => {
     const clock = controlledClock();
@@ -237,6 +356,227 @@ describe("engagement terms: create, Details edit, popover and scoped timer", () 
     assert.ok(view, "the 50-minute entry is still stored");
     assert.equal(view.hours, 0.75);
     assert.equal(view.amount, 75);
+  });
+
+  for (const view of [
+    { width: 390, theme: "light" },
+    { width: 1366, theme: "dark" },
+  ] as const) {
+    it(`D1: keeps one optional rate label through a Details save of 120 and Half hour at ${view.width} px ${view.theme}`, async () => {
+      const { store, base } = await startDiscovery();
+      const engagementPath = "/engagements/engagement-1";
+
+      await browserFixture.withPage({ origin: base, path: engagementPath }, view, async (page) => {
+        const initial = await page.content();
+        assertEngagementRateLabels(initial, engagementPath, "100.00", "quarter_hour");
+        await assertDetailsRateControl(page, "100.00", "quarter_hour", "Quarter hour");
+
+        const terms = page.locator("form[data-engagement-terms]");
+        await terms.locator('[name="hourlyRate"]').fill("120");
+        await terms.locator('[name="roundingRule"]').selectOption("half_hour");
+
+        const navigation = page.waitForNavigation({ waitUntil: "load" });
+        navigation.catch(() => undefined);
+        const responsePromise = page.waitForResponse(
+          (candidate) =>
+            candidate.url() === new URL(`${engagementPath}/edit`, base).href &&
+            candidate.request().method() === "POST",
+        );
+        const [response] = await Promise.all([
+          responsePromise,
+          navigation,
+          terms.getByRole("button", { name: "Save changes", exact: true }).click(),
+        ]);
+        assert.equal(response.status(), 303, "the Details save redirects");
+        assert.equal(response.headers()["location"], engagementPath, "the save returns to the same engagement page");
+
+        await page.waitForSelector("form[data-engagement-terms]");
+        await assertDetailsRateControl(page, "120.00", "half_hour", "Half hour");
+        assertEngagementRateLabels(await page.content(), engagementPath, "120.00", "half_hour");
+      });
+
+      const stored = engagementOf(store, "engagement-1");
+      assert.equal(stored.hourlyRate, 120, "the saved rate is stored");
+      assert.equal(stored.roundingRule, "half_hour", "the saved rule is stored");
+    });
+  }
+
+  it("D2: refuses 10000.01 from Details with JavaScript disabled and corrects it to 125 and Half hour", async () => {
+    const { store, base } = await startDiscovery();
+    const engagementPath = "/engagements/engagement-1";
+    const editPath = `${engagementPath}/edit`;
+    const refusal = "Enter an hourly rate from $0.00 to $10,000.00.";
+
+    await withDisabledJavaScriptPhone(async (page) => {
+      await page.goto(new URL(engagementPath, base).href, { waitUntil: "load" });
+      const terms = page.locator("form[data-engagement-terms]");
+      assert.equal(await terms.count(), 1, "Details carries one terms form");
+      await assertDetailsRateControl(page, "100.00", "quarter_hour", "Quarter hour");
+      await terms.locator('[name="hourlyRate"]').fill("10000.01");
+      await terms.locator('[name="roundingRule"]').selectOption("half_hour");
+
+      const [refused] = await Promise.all([
+        page.waitForResponse(
+          (candidate) => candidate.url() === new URL(editPath, base).href && candidate.request().method() === "POST",
+        ),
+        terms.getByRole("button", { name: "Save changes", exact: true }).click(),
+      ]);
+      assert.equal(refused.status(), 400, "the excessive rate is refused for correction");
+      await page.waitForURL((url) => url.pathname === editPath);
+      await page.waitForSelector("form[data-engagement-form]");
+
+      const correction = readForm(await page.content());
+      assert.equal(correction.action, editPath, "the correction posts to the edit handler");
+      assert.equal(singleLabel(correction, "hourlyRate"), "Hourly rate ($) (optional)", "the correction keeps one optional rate label");
+      assert.equal(correction.value("hourlyRate"), "10000.01", "the entered amount is kept for correction");
+      const rule = correction.control("roundingRule");
+      assert.equal(rule?.value, "half_hour", "the selected rule is kept");
+      assert.equal(rule?.choices.find((choice) => choice.selected)?.label, "Half hour", "Half hour stays selected");
+      assert.deepEqual(correction.inlineErrorsFor("hourlyRate"), [refusal], "the range correction is shown beside the rate");
+      assert.equal(correction.message("hourlyRate"), refusal, "the rate describes its own correction");
+      assert.equal(correction.visible("hourlyRate")?.invalid, true, "the rate is marked invalid");
+
+      const liveCorrection = page.locator("form[data-engagement-form]");
+      assert.equal(await visibleLabelOf(liveCorrection, "hourlyRate"), "Hourly rate ($) (optional)");
+      assert.equal(await liveCorrection.locator('[name="hourlyRate"]').inputValue(), "10000.01");
+      assert.equal(await liveCorrection.locator('[name="roundingRule"]').inputValue(), "half_hour");
+      assert.equal(
+        (await liveCorrection.locator('[name="roundingRule"] option:checked').innerText()).trim(),
+        "Half hour",
+      );
+      assert.equal(
+        (await liveCorrection.locator('[data-field-errors="hourlyRate"]').innerText()).replace(/\s+/g, " ").trim(),
+        refusal,
+      );
+
+      const refusedTerms = engagementOf(store, "engagement-1");
+      assert.equal(refusedTerms.hourlyRate, 100, "the saved rate stays 100");
+      assert.equal(refusedTerms.roundingRule, "quarter_hour", "the saved rule stays Quarter hour");
+
+      await liveCorrection.locator('[name="hourlyRate"]').fill("125");
+      const [saved] = await Promise.all([
+        page.waitForResponse(
+          (candidate) =>
+            candidate.url() === new URL(editPath, base).href && candidate.request().method() === "POST",
+        ),
+        liveCorrection.getByRole("button", { name: "Save engagement", exact: true }).click(),
+      ]);
+      assert.equal(saved.status(), 303, "the corrected save redirects");
+      assert.equal(saved.headers()["location"], engagementPath, "the corrected save returns to Details");
+      await page.waitForURL((url) => url.pathname === engagementPath);
+      await page.waitForSelector("form[data-engagement-terms]");
+
+      await assertDetailsRateControl(page, "125.00", "half_hour", "Half hour");
+      assertEngagementRateLabels(await page.content(), engagementPath, "125.00", "half_hour");
+    });
+
+    const stored = engagementOf(store, "engagement-1");
+    assert.equal(stored.hourlyRate, 125, "the corrected rate is stored");
+    assert.equal(stored.roundingRule, "half_hour", "the corrected rule is stored");
+  });
+
+  it("D3: keeps the correction label and submits 130 and Whole hour through the refused full engagement form", async () => {
+    const { store, base } = await startDiscovery();
+    const engagementPath = "/engagements/engagement-1";
+    const editPath = `${engagementPath}/edit`;
+    const refusal = "Enter an hourly rate from $0.00 to $10,000.00.";
+
+    await browserFixture.withPage(
+      { origin: base, path: engagementPath },
+      { width: 1366, theme: "light" },
+      async (page) => {
+        await assertDetailsRateControl(page, "100.00", "quarter_hour", "Quarter hour");
+        const terms = page.locator("form[data-engagement-terms]");
+        await terms.locator('[name="hourlyRate"]').fill("10000.01");
+        await terms.locator('[name="roundingRule"]').selectOption("whole_hour");
+
+        const refusedNavigation = page.waitForNavigation({ waitUntil: "load" });
+        refusedNavigation.catch(() => undefined);
+        const [firstRefused] = await Promise.all([
+          page.waitForResponse(
+            (candidate) => candidate.url() === new URL(editPath, base).href && candidate.request().method() === "POST",
+          ),
+          refusedNavigation,
+          terms.getByRole("button", { name: "Save changes", exact: true }).click(),
+        ]);
+        assert.equal(firstRefused.status(), 400, "the excessive rate opens the edit correction form");
+
+        const firstCorrection = markedForm(await page.content(), "data-engagement-form");
+        assert.equal(firstCorrection.action, editPath, "the correction posts to the edit handler");
+        assert.equal(singleLabel(firstCorrection, "hourlyRate"), "Hourly rate ($) (optional)");
+        assert.equal(firstCorrection.value("hourlyRate"), "10000.01", "the entered amount stays for correction");
+        assert.equal(firstCorrection.value("roundingRule"), "whole_hour");
+        assert.equal(
+          firstCorrection.control("roundingRule")?.choices.find((choice) => choice.selected)?.label,
+          "Whole hour",
+          "Whole hour stays selected",
+        );
+        assert.deepEqual(firstCorrection.inlineErrorsFor("hourlyRate"), [refusal]);
+        const unchanged = engagementOf(store, "engagement-1");
+        assert.equal(unchanged.hourlyRate, 100, "the refused rate changed nothing");
+        assert.equal(unchanged.roundingRule, "quarter_hour", "the refused rule changed nothing");
+
+        const editor = page.locator("form[data-engagement-form]");
+        assert.equal(await visibleLabelOf(editor, "hourlyRate"), "Hourly rate ($) (optional)");
+        await editor.locator('[name="hourlyRate"]').fill("130");
+        await editor.locator('[name="name"]').fill("");
+
+        const secondNavigation = page.waitForNavigation({ waitUntil: "load" });
+        secondNavigation.catch(() => undefined);
+        const [secondRefused] = await Promise.all([
+          page.waitForResponse(
+            (candidate) => candidate.url() === new URL(editPath, base).href && candidate.request().method() === "POST",
+          ),
+          secondNavigation,
+          editor.getByRole("button", { name: "Save engagement", exact: true }).click(),
+        ]);
+        assert.equal(secondRefused.status(), 400, "the empty name is refused for correction");
+
+        const secondCorrection = markedForm(await page.content(), "data-engagement-form");
+        assert.equal(secondCorrection.action, editPath, "the corrected form still posts to the edit handler");
+        assert.equal(secondCorrection.value("name"), "", "the cleared name stays empty");
+        assert.ok(
+          secondCorrection.inlineErrorsFor("name").includes("Name is required"),
+          "Name is required is shown beside Name",
+        );
+        assert.equal(secondCorrection.control("name")?.invalid, true, "Name is marked invalid");
+        assert.equal(singleLabel(secondCorrection, "hourlyRate"), "Hourly rate ($) (optional)");
+        assert.equal(secondCorrection.value("hourlyRate"), "130", "the corrected rate stays as entered");
+        assert.equal(secondCorrection.value("roundingRule"), "whole_hour", "Whole hour stays selected");
+        assert.equal(
+          secondCorrection.control("roundingRule")?.choices.find((choice) => choice.selected)?.label,
+          "Whole hour",
+        );
+        const stillUnchanged = engagementOf(store, "engagement-1");
+        assert.equal(stillUnchanged.name, "Discovery", "the refused rename changed nothing");
+        assert.equal(stillUnchanged.hourlyRate, 100, "the refused rate changed nothing");
+        assert.equal(stillUnchanged.roundingRule, "quarter_hour", "the refused rule changed nothing");
+
+        const finalEditor = page.locator("form[data-engagement-form]");
+        await finalEditor.locator('[name="name"]').fill("Discovery");
+        const savedNavigation = page.waitForNavigation({ waitUntil: "load" });
+        savedNavigation.catch(() => undefined);
+        const [saved] = await Promise.all([
+          page.waitForResponse(
+            (candidate) => candidate.url() === new URL(editPath, base).href && candidate.request().method() === "POST",
+          ),
+          savedNavigation,
+          finalEditor.getByRole("button", { name: "Save engagement", exact: true }).click(),
+        ]);
+        assert.equal(saved.status(), 303, "the corrected save redirects");
+        assert.equal(saved.headers()["location"], engagementPath, "the save returns to Details");
+
+        await page.waitForSelector("form[data-engagement-terms]");
+        await assertDetailsRateControl(page, "130.00", "whole_hour", "Whole hour");
+        const finalDocument = await page.content();
+        assertEngagementRateLabels(finalDocument, engagementPath, "130.00", "whole_hour");
+      },
+    );
+
+    const stored = engagementOf(store, "engagement-1");
+    assert.equal(stored.name, "Discovery", "the restored name is stored");
+    assert.equal(stored.hourlyRate, 130, "the corrected rate is stored");
+    assert.equal(stored.roundingRule, "whole_hour", "the corrected rule is stored");
   });
 
   it("omits a blank rate on creation, clears a blank edit to null and leaves an omitted edit absent", async () => {
