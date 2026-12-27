@@ -17,7 +17,17 @@ import { openStore, type Store } from "../src/store.ts";
 import { FormPage, readForm } from "./form-page.ts";
 import { attrOf, Page, visibleText, type PageElement } from "./page-reader.ts";
 import { readRecord } from "./record-page.ts";
-import { browserStyles, launchChromium, VIEWPORT_HEIGHT, type BrowserPage } from "./browser-styles.ts";
+import {
+  browserStyles,
+  computedPixel,
+  computedStyle,
+  LAYOUT_EPSILON,
+  launchChromium,
+  renderedBox,
+  VIEWPORT_HEIGHT,
+  type Box,
+  type BrowserPage,
+} from "./browser-styles.ts";
 import type { Locator } from "playwright-core";
 
 /** The file-scoped lazy Chromium fixture this suite shares. */
@@ -254,6 +264,95 @@ async function assertDetailsRateControl(
   assert.equal((await select.locator("option:checked").innerText()).trim(), ruleLabel, "the selected rule reads as its label");
 }
 
+/**
+ * The Details billing editor as a person sees it at this width and theme: one
+ * content area inside the card's own borders, a visible inset from both card
+ * sides for every leaf of the editor (the field pair and both of its own
+ * labels, the rounding selector, the rate explanation and the historical-price
+ * note), and a Save changes button that sits inside that same content area with
+ * space beneath it. The two controls sit side by side at the desktop width and
+ * stack on a phone. The clearance is measured beyond the panel borders and
+ * allows the fractional layout rounding of a browser box.
+ */
+async function assertDetailsEditorLayout(page: BrowserPage, width: number, theme: string): Promise<void> {
+  const at = `Details editor ${width} px ${theme}`;
+  const detailsPanel = page.locator('section[data-record-panel="Details"]').first();
+  assert.equal(await detailsPanel.count(), 1, `${at}: the engagement page shows its Details panel`);
+  const terms = detailsPanel.locator("form[data-engagement-terms]");
+  assert.equal(await terms.count(), 1, `${at}: Details carries one terms form`);
+  const pair = terms.locator("[data-rate-fields]");
+  const rate = pair.locator('input[name="hourlyRate"]');
+  const rule = pair.locator('select[name="roundingRule"]');
+  assert.equal(await rate.count(), 1, `${at}: the terms form offers one rate control`);
+  assert.equal(await rule.count(), 1, `${at}: the terms form offers one rounding rule control`);
+  const help = terms.locator("[data-engagement-rate-help]");
+  assert.equal(await help.count(), 1, `${at}: the terms form explains the price in effect`);
+  const note = terms.locator("[data-rate-note]");
+  assert.equal(await note.count(), 1, `${at}: one historical-price note row closes the form`);
+  const save = note.getByRole("button", { name: "Save changes", exact: true });
+  assert.equal(await save.count(), 1, `${at}: the row offers Save changes`);
+
+  const panelBox = await renderedBox(detailsPanel, `${at} panel`);
+  const panelBorders = await computedStyle(detailsPanel, [
+    "border-left-width",
+    "border-right-width",
+    "border-bottom-width",
+  ]);
+  const innerLeft = panelBox.left + computedPixel(panelBorders["border-left-width"]!, `${at} border-left`);
+  const innerRight = panelBox.right - computedPixel(panelBorders["border-right-width"]!, `${at} border-right`);
+  const innerBottom = panelBox.bottom - computedPixel(panelBorders["border-bottom-width"]!, `${at} border-bottom`);
+
+  const inset = async (locator: Locator, what: string): Promise<Box> => {
+    const box = await renderedBox(locator, `${at} ${what}`);
+    assert.ok(
+      box.left >= innerLeft + LAYOUT_EPSILON,
+      `${at}: ${what} keeps a visible inset from the card's left edge (${box.left} vs ${innerLeft})`,
+    );
+    assert.ok(
+      box.right <= innerRight - LAYOUT_EPSILON,
+      `${at}: ${what} keeps a visible inset from the card's right edge (${box.right} vs ${innerRight})`,
+    );
+    return box;
+  };
+  const labelBox = async (control: Locator, what: string): Promise<Box> => {
+    const rect = await control.evaluate((element) => {
+      const labels = (element as HTMLInputElement).labels;
+      if (labels === null || labels.length !== 1) return null;
+      const box = labels[0]!.getBoundingClientRect();
+      return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height };
+    });
+    assert.ok(rect !== null, `${at}: ${what} has exactly one associated label`);
+    const box = rect!;
+    assert.ok(box.left >= innerLeft + LAYOUT_EPSILON, `${at}: ${what} keeps a visible inset from the card's left edge`);
+    assert.ok(box.right <= innerRight - LAYOUT_EPSILON, `${at}: ${what} keeps a visible inset from the card's right edge`);
+    return box;
+  };
+
+  await inset(pair, "the rate fields");
+  await labelBox(rate, "the rate label");
+  const rateBox = await inset(rate, "the rate control");
+  await labelBox(rule, "the rounding rule label");
+  const ruleBox = await inset(rule, "the rounding rule control");
+  const helpBox = await inset(help, "the rate explanation");
+  await inset(note, "the historical-price note");
+  await inset(note.locator("p").first(), "the historical-price text");
+  const saveBox = await inset(save, "the Save changes button");
+  assert.ok(
+    saveBox.bottom <= innerBottom - LAYOUT_EPSILON,
+    `${at}: Save changes keeps a visible clearance beneath it (${saveBox.bottom} vs ${innerBottom})`,
+  );
+  assert.ok(helpBox.top >= Math.max(rateBox.bottom, ruleBox.bottom) - 1, `${at}: the explanation follows the field pair`);
+  if (width > 560) {
+    assert.ok(Math.abs(rateBox.top - ruleBox.top) <= 1.5, `${at}: the pair sits on one row`);
+    assert.ok(
+      rateBox.right <= ruleBox.left + 0.5 || ruleBox.right <= rateBox.left + 0.5,
+      `${at}: the pair stays side by side`,
+    );
+  } else {
+    assert.ok(ruleBox.top >= rateBox.bottom - 1, `${at}: the pair stacks on a phone`);
+  }
+}
+
 /** Run one callback in a fresh JavaScript-disabled context at 390 px in dark theme. */
 async function withDisabledJavaScriptPhone<T>(callback: (page: BrowserPage) => Promise<T>): Promise<T> {
   const browser = await launchChromium();
@@ -398,6 +497,60 @@ describe("engagement terms: create, Details edit, popover and scoped timer", () 
       const stored = engagementOf(store, "engagement-1");
       assert.equal(stored.hourlyRate, 120, "the saved rate is stored");
       assert.equal(stored.roundingRule, "half_hour", "the saved rule is stored");
+    });
+  }
+
+  for (const view of [
+    { width: 390, theme: "light" },
+    { width: 390, theme: "dark" },
+    { width: 1366, theme: "light" },
+    { width: 1366, theme: "dark" },
+  ] as const) {
+    it(`D2: saves 135 and Whole hour through the rendered Details controls at ${view.width} px ${view.theme}`, async () => {
+      const { store, base } = await startDiscovery();
+      await store.updateEngagement("engagement-1", { objectives: "Grow recurring revenue" });
+      const engagementPath = "/engagements/engagement-1";
+
+      await browserFixture.withPage({ origin: base, path: engagementPath }, view, async (page) => {
+        const initial = await page.content();
+        assertEngagementRateLabels(initial, engagementPath, "100.00", "quarter_hour");
+        assert.ok(
+          initial.includes("Grow recurring revenue"),
+          "Details shows the recorded objectives",
+        );
+        await assertDetailsRateControl(page, "100.00", "quarter_hour", "Quarter hour");
+        await assertDetailsEditorLayout(page, view.width, view.theme);
+
+        const terms = page.locator("form[data-engagement-terms]");
+        await terms.locator('[name="hourlyRate"]').fill("135");
+        await terms.locator('[name="roundingRule"]').selectOption("half_hour");
+        await terms.locator('[name="roundingRule"]').selectOption("whole_hour");
+
+        const navigation = page.waitForNavigation({ waitUntil: "load" });
+        navigation.catch(() => undefined);
+        const responsePromise = page.waitForResponse(
+          (candidate) =>
+            candidate.url() === new URL(`${engagementPath}/edit`, base).href &&
+            candidate.request().method() === "POST",
+        );
+        const [response] = await Promise.all([
+          responsePromise,
+          navigation,
+          terms.getByRole("button", { name: "Save changes", exact: true }).click(),
+        ]);
+        assert.equal(response.status(), 303, "the Details save redirects");
+        assert.equal(response.headers()["location"], engagementPath, "the save returns to the same engagement page");
+
+        await page.waitForSelector("form[data-engagement-terms]");
+        await assertDetailsRateControl(page, "135.00", "whole_hour", "Whole hour");
+        assertEngagementRateLabels(await page.content(), engagementPath, "135.00", "whole_hour");
+        await assertDetailsEditorLayout(page, view.width, view.theme);
+      });
+
+      const stored = engagementOf(store, "engagement-1");
+      assert.equal(stored.hourlyRate, 135, "the saved rate is stored");
+      assert.equal(stored.roundingRule, "whole_hour", "the saved rule is stored");
+      assert.equal(stored.objectives, "Grow recurring revenue", "the objectives are kept");
     });
   }
 
@@ -871,6 +1024,7 @@ describe("engagement terms: create, Details edit, popover and scoped timer", () 
       const terms = page.locator("form[data-engagement-terms]");
       const note = terms.locator("[data-engagement-rate-help]");
       const input = terms.locator('input[name="hourlyRate"]');
+      await assertDetailsEditorLayout(page, 1366, "light");
       assert.equal(await input.inputValue(), "125.00", "the field shows the stored rate to two places");
       assert.ok(
         (await note.innerText()).includes("This engagement uses its own rate."),
@@ -890,6 +1044,7 @@ describe("engagement terms: create, Details edit, popover and scoped timer", () 
       await input.fill("");
       await terms.getByRole("button", { name: "Save changes" }).click();
       await page.waitForURL((url) => url.pathname === surveyPath);
+      await assertDetailsEditorLayout(page, 1366, "light");
       const reopened = page.locator("form[data-engagement-terms]");
       assert.equal(await reopened.locator('input[name="hourlyRate"]').inputValue(), "", "the cleared field stays empty");
       assert.equal(await reopened.locator('select[name="roundingRule"]').inputValue(), "half_hour", "the rule is kept");

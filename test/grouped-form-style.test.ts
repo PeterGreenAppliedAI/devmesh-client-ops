@@ -43,6 +43,7 @@ import {
   computedPixel,
   computedStyle,
   computedTokens,
+  LAYOUT_EPSILON,
   focusedStyle,
   hoverStyle,
   isPaintedColor,
@@ -174,7 +175,7 @@ interface Seed {
 
 async function seed(store: Store): Promise<Seed> {
   const client = await store.createClient({ name: "Acme" });
-  const engagement = await store.createEngagement({ clientId: client.id, name: "Discovery" });
+  const engagement = await store.createEngagement({ clientId: client.id, name: "Discovery", objectives: "Grow recurring revenue" });
   const project = await store.createProject({ engagementId: engagement.id, name: LONG_PROJECT_NAME });
   const task = await store.createTask({
     clientId: client.id,
@@ -190,6 +191,25 @@ async function seed(store: Store): Promise<Seed> {
     date: "2026-01-20",
   });
   return { clientId: client.id, engagementId: engagement.id, projectId: project.id, taskId: task.id, meetingId: meeting.id };
+}
+
+/**
+ * The border box of the one label a control associates with itself through the
+ * browser's own `labels` list, so a clearance check reads the words a person
+ * sees beside the field rather than a guessed selector.
+ */
+async function associatedLabelBox(
+  control: Locator,
+  what: string,
+): Promise<{ readonly left: number; readonly top: number; readonly right: number; readonly bottom: number; readonly width: number; readonly height: number }> {
+  const rect = await control.evaluate((element) => {
+    const labels = (element as HTMLInputElement).labels;
+    if (labels === null || labels.length !== 1) return null;
+    const box = labels[0]!.getBoundingClientRect();
+    return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height };
+  });
+  assert.ok(rect !== null, `${what}: the control has exactly one associated label`);
+  return rect!;
 }
 
 /** The submitted values of one served form, read from its own controls. */
@@ -1506,6 +1526,11 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
                 // the applicable price and the historical note beside the one
                 // Save changes action, laid out inside the Details panel.
                 const detailsPanel = view.locator('section[data-record-panel="Details"]').first();
+                assert.equal(
+                  (await detailsPanel.innerText()).includes("Grow recurring revenue"),
+                  true,
+                  `${at}: Details displays the recorded objectives`,
+                );
                 const termsForm = detailsPanel.locator("form[data-engagement-terms]");
                 assert.equal(await termsForm.count(), 1, `${at}: Details carries one terms form`);
                 const pair = termsForm.locator("[data-rate-fields]");
@@ -1541,6 +1566,22 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
                 const helpBox = await renderedBox(help, `${at} rate explanation`);
                 const formBox = await renderedBox(termsForm, `${at} terms form`);
                 const panelBox = await renderedBox(detailsPanel, `${at} Details panel`);
+                // The billing editor sits inside the Details card's content
+                // boundaries: its own edges are read from the card's border box
+                // and the border widths the browser actually applies, so a bare
+                // one-pixel frame never counts as an inset.
+                const panelBorders = await computedStyle(detailsPanel, [
+                  "border-left-width",
+                  "border-right-width",
+                  "border-bottom-width",
+                ]);
+                const panelInnerLeft = panelBox.left + computedPixel(panelBorders["border-left-width"]!, `${at} panel border-left`);
+                const panelInnerRight = panelBox.right - computedPixel(panelBorders["border-right-width"]!, `${at} panel border-right`);
+                const panelInnerBottom = panelBox.bottom - computedPixel(panelBorders["border-bottom-width"]!, `${at} panel border-bottom`);
+                const assertInset = (box: { readonly left: number; readonly right: number }, what: string): void => {
+                  assert.ok(box.left >= panelInnerLeft + LAYOUT_EPSILON, `${at}: ${what} is inset from the card's left edge (${box.left} vs ${panelInnerLeft})`);
+                  assert.ok(box.right <= panelInnerRight - LAYOUT_EPSILON, `${at}: ${what} is inset from the card's right edge (${box.right} vs ${panelInnerRight})`);
+                };
                 if (width === 1366) {
                   assert.ok(
                     Math.abs(rateBox.top - ruleBox.top) <= 1.5,
@@ -1564,6 +1605,18 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
                 assert.ok(helpBox.top >= Math.max(rateBox.bottom, ruleBox.bottom) - 1,
                   `${at}: the explanation follows the field pair`);
                 assert.ok(helpBox.right <= panelBox.right + 0.5, `${at}: the explanation fits the Details panel`);
+                // Every leaf of the billing editor keeps a visible clearance from
+                // both card sides: the field pair with each control's own label
+                // and the explanation.
+                const rateLabelBox = await associatedLabelBox(rate, `${at} rate label`);
+                const ruleLabelBox = await associatedLabelBox(rule, `${at} rounding rule label`);
+                const fieldsBox = await renderedBox(pair, `${at} rate fields`);
+                assertInset(fieldsBox, "the rate fields");
+                assertInset(rateLabelBox, "the rate label");
+                assertInset(rateBox, "the rate control");
+                assertInset(ruleLabelBox, "the rounding rule label");
+                assertInset(ruleBox, "the rounding rule control");
+                assertInset(helpBox, "the rate explanation");
                 const historical = termsForm.locator("[data-rate-note]");
                 assert.equal(await historical.count(), 1, `${at}: one historical note row closes the form`);
                 assert.equal(
@@ -1571,6 +1624,10 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
                   true,
                   `${at}: the historical note is shown`,
                 );
+                const noteBox = await renderedBox(historical, `${at} rate note`);
+                const historicalTextBox = await renderedBox(historical.locator("p").first(), `${at} historical text`);
+                assertInset(noteBox, "the rate note row");
+                assertInset(historicalTextBox, "the historical-rate text");
                 const save = historical.getByRole("button", { name: "Save changes" });
                 assert.equal(await save.count(), 1, `${at}: the row offers Save changes`);
                 assert.equal(await save.isVisible(), true, `${at}: Save changes is visible`);
@@ -1579,6 +1636,11 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
                 assert.ok(historicalBox.right <= formBox.right + 0.5, `${at}: the row stays inside the form`);
                 const saveBox = await renderedBox(save, `${at} Save changes`);
                 assert.ok(saveBox.right <= formBox.right + 0.5, `${at}: Save changes stays inside the form`);
+                assertInset(saveBox, "the Save changes button");
+                assert.ok(
+                  saveBox.bottom <= panelInnerBottom - LAYOUT_EPSILON,
+                  `${at}: Save changes keeps a visible clearance beneath it (${saveBox.bottom} vs ${panelInnerBottom})`,
+                );
                 // The Edit engagement disclosure opens its own dialog carrying
                 // the saved field pair and its own explanation, laid out inside
                 // the popover at the same desktop and phone widths.
