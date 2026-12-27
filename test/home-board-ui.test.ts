@@ -33,6 +33,11 @@ import {
 } from "./kanban-page.ts";
 import {
   browserStyles,
+  computedTokens,
+  focusedStyle,
+  hoverStyle,
+  launchChromium,
+  renderedBox,
   restingStyle,
   sameComputedColor,
   type BrowserFixture,
@@ -47,6 +52,7 @@ import { startServer } from "../src/server.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import {
   homeGroup,
+  homeGroupId,
   homeGroupTitle,
   homeLayout,
   homeAgendaLayout,
@@ -1398,6 +1404,232 @@ describe("home composition: one row per qualifying record in its first attention
       // The duplicate groups are absent because their records already lead.
       assert.ok(!home.groupOrder.includes("high-priority"), "no duplicate high-priority group");
       assert.ok(!home.groupOrder.includes("waiting"), "no duplicate waiting group");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("marks every ancestry anchor as a link at rest, in every state and at every width", async () => {
+    // D1 and D2: the agenda's slash-divided path is a set of links the person
+    // can follow from the client down to the project, so each name wears the
+    // same resting underline as the client and engagement names in Recent
+    // activity and on /due, and each one is its own destination.
+    const server = await running({ now: clockAt(COMPOSED_TODAY) });
+    try {
+      const ids = await seedComposed(server.store);
+      const document = (await send(server.origin, { path: "/" })).body;
+      const home = readHome(document);
+      const expected: readonly (readonly [string, string])[] = [
+        ["Northwind & Sons", `/clients/${ids.clientId}`],
+        ["Retainer <2026>", `/engagements/${ids.engagementId}`],
+        ["Rollout", `/projects/${ids.projectId}`],
+      ];
+      const rows: readonly [string, string][] = [
+        ["Overdue tasks", ids.renewId],
+        ["Tasks due soon", ids.replyId],
+        ["Open blockers", ids.accessId],
+      ];
+      for (const [group, recordId] of rows) {
+        const row = homeRowsOf(home, group).find((one) => one.id === recordId);
+        assert.notEqual(row, undefined, `${group} shows its own record`);
+        assert.equal(homeText(row!, "ancestry"), expected.map(([name]) => name).join(""),
+          `${group}: the path names the client, engagement and project in order`);
+        assert.equal(row!.links.filter((one) => one.text === "/").length, 0,
+          `${group}: the separating slashes are never links`);
+        const ancestryLinks = row!.links.filter((one) => one.text !== homeText(row!, "title"));
+        assert.deepEqual(
+          ancestryLinks.map((one) => [one.text, one.href]),
+          expected.map(([name, href]) => [name, href]),
+          `${group}: each name travels to its own detail destination`,
+        );
+      }
+      // The Recent activity rows show the same ancestry links, underlined at
+      // rest like the agenda's path, so the two surfaces read alike.
+      const activity = home.activityRows.find((one) => homeField(one, "title").href === `/tasks/${ids.renewId}`);
+      assert.notEqual(activity, undefined, "Renew's own event is listed");
+      assert.deepEqual(
+        activity!.links.slice(1).map((one) => [one.text, one.href]),
+        [expected[0], expected[1]].map(([name, href]) => [name, href]),
+        "the event's context names the client and engagement",
+      );
+
+      for (const width of [1366, 390] as const) {
+        for (const theme of ["light", "dark"] as const) {
+          await onRoute(server.origin, "/", width, theme, async (view) => {
+            const at = `${width}px ${theme}`;
+            const tokens = await computedTokens(view, ["--accent"]);
+            const accent = tokens.colors["--accent"] ?? "";
+            assert.notEqual(accent, "", `${at}: the accent token resolves`);
+            for (const [group, recordId] of rows) {
+              const row = view.locator(`main [data-group-id="${homeGroupId(group)}"] [data-record-id="${recordId}"]`);
+              assert.equal(await row.count(), 1, `${at}: ${group} draws its record once`);
+              const ancestry = row.locator('[data-field="ancestry"]');
+              const anchors = ancestry.locator("a");
+              assert.equal(await anchors.count(), 3, `${at}: the path carries three links`);
+              for (let index = 0; index < 3; index += 1) {
+                const anchor = anchors.nth(index);
+                assert.equal(await anchor.isVisible(), true, `${at}: the ${index + 1}th name is visible`);
+                assert.equal(await anchor.innerText(), expected[index]![0], `${at}: the name reads its own label`);
+                const rest = await restingStyle(view, anchor, ["text-decoration-line"]);
+                assert.equal(rest["text-decoration-line"] ?? "", "underline",
+                  `${at}: the ${index + 1}th name is underlined at rest`);
+                const hovered = await hoverStyle(view, anchor, ["text-decoration-line", "color"]);
+                assert.equal(hovered["text-decoration-line"] ?? "", "underline",
+                  `${at}: the ${index + 1}th name keeps its underline on hover`);
+                assert.ok(sameComputedColor(hovered["color"] ?? "", accent),
+                  `${at}: hovering the ${index + 1}th name paints the accent, got ${hovered["color"]}`);
+                const focused = await focusedStyle(view, anchor, ["text-decoration-line", "outline-style"],
+                  `${at} ${group} ancestry ${index + 1}`);
+                assert.equal(focused["text-decoration-line"] ?? "", "underline",
+                  `${at}: the focused ${index + 1}th name keeps its underline`);
+                assert.equal(focused["outline-style"] ?? "", "solid",
+                  `${at}: the ${index + 1}th name draws its own focus outline`);
+              }
+              // The slashes between the names are decorative, never links.
+              for (const separator of await ancestry.locator("span[aria-hidden]").all()) {
+                assert.equal(await separator.locator("a").count(), 0, `${at}: a separator is never a link`);
+                assert.equal(await separator.innerText(), "/", `${at}: the separator prints a slash`);
+              }
+            }
+            // The Recent activity context names are underlined at rest too, so
+            // the agenda's path wears the same navigation cue.
+            const feed = view.locator(
+              `main [data-panel="activity"] li[data-row]:has([data-field="title"] a[href="/tasks/${ids.renewId}"]) [data-field="ancestry"] a`,
+            );
+            assert.equal(await feed.count(), 2, `${at}: the event names its two context links`);
+            for (let index = 0; index < 2; index += 1) {
+              const rest = await restingStyle(view, feed.nth(index), ["text-decoration-line"]);
+              assert.equal(rest["text-decoration-line"] ?? "", "underline",
+                `${at}: the activity context link ${index + 1} is underlined at rest`);
+            }
+          });
+        }
+      }
+
+      // The matching task's Client and Engagement fields on /due carry the same
+      // resting underline, as the plan's cross-surface comparison asks.
+      await onRoute(server.origin, "/due", 1366, "light", async (view) => {
+        const dueRow = view.locator(`main [data-record-id="${ids.renewId}"]`).first();
+        assert.equal(await dueRow.count(), 1, "the due list shows the overdue task once");
+        for (const [label, name] of [["Client", "Northwind & Sons"], ["Engagement", "Retainer <2026>"]] as const) {
+          const link = dueRow.locator(`[data-field-label="${label}"] a`).first();
+          assert.equal(await link.innerText(), name, `/due names the ${label} link`);
+          const rest = await restingStyle(view, link, ["text-decoration-line"]);
+          assert.equal(rest["text-decoration-line"] ?? "", "underline", `/due ${label} link is underlined at rest`);
+        }
+      });
+
+      // At 1366 px in the light theme, follow Renew's three names in order,
+      // returning Home between visits, and confirm the resting cue survives.
+      await onRoute(server.origin, "/", 1366, "light", async (view) => {
+        const names = ["Northwind & Sons", "Retainer <2026>", "Rollout"];
+        const wanted = [`/clients/${ids.clientId}`, `/engagements/${ids.engagementId}`, `/projects/${ids.projectId}`];
+        for (let index = 0; index < 3; index += 1) {
+          const anchor = view
+            .locator(`main [data-group-id="overdue"] [data-record-id="${ids.renewId}"] [data-field="ancestry"]`)
+            .locator("a")
+            .nth(index);
+          assert.equal(await anchor.innerText(), names[index]);
+          await Promise.all([view.waitForURL(`**${wanted[index]}`), anchor.click()]);
+          assert.equal(view.url().endsWith(wanted[index]!), true, `following ${names[index]} opens its detail`);
+          await view.goto(`${server.origin}/`);
+          const returned = view
+            .locator(`main [data-group-id="overdue"] [data-record-id="${ids.renewId}"] [data-field="ancestry"]`)
+            .locator("a")
+            .nth(index);
+          const rest = await restingStyle(view, returned, ["text-decoration-line"]);
+          assert.equal(rest["text-decoration-line"] ?? "", "underline",
+            `after returning, ${names[index]} is still underlined at rest`);
+        }
+      });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps the longer hierarchy path readable and contained at 390 px with JavaScript disabled", async () => {
+    // D2: the sample's own longer hierarchy names, shown as a Due soon task and
+    // an Open blockers work item, must wrap inside the agenda on a phone, stay
+    // three separate links, and never push the document wider than the viewport.
+    const server = await running({ now: clockAt(COMPOSED_TODAY) });
+    try {
+      const client = await server.store.createClient({ name: "Northwind Advisory" });
+      const engagement = await server.store.createEngagement({
+        clientId: client.id, name: "Spring Planning Review",
+      });
+      const project = await server.store.createProject(
+        { engagementId: engagement.id, name: "Website Refresh" },
+      );
+      const base = { clientId: client.id, engagementId: engagement.id, projectId: project.id };
+      const reply = await server.store.createTask({
+        ...base, title: "Wait for the signed scope", status: "waiting", priority: "normal",
+        owner: "Bo", dueDate: "2026-12-09",
+      });
+      const access = await server.store.createItem({
+        ...base, kind: "blocker", title: "Wait for the signed scope", state: "open",
+      });
+      const names = ["Northwind Advisory", "Spring Planning Review", "Website Refresh"];
+      const rows: readonly [string, string][] = [
+        ["due-soon", reply.id],
+        ["blockers", access.id],
+      ];
+      const browser = await launchChromium();
+      try {
+        for (const theme of ["light", "dark"] as const) {
+          const context = await browser.newContext({
+            viewport: { width: 390, height: 900 },
+            colorScheme: theme,
+            javaScriptEnabled: false,
+          });
+          try {
+            const page = await context.newPage();
+            await page.goto(`${server.origin}/`, { waitUntil: "load" });
+            const at = `390px ${theme}`;
+            const viewportWidth = await page.evaluate(() => document.documentElement.clientWidth);
+            const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+            assert.ok(scrollWidth <= viewportWidth,
+              `${at}: the document fits the viewport horizontally, got ${scrollWidth} > ${viewportWidth}`);
+            const agenda = await renderedBox(page.locator("main section.agenda"), `${at} agenda`);
+            for (const [group, recordId] of rows) {
+              const row = page.locator(`main [data-group-id="${group}"] [data-record-id="${recordId}"]`);
+              assert.equal(await row.count(), 1, `${at}: ${group} draws its row once`);
+              const anchors = row.locator('[data-field="ancestry"]').locator('a');
+              assert.equal(await anchors.count(), 3, `${at}: ${group} keeps three separate links`);
+              for (let index = 0; index < 3; index += 1) {
+                const anchor = anchors.nth(index);
+                assert.equal(await anchor.isVisible(), true, `${at}: ${group} link ${index + 1} is visible`);
+                assert.equal(await anchor.innerText(), names[index], `${at}: ${group} link ${index + 1} reads its name`);
+                const box = await renderedBox(anchor, `${at} ${group} link ${index + 1}`);
+                assert.ok(box.left >= agenda.left - 1, `${at}: ${group} link ${index + 1} starts inside the agenda`);
+                assert.ok(box.right <= agenda.right + 1, `${at}: ${group} link ${index + 1} ends inside the agenda`);
+                assert.ok(box.width > 0 && box.height > 0, `${at}: ${group} link ${index + 1} paints`);
+              }
+              // The path wraps onto more than one line inside the agenda, and
+              // the longest name stays complete and unclipped.
+              const tops = new Set<number>();
+              for (let index = 0; index < 3; index += 1) {
+                const link = await renderedBox(anchors.nth(index), `${at} ${group} link ${index + 1}`);
+                tops.add(Math.round(link.top));
+                const clipped = await anchors.nth(index).evaluate(
+                  (element) => element.scrollWidth > element.clientWidth + 1,
+                );
+                assert.equal(clipped, false, `${at}: ${group} link ${index + 1} is not clipped`);
+              }
+              assert.ok(tops.size > 1,
+                `${at}: ${group} wraps its path onto more than one line, got tops ${[...tops].join(",")}`);
+              const project = anchors.nth(2);
+              assert.equal(await project.innerText(), "Website Refresh", `${at}: the project name is complete`);
+              const projectBox = await renderedBox(project, `${at} ${group} project link`);
+              assert.ok(projectBox.right <= agenda.right + 1 && projectBox.left >= agenda.left - 1,
+                `${at}: the complete project name lies inside the agenda`);
+            }
+          } finally {
+            await context.close();
+          }
+        }
+      } finally {
+        await browser.close();
+      }
     } finally {
       await server.close();
     }
