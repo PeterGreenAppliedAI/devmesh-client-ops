@@ -3035,10 +3035,16 @@ describe("manual time-entry corrections", () => {
     const zeroPage = new Page(zero.body);
     const zeroScope = editorScope(zeroPage, "manual");
     assert.equal(fieldAssociation(zeroPage, zeroScope, "minutes").invalid, true, "Minutes is marked invalid");
+    const zeroReasons = ["minutes must be a whole number of at least 1.", conflictReason];
     assert.deepEqual(
       alertItems(zeroPage),
-      ["minutes must be a whole number of at least 1.", conflictReason],
+      zeroReasons,
       "the opening alert lists the Minutes reason and the named project conflict once each, in order",
+    );
+    assert.equal(
+      alertText(zeroPage),
+      zeroReasons.join(""),
+      "the complete decoded opening alert is those two reasons and no raw diagnostic",
     );
     assert.equal(namedControl(zeroPage, zeroScope, "projectId").reason, conflictReason, "the project conflict is linked to Project");
     assert.equal(ledger().length, 0, "the refusal writes nothing");
@@ -3061,10 +3067,11 @@ describe("manual time-entry corrections", () => {
     assert.equal(placementChoice(page, scope, "engagement").label, "Annual Advisory Retainer");
     assert.equal(placementChoice(page, scope, "project").value, "project-1", "the conflicting project stays selected");
     assert.equal(placementChoice(page, scope, "project").label, "Website Refresh");
+    assert.equal(alertText(page), conflictReason, "the complete decoded alert is the named conflict and its remedy, with no raw diagnostic");
     assert.deepEqual(
       alertItems(page),
       [conflictReason],
-      "the whole alert is the named conflict and its remedy, with no raw diagnostic",
+      "the whole alert lists exactly the named conflict",
     );
     const project = namedControl(page, scope, "projectId");
     assert.equal(project.invalid, true, "Project is marked invalid");
@@ -3095,10 +3102,15 @@ describe("manual time-entry corrections", () => {
     assert.equal(unavailable.status, 400, "the archived project is refused again");
     const unavailablePage = new Page(unavailable.body);
     const unavailableScope = editorScope(unavailablePage, "manual");
+    assert.equal(
+      alertText(unavailablePage),
+      UNAVAILABLE_PROJECT_REASON,
+      "the complete decoded alert is the unavailable project reason and its remedy, with no raw diagnostic",
+    );
     assert.deepEqual(
       alertItems(unavailablePage),
       [UNAVAILABLE_PROJECT_REASON],
-      "the whole alert is the unavailable project reason, with no raw diagnostic",
+      "the whole alert lists exactly the unavailable project reason",
     );
     const unavailableProject = namedControl(unavailablePage, unavailableScope, "projectId");
     assert.equal(unavailableProject.invalid, true, "Project is marked invalid for the archived choice");
@@ -5925,14 +5937,19 @@ function fieldAssociation(
   };
 }
 
-/** The one alert the refusal shows, as a person reads it. */
+/** The one alert the refusal shows, as a person reads it: every word the alert states, in order. */
 function alertText(page: Page): string {
   const alerts = page.elements.filter((element) => attrOf(element, "role") === "alert");
   assert.equal(alerts.length, 1, "the refusal shows one summary alert");
   return visibleText(alerts[0]);
 }
 
-/** Each listed problem of the one alert, in the order a person reads it. */
+/**
+ * The problems the alert lists, in the order a person reads them. The alert's
+ * own summary sentence is not a listed problem, so an assertion on this list
+ * alone would miss a raw sentence stated above it; every alert assertion here
+ * therefore also compares the complete {@link alertText}.
+ */
 function alertItems(page: Page): readonly string[] {
   const alerts = page.elements.filter((element) => attrOf(element, "role") === "alert");
   assert.equal(alerts.length, 1, "the refusal shows one summary alert");
