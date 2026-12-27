@@ -387,6 +387,129 @@ describe("workspace lists: the empty production indices", () => {
   });
 });
 
+describe("workspace lists: the empty Tasks list example", () => {
+  it("appends one example card after the empty sentence at /tasks and /tasks?sort=title", async () => {
+    const app = await running(undefined, {});
+    try {
+      const before = app.store.snapshot();
+      for (const path of ["/tasks", "/tasks?sort=title"]) {
+        const reply = await send(app.origin, { path });
+        assert.equal(reply.status, 200, `${path}: ${reply.body}`);
+        const collection = readCollection(reply.body, "tasks");
+        assert.equal(collection.guidance, "No tasks in this workspace yet.", `${path} keeps the empty sentence`);
+        assert.deepEqual(collection.rows, [], `${path} draws no stored row`);
+        assert.equal(collection.table, undefined, `${path} draws no table`);
+        const page = new Page(reply.body);
+        const main = page.elements.find((one) => one.tag === "main")!;
+        const examples = page.withAttr("data-task-example");
+        assert.equal(examples.length, 1, `${path} appends exactly one example`);
+        const example = examples[0]!;
+        assert.equal(example.tag, "article", `${path} marks the example as one labelled article`);
+        assert.equal(attrOf(example, "aria-labelledby"), "task-example-title task-example-badge",
+          `${path} labels the example by its title and badge`);
+        const empty = page.having("data-collection-empty", "tasks")[0];
+        assert.ok(empty !== undefined, `${path} keeps its own empty paragraph`);
+        assert.equal(visibleText(empty), "No tasks in this workspace yet.", `${path} keeps the empty text`);
+        const panel = page.having("data-panel", "task-list")[0];
+        assert.ok(panel !== undefined, `${path} draws its List panel`);
+        const children = panel!.children;
+        assert.equal(children.indexOf(example), children.indexOf(empty) + 1,
+          `${path} places the example immediately after the empty sentence`);
+        assert.equal(visibleText(page.first(example, "data-task-example-title")), "Prepare the quarterly review",
+          `${path} titles the example`);
+        assert.equal(page.first(example, "data-task-example-title")!.tag, "h2",
+          `${path} gives the example an accessible task heading`);
+        assert.equal(visibleText(page.first(example, "data-task-example-badge")), "Example task",
+          `${path} badges the example`);
+        assert.equal(
+          visibleText(page.first(example, "data-task-example-description")),
+          "Summarise renewals and next quarter\u2019s priorities for Monday\u2019s client meeting.",
+          `${path} describes the example separately from its notes`,
+        );
+        const notes = page.first(example, "data-task-example-notes")!;
+        assert.ok(notes !== undefined, `${path} gives the example a subordinate Notes section`);
+        const heading = page.byId(attrOf(notes, "aria-labelledby"));
+        assert.ok(heading !== undefined && page.inside(heading, "data-task-example-notes"),
+          `${path} labels the Notes section by its own heading inside it`);
+        assert.equal(heading!.tag, "h3", `${path} gives Notes a subordinate heading`);
+        assert.equal(page.within(heading, "data-task-example-note-count").length, 1,
+          `${path} carries the count in the Notes heading`);
+        assert.equal(visibleText(heading).replace(/\s*3\s*$/, "").trim(), "Notes", `${path} words the Notes heading`);
+        assert.equal(visibleText(page.first(notes, "data-task-example-note-count")), "3",
+          `${path} counts the three example notes`);
+        assert.equal(visibleText(page.first(notes, "data-task-example-note-order")), "Newest first",
+          `${path} words the example's order label`);
+        const order = page.first(notes, "data-task-example-note-order")!;
+        assert.equal(page.descendants(order).filter((one) => one.tag === "svg" && attrOf(one, "aria-hidden") === "true").length, 1,
+          `${path} draws one decorative descending-order glyph beside the label`);
+        const entries = page.within(notes, "data-task-example-note-entry");
+        assert.equal(entries.length, 3, `${path} draws the three example notes`);
+        assert.deepEqual(
+          entries.map((entry) => {
+            const stamp = page.first(entry, "data-task-example-note-time")!;
+            return {
+              datetime: attrOf(stamp, "datetime"),
+              day: visibleText(page.first(entry, "data-task-example-note-date")),
+              clock: visibleText(page.first(entry, "data-task-example-note-clock")),
+              text: visibleText(page.first(entry, "data-task-example-note-text")),
+            };
+          }),
+          [
+            {
+              datetime: "2026-12-20T14:35",
+              day: "20 Dec 2026",
+              clock: "14:35",
+              text: "Sent the revised slides to the client. They asked to cover renewals first on Monday.",
+            },
+            {
+              datetime: "2026-12-20T10:15",
+              day: "20 Dec 2026",
+              clock: "10:15",
+              text: "Finance confirmed two renewals moved to January. Updated the forecast slide.",
+            },
+            {
+              datetime: "2026-12-18T16:40",
+              day: "18 Dec 2026",
+              clock: "16:40",
+              text: "Drafted the agenda and asked finance for the final renewal figures.",
+            },
+          ],
+          `${path} reads the three dated notes newest first with their own timestamps`,
+        );
+        assert.equal(page.within(example, "form").length, 0, `${path} keeps the example's controls outside any form`);
+        const label = page.descendants(notes).find((one) => one.tag === "label" && visibleText(one) === "New note");
+        assert.ok(label !== undefined, `${path} labels the example's note field New note`);
+        const field = page.first(notes, "data-task-example-note-input")!;
+        assert.equal(field.tag, "textarea", `${path} offers a multiline note field`);
+        assert.equal(attrOf(field, "id"), attrOf(label!, "for"), `${path} associates the New note label with the field`);
+        assert.equal(attrOf(field, "rows"), "2", `${path} offers a two-row field`);
+        assert.equal(attrOf(field, "placeholder"), "Write a note about this task\u2026", `${path} keeps the approved placeholder`);
+        assert.equal(field.attrs.some((entry) => entry.name === "disabled"), true, `${path} disables the example field`);
+        const button = page.first(notes, "data-task-example-note-button")!;
+        assert.equal(button.tag, "button", `${path} offers a real button`);
+        assert.equal(attrOf(button, "type"), "button", `${path} keeps the button away from submission`);
+        assert.equal(button.attrs.some((entry) => entry.name === "disabled"), true, `${path} disables the button`);
+        assert.equal(visibleText(button), "Add note", `${path} words the button Add note`);
+        assert.equal(
+          page.descendants(button).filter((one) => one.tag === "svg" && attrOf(one, "aria-hidden") === "true").length,
+          1,
+          `${path} draws the plus glyph in the button`,
+        );
+        assert.ok(!/action=|method=|formaction|name="text"/i.test(notes.outer),
+          `${path} gives the preview no submission destination or stored field`);
+        const exampleLinks = page.links(example);
+        assert.deepEqual(exampleLinks, [], `${path} links the example to no record`);
+        assert.equal(page.within(example, "data-record-id").length, 0, `${path} gives the example no record id`);
+        assert.ok(!/\/tasks\/[^"\s]+/.test(example.outer), `${path} fabricates no task destination`);
+        const after = app.store.snapshot();
+        assert.deepEqual(after, before, `${path} leaves the workspace store untouched`);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------
 // A populated workspace
 // ---------------------------------------------------------------------------
@@ -2318,6 +2441,107 @@ describe("workspace lists: the composed Tasks document", () => {
         assert.deepEqual(page.links(toolbar).map((anchor) => anchor.href), ["/new/task"],
           `${path} still offers its one Add task in the control row`);
       }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("keeps the completed-task sentence and done count without the example when Show done is off", async () => {
+    const app = await running(undefined, { fixedClock: true });
+    try {
+      const a = await seedClient(app.store, "Northwind Advisory");
+      await app.store.createTask({
+        clientId: a.clientId,
+        engagementId: a.engagementId,
+        title: "Finished the quarterly plan",
+        status: "done",
+        dueDate: "2028-02-29",
+      });
+      const reply = await send(app.origin, { path: "/tasks" });
+      assert.equal(reply.status, 200, reply.body);
+      const collection = readCollection(reply.body, "tasks");
+      assert.equal(collection.guidance, "No open tasks.", "a workspace of done tasks states the open-empty sentence");
+      assert.equal(collection.empty, true, "the hidden done task leaves the List without a table");
+      assert.deepEqual(collection.rows, [], "the hidden done task draws no row");
+      const page = new Page(reply.body);
+      assert.equal(page.withAttr("data-task-example").length, 0,
+        "the example belongs to a genuinely empty selection, not to a hidden completed task");
+      const board = readKanban(reply.body);
+      assert.equal(board.showDone?.count, "1", "the switch counts the one done task");
+      assert.equal(board.showDone?.enabled, false, "Show done opens off");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("shows one example in the List panel and none in the board through the native view switch", async () => {
+    const app = await running(undefined, {});
+    try {
+      const before = app.store.snapshot();
+      await browserFixture.withPage({ origin: app.origin, path: "/kanban" }, { width: 1366, theme: "light" }, async (view: BrowserPage) => {
+        const listChoice = view.locator('[data-view="list"]');
+        const boardChoice = view.locator('[data-view="board"]');
+        const listPanel = view.locator('[data-panel="task-list"]');
+        const boardPanel = view.locator('[data-panel="task-board"]');
+        const examples = view.locator("[data-task-example]");
+        const visibleExamples = async (): Promise<number> =>
+          (await examples.all()).reduce(async (carried, one) => {
+            const count = await carried;
+            return count + ((await one.isVisible()) ? 1 : 0);
+          }, Promise.resolve(0));
+        const read = async (): Promise<{ readonly board: ReturnType<typeof readKanban>; readonly list: ReturnType<typeof readCollection> }> => ({
+          board: readKanban(await view.content()),
+          list: readCollection(await view.content(), "tasks"),
+        });
+        // D3: the Board entry opens on Board with three named zero-count lanes
+        // and no example card anywhere in the visible board.
+        assert.equal(await view.locator("#view-board").isChecked(), true, "the Board entry arrives on Board");
+        assert.equal(await boardPanel.isVisible(), true, "the board panel shows");
+        assert.equal(await listPanel.isVisible(), false, "the List panel is hidden on arrival");
+        assert.equal(await visibleExamples(), 0, "the empty board shows no example card");
+        const arrival = await read();
+        assert.deepEqual(
+          arrival.board.lanes.map((lane) => [lane.name, lane.count]),
+          [["Open", 0], ["In progress", 0], ["Waiting", 0]],
+          "the board names its three lanes with zero counts",
+        );
+        // Selecting List shows the empty sentence and the single example.
+        await listChoice.click();
+        assert.equal(await listPanel.isVisible(), true, "selecting List shows the List panel");
+        assert.equal(await boardPanel.isVisible(), false, "the board panel hides behind the List choice");
+        assert.equal(await visibleExamples(), 1, "the List panel shows exactly one example card");
+        const selected = await read();
+        assert.equal(selected.list.guidance, "No tasks in this workspace yet.", "the List states the empty sentence");
+        const page = new Page(await view.content());
+        assert.deepEqual(
+          page.within(page.having("data-panel", "task-list")[0], "data-task-example-title").map((one) => visibleText(one)),
+          ["Prepare the quarterly review"],
+          "the List shows the one example title",
+        );
+        assert.equal(visibleText(page.first(page.withAttr("data-task-example")[0], "data-task-example-note-count")), "3",
+          "the example counts its three notes");
+        // Selecting Board and List again returns to the same single example.
+        await boardChoice.click();
+        assert.equal(await boardPanel.isVisible(), true, "the board shows again");
+        assert.equal(await visibleExamples(), 0, "the board still holds no example card");
+        await listChoice.click();
+        assert.equal(await listPanel.isVisible(), true, "the List shows again");
+        assert.equal(await visibleExamples(), 1, "the same single example card returns");
+        const again = await read();
+        assert.equal(again.list.guidance, "No tasks in this workspace yet.", "the empty sentence stays");
+        assert.equal(again.board.showDone?.count, "0", "the switch counts no finished task");
+        assert.equal(again.board.showDone?.enabled, false, "the switch is off");
+        assert.equal(again.board.showDone?.label, "Show done 0", "the switch words its count");
+        const settled = new Page(await view.content());
+        const toolbar = settled.withAttr("data-tasks-toolbar")[0];
+        assert.deepEqual(settled.links(toolbar).map((anchor) => [visibleText(anchor), anchor.href]),
+          [["Add task", "/new/task"]], "the control row keeps its one Add task link");
+        assert.equal(settled.links(settled.withAttr("data-task-example")[0]).length, 0,
+          "the example adds no link of its own");
+        assert.equal(settled.links(settled.elements.find((one) => one.tag === "main"))
+          .filter((anchor) => visibleText(anchor) === "Add task").length, 1, "Add task is the page's one creation link");
+      });
+      assert.deepEqual(app.store.snapshot(), before, "the workspace stays empty throughout");
     } finally {
       await app.close();
     }

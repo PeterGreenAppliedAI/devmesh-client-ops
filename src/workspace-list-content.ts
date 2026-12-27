@@ -772,6 +772,85 @@ function tableBody(
   ].join("\n");
 }
 
+/** The private descending-order glyph the example's Notes header draws. */
+const EXAMPLE_ORDER_GLYPH =
+  '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 4v16m-3.5-4L6 20l3.5-4M11 5h10M11 10h7M11 15h4"/></svg>';
+
+/**
+ * The fixed notes the empty Tasks list previews: each entry is display copy
+ * only, its `at` written without a zone so the example reads the same calendar
+ * times wherever the page is served.
+ */
+const TASK_EXAMPLE_NOTES: readonly {
+  readonly at: string;
+  readonly day: string;
+  readonly clock: string;
+  readonly text: string;
+}[] = [
+  {
+    at: "2026-12-20T14:35",
+    day: "20 Dec 2026",
+    clock: "14:35",
+    text: "Sent the revised slides to the client. They asked to cover renewals first on Monday.",
+  },
+  {
+    at: "2026-12-20T10:15",
+    day: "20 Dec 2026",
+    clock: "10:15",
+    text: "Finance confirmed two renewals moved to January. Updated the forecast slide.",
+  },
+  {
+    at: "2026-12-18T16:40",
+    day: "18 Dec 2026",
+    clock: "16:40",
+    text: "Drafted the agenda and asked finance for the final renewal figures.",
+  },
+];
+
+/**
+ * The private example card the empty Tasks list previews: one labelled task
+ * whose Notes section shows the count, the newest-first order, a disabled
+ * composer pair and the three dated entries. Every value is fixed display copy
+ * and nothing here reads the snapshot, the clock, task identifiers or the store,
+ * so the preview never becomes a record, a link or a submission.
+ */
+function renderTaskExample(): string {
+  const entries = TASK_EXAMPLE_NOTES.map((note) =>
+    [
+      "<li data-task-example-note-entry>",
+      `<time data-task-example-note-time datetime="${escapeHtml(note.at)}">`,
+      `<strong data-task-example-note-date>${escapeHtml(note.day)}</strong> `,
+      `<span data-task-example-note-clock>${escapeHtml(note.clock)}</span></time>`,
+      `<p data-task-example-note-text>${escapeHtml(note.text)}</p>`,
+      "</li>",
+    ].join(""),
+  ).join("\n");
+  return [
+    '<article class="task-example" data-task-example aria-labelledby="task-example-title task-example-badge">',
+    '<header class="task-summary" data-task-example-header>',
+    `<span class="task-symbol" data-task-example-icon aria-hidden="true">${icon("tasks")}</span>`,
+    '<h2 id="task-example-title" data-task-example-title>Prepare the quarterly review</h2>',
+    '<span class="example" id="task-example-badge" data-task-example-badge>Example task</span>',
+    "<p data-task-example-description>Summarise renewals and next quarter\u2019s priorities for Monday\u2019s client meeting.</p>",
+    "</header>",
+    '<section class="log" data-task-example-notes aria-labelledby="task-example-notes-heading">',
+    '<div class="log-title">',
+    `<h3 id="task-example-notes-heading">Notes <span class="note-count" data-task-example-note-count>${TASK_EXAMPLE_NOTES.length}</span></h3>`,
+    `<span class="note-order" data-task-example-note-order>${EXAMPLE_ORDER_GLYPH}Newest first</span>`,
+    "</div>",
+    '<div class="composer" data-task-example-composer>',
+    '<label class="visually-hidden" for="task-example-note-text">New note</label>',
+    '<textarea id="task-example-note-text" rows="2" disabled placeholder="Write a note about this task\u2026" data-task-example-note-input></textarea>',
+    `<button class="action-primary" type="button" disabled data-task-example-note-button>${icon("plus")}Add note</button>`,
+    "</div>",
+    '<ol class="note-entries" data-task-example-note-entries aria-labelledby="task-example-notes-heading">',
+    entries,
+    "</ol>",
+    "</section>",
+    "</article>",
+  ].join("\n");
+}
+
 /** One family's rendered content: its table or empty sentence, and its action. */
 export interface CollectionContent {
   /** The table, or the family's empty sentence when it has nothing to show. */
@@ -840,7 +919,7 @@ export function renderWorkspaceCollectionContent(
     });
     let body: string;
     if (all.length === 0) {
-      body = `<p data-collection-empty="tasks">${escapeHtml(spec.empty)}</p>`;
+      body = `<p data-collection-empty="tasks">${escapeHtml(spec.empty)}</p>${renderTaskExample()}`;
     } else if (open.length === 0 && !showDone) {
       body = `<p data-collection-empty="tasks">No open tasks.</p>`;
     } else {

@@ -237,6 +237,46 @@ export const TASK_STYLE = [
   ".view-choice:hover span{color:var(--accent)}",
   ".view-choice input:focus-visible+span{outline:2px solid var(--accent);outline-offset:1px}",
   ".view-choice input:checked+span{background:var(--surface);color:var(--accent);box-shadow:none}",
+  // The empty Tasks List's example card: one quiet surface after the empty
+  // sentence, its header a divided row of tinted task tile, title, quiet badge
+  // and separate description, its Notes band a heading row, a disabled composer
+  // and the shared connected timeline. Every rule is scoped to the example so no
+  // stored task, composer or history panel is touched.
+  ".task-example{background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);overflow-wrap:anywhere;min-width:0}",
+  "[data-panel=task-list]>[data-collection-empty]+.task-example{margin-top:var(--space-3)}",
+  ".task-summary{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:var(--space-1) var(--space-3);padding:var(--space-4) var(--space-4);border-bottom:1px solid var(--divider);min-width:0}",
+  ".task-symbol{display:grid;place-items:center;width:30px;height:30px;background:var(--info-bg);color:var(--info-text);border-radius:var(--radius-control);grid-row:1}",
+  ".task-symbol .ico{width:20px;height:20px;stroke-width:1.8}",
+  ".task-summary h2{margin:var(--space-0);font-size:22px;line-height:var(--line-height-tight);letter-spacing:var(--tracking-heading);min-width:0;overflow-wrap:anywhere}",
+  ".task-summary p{grid-column:2/-1;margin:var(--space-0);color:var(--muted);font-size:15px;min-width:0;overflow-wrap:anywhere}",
+  ".example{display:inline-flex;align-items:center;padding:3px 9px;font-size:13px;font-weight:var(--weight-semibold);background:var(--surface-muted);color:var(--muted);border-radius:var(--radius-badge);white-space:nowrap}",
+  ".task-example .log{padding:var(--space-4) var(--space-4) var(--space-2);min-width:0}",
+  ".task-example .log-title{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2);min-width:0}",
+  ".task-example .log-title h3{display:flex;align-items:center;gap:var(--space-2);margin:var(--space-0);font-size:18px;font-weight:var(--weight-bold);line-height:26px;letter-spacing:-.025em}",
+  ".task-example .composer{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:var(--space-2) var(--space-4);min-width:0;margin:var(--space-3) var(--space-0) var(--space-2)}",
+  ".task-example .composer textarea{display:block;width:100%;min-width:0;height:68px;min-height:60px;padding:var(--space-3) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text);font:inherit;line-height:1.45;resize:vertical}",
+  ".task-example .composer textarea::placeholder{color:var(--muted);opacity:1}",
+  ".task-example .composer button{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-1);min-height:44px;margin-top:var(--space-0);padding:var(--space-2) var(--space-4);font-size:15px}",
+  ".task-example .composer button .ico{width:16px;height:16px}",
+  ".task-example .composer textarea:disabled,.task-example .composer button:disabled{cursor:not-allowed}",
+  ".task-example .composer textarea:disabled{background:var(--surface-muted);border-color:var(--divider);color:var(--text)}",
+  ".task-example .composer button:disabled{background:var(--info-bg);border-color:var(--control-border);color:var(--info-text)}",
+  ".task-example time{font-variant-numeric:tabular-nums;font-size:var(--size-sm)}",
+  "@media (max-width:560px){" +
+    ".task-summary{padding:var(--space-3);grid-template-columns:auto minmax(0,1fr);gap:var(--space-1) var(--space-2)}" +
+    ".task-symbol{width:23px;height:23px;border-radius:var(--radius-badge)}" +
+    ".task-symbol .ico{width:16px;height:16px}" +
+    ".example{grid-column:2;grid-row:1;justify-self:start;padding:var(--space-0);background:var(--surface)}" +
+    ".task-summary h2,.task-summary p{grid-column:1/-1}" +
+    ".task-summary h2{font-size:20px}" +
+    ".task-summary p{font-size:14px}" +
+    "}",
+  "@media (max-width:650px){" +
+    ".task-example .log{padding-top:var(--space-3)}" +
+    ".task-example .composer{grid-template-columns:minmax(0,1fr);justify-items:stretch;gap:var(--space-2);margin-bottom:var(--space-0)}" +
+    ".task-example .composer textarea{min-height:78px}" +
+    ".task-example .composer button{order:2;justify-self:stretch}" +
+    "}",
   // The toolbar's divider and the two view-specific switch forms: the checked
   // view radio decides which switch is shown, so the inactive one is out of
   // sight, out of assistive technology and out of sequential focus.
