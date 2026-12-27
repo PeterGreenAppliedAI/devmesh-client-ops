@@ -223,6 +223,121 @@ async function measureTallyList(list: Locator, what: string): Promise<readonly T
   return cells;
 }
 
+/** One caption's written words as Chromium wraps them when its column narrows. */
+interface TallyCaptionWrap {
+  readonly label: string;
+  readonly box: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
+  readonly figure: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
+  readonly caption: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
+  readonly words: readonly {
+    readonly text: string;
+    readonly boxes: readonly { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number }[];
+  }[];
+  readonly lines: number;
+}
+
+/**
+ * Narrow one rendered tally list just past its longest caption word, so a
+ * two-word caption can no longer stay on one line and the list has to wrap it
+ * inside its own equal columns. Nothing but the list's own width changes: its
+ * tracks, its gutters and its captions are the page's own rules, and the
+ * disposable page that carries the narrower width is closed by its caller.
+ */
+async function squeezeTally(list: Locator, what: string): Promise<void> {
+  const width = await list.evaluate((element) => {
+    const style = getComputedStyle(element);
+    const px = (value: string): number => Number.parseFloat(value) || 0;
+    const gap = px(style.columnGap);
+    const inset = px(style.paddingLeft) + px(style.paddingRight);
+    const cells = Array.from(element.children).filter((child) => child.tagName.toLowerCase() === "li");
+    let widest = 0;
+    for (const cell of cells) {
+      const caption = cell.querySelector("[data-tone]");
+      if (caption === null) throw new Error("the tally cell draws its caption");
+      const walker = document.createTreeWalker(caption, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const text = node.textContent ?? "";
+        for (const match of text.matchAll(/\S+/g)) {
+          const at = match.index ?? 0;
+          const range = document.createRange();
+          range.setStart(node, at);
+          range.setEnd(node, at + match[0].length);
+          for (const rect of Array.from(range.getClientRects())) {
+            if (rect.width > widest) widest = rect.width;
+          }
+        }
+      }
+    }
+    // Each of the four equal tracks just clears its widest written word and
+    // the status dot before the first one: no word has to break, yet the two
+    // words of `In progress` cannot share a line.
+    const track = Math.ceil(widest) + 12;
+    const host = element as HTMLElement;
+    host.style.maxWidth = "none";
+    host.style.width = `${track * cells.length + gap * (cells.length - 1) + inset}px`;
+    return host.getBoundingClientRect().width;
+  });
+  assert.ok(width > 0, `${what}: the narrowed tally keeps a positive width`);
+}
+
+/**
+ * Read every caption of a narrowed tally list word by word: each written word's
+ * own rectangles (a word split across lines yields one per line), the number of
+ * lines the caption now occupies, and where its cell, figure and caption stand.
+ */
+async function measureTallyCaptionWrap(list: Locator, what: string): Promise<readonly TallyCaptionWrap[]> {
+  interface Box { left: number; top: number; right: number; bottom: number }
+  interface Cell {
+    label: string;
+    box: Box;
+    figure: Box;
+    caption: Box;
+    words: { text: string; boxes: Box[] }[];
+    lines: number;
+  }
+  const cells = await list.evaluate((element) => {
+    const rect = (box: DOMRect | DOMRectReadOnly): Box => ({
+      left: box.left, top: box.top, right: box.right, bottom: box.bottom,
+    });
+    const items = Array.from(element.children).filter((child) => child.tagName.toLowerCase() === "li");
+    return items.map((cell): Cell => {
+      const figure = cell.querySelector("strong");
+      const caption = cell.querySelector("[data-tone]");
+      if (figure === null || caption === null) throw new Error("the tally cell draws its number and caption");
+      const walker = document.createTreeWalker(caption, NodeFilter.SHOW_TEXT);
+      const words: { text: string; boxes: Box[] }[] = [];
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const text = node.textContent ?? "";
+        for (const match of text.matchAll(/\S+/g)) {
+          const at = match.index ?? 0;
+          const range = document.createRange();
+          range.setStart(node, at);
+          range.setEnd(node, at + match[0].length);
+          const boxes: Box[] = [];
+          for (const one of Array.from(range.getClientRects())) {
+            if (one.width > 0 && one.height > 0) boxes.push(rect(one));
+          }
+          words.push({ text: match[0], boxes });
+        }
+      }
+      const tops = new Set<number>();
+      for (const word of words) {
+        for (const box of word.boxes) tops.add(Math.round(box.top));
+      }
+      return {
+        label: (caption.textContent ?? "").trim(),
+        box: rect(cell.getBoundingClientRect()),
+        figure: rect(figure.getBoundingClientRect()),
+        caption: rect(caption.getBoundingClientRect()),
+        words,
+        lines: tops.size,
+      };
+    });
+  });
+  assert.equal(cells.length, 4, `${what}: the narrowed tally draws its four cells`);
+  return cells;
+}
+
 /**
  * Assert the project detail's composed layout at 1366 px in the light theme:
  * Details above Meetings in the left column, Work beside both in the right,
@@ -959,37 +1074,113 @@ describe("hierarchy: the example workspace's record names", () => {
             ["neutral", "info", "warning", "success"],
             `${at}: ${name} keeps each status's own tone`,
           );
+          // Equal columns, positive separation and left alignment are read from
+          // the rendered columns themselves: the four cells of each scope share
+          // one width and stand apart, and no figure leaves its column's left
+          // edge.
+          const widest = Math.max(...cells.map((one) => one.box.right - one.box.left));
           for (const [index, cell] of cells.entries()) {
+            const label = cell.label;
+            const width = cell.box.right - cell.box.left;
+            assert.ok(width > 0, `${at}: ${name} lays ${label} a positive column (${width})`);
+            assert.ok(
+              Math.abs(width - widest) <= LAYOUT_EPSILON,
+              `${at}: ${name} gives ${label} one of four equal columns (${width} vs ${widest})`,
+            );
+            assert.ok(
+              cell.figure.left - cell.box.left <= LAYOUT_EPSILON,
+              `${at}: ${name} left-aligns ${label}'s number in its column (${cell.figure.left - cell.box.left})`,
+            );
+            assert.ok(
+              cell.caption.left - cell.box.left <= LAYOUT_EPSILON,
+              `${at}: ${name} left-aligns ${label}'s caption in its column (${cell.caption.left - cell.box.left})`,
+            );
             assert.equal(
               cell.fragments.length,
               1,
-              `${at}: ${name} keeps ${cell.label} on one line (${cell.fragments.length} fragments)`,
+              `${at}: ${name} keeps ${label} on one line (${cell.fragments.length} fragments)`,
             );
             assert.ok(
               cell.caption.top >= cell.figure.bottom - LAYOUT_EPSILON,
-              `${at}: ${name} sets ${cell.label} beneath its figure (${cell.caption.top} vs ${cell.figure.bottom})`,
+              `${at}: ${name} sets ${label} beneath its figure (${cell.caption.top} vs ${cell.figure.bottom})`,
             );
             for (const [part, box] of [["figure", cell.figure], ["caption", cell.caption]] as const) {
               assert.ok(
                 box.left >= cell.box.left - LAYOUT_EPSILON && box.right <= cell.box.right + LAYOUT_EPSILON,
-                `${at}: ${name} keeps ${cell.label}'s ${part} inside its own column`,
+                `${at}: ${name} keeps ${label}'s ${part} inside its own column`,
               );
             }
             for (const fragment of cell.fragments) {
               assert.ok(
                 fragment.left >= cell.box.left - LAYOUT_EPSILON &&
                   fragment.right <= cell.box.right + LAYOUT_EPSILON,
-                `${at}: ${name} keeps the whole ${cell.label} word inside its own column`,
+                `${at}: ${name} keeps the whole ${label} word inside its own column`,
               );
             }
             assert.ok(
               cell.box.left >= workBox.left - LAYOUT_EPSILON && cell.box.right <= workBox.right + LAYOUT_EPSILON,
-              `${at}: ${name} keeps ${cell.label}'s column inside Work`,
+              `${at}: ${name} keeps ${label}'s column inside Work`,
+            );
+            if (index > 0) {
+              const before = cells[index - 1]!.box;
+              const gap = cell.box.left - before.right;
+              assert.ok(
+                gap >= 1 - LAYOUT_EPSILON,
+                `${at}: ${name} separates ${label} from the column before it (${gap})`,
+              );
+            }
+          }
+        }
+        // The captions keep their natural wrapping: with the list narrowed until
+        // a two-word caption no longer fits on one line, `In progress` takes two
+        // lines whole rather than overflowing its column, the four columns stay
+        // equal and the list stays inside Work. Nothing here names a wrap rule.
+        await squeezeTally(engagementTallyList, `${at} Task counts`);
+        await squeezeTally(groupTallyList, `${at} Project totals`);
+        for (const [name, list] of [
+          ["Task counts", engagementTallyList],
+          ["Project totals", groupTallyList],
+        ] as const) {
+          const wrapped = await measureTallyCaptionWrap(list, `${at} ${name}`);
+          const inProgress = wrapped.find((cell) => cell.label === "In progress");
+          assert.ok(inProgress !== undefined, `${at}: ${name} still words its In progress caption`);
+          assert.ok(
+            inProgress.lines >= 2,
+            `${at}: ${name} wraps In progress onto more than one line when its column narrows (${inProgress.lines} lines)`,
+          );
+          assert.deepEqual(
+            inProgress.words.map((word) => word.text),
+            ["In", "progress"],
+            `${at}: ${name} keeps both written words of its In progress caption`,
+          );
+          for (const word of inProgress.words) {
+            assert.ok(word.boxes.length > 0, `${at}: ${name} draws the word ${word.text}`);
+            for (const box of word.boxes) {
+              assert.ok(
+                box.left >= inProgress.box.left - LAYOUT_EPSILON &&
+                  box.right <= inProgress.box.right + LAYOUT_EPSILON,
+                `${at}: ${name} keeps ${word.text} inside its own column while it wraps`,
+              );
+            }
+          }
+          assert.ok(
+            inProgress.caption.top >= inProgress.figure.bottom - LAYOUT_EPSILON,
+            `${at}: ${name} keeps the wrapped caption beneath its figure`,
+          );
+          const widths = wrapped.map((cell) => cell.box.right - cell.box.left);
+          assert.ok(
+            Math.max(...widths) - Math.min(...widths) <= LAYOUT_EPSILON,
+            `${at}: ${name} keeps its four columns equal while a caption wraps (${widths.join(", ")})`,
+          );
+          for (const [index, cell] of wrapped.entries()) {
+            assert.ok(
+              cell.box.left >= workBox.left - LAYOUT_EPSILON && cell.box.right <= workBox.right + LAYOUT_EPSILON,
+              `${at}: ${name} keeps ${cell.label}'s wrapped column inside Work`,
             );
             if (index > 0) {
               assert.ok(
-                cell.box.left >= cells[index - 1]!.box.right - LAYOUT_EPSILON,
-                `${at}: ${name} keeps ${cell.label} clear of the column before it`,
+                cell.box.left - wrapped[index - 1]!.box.right >= 1 - LAYOUT_EPSILON,
+                `${at}: ${name} keeps ${cell.label} clear of the column before it while it wraps`,
               );
             }
           }
