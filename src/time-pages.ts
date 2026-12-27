@@ -440,6 +440,18 @@ function entryInstruction(raw: string, values: Readonly<Record<string, string>>)
   return undefined;
 }
 
+/**
+ * True when one Start timer refusal is a placement diagnostic the store's
+ * placement resolver or parent check produced, so it may be presented as a
+ * named instruction. Kind and session parsing refusals fail this test and
+ * keep their own wording and field associations.
+ */
+function isStartPlacementRefusal(raw: string): boolean {
+  return /^(?:The supplied parent IDs do not match\.|Unknown (?:client|engagement|project) |No (?:client|engagement|project) with id |Project .+ does not belong to Engagement |projectId .+ does not belong to engagementId |engagementId .+ does not belong to clientId |Choose a client, engagement or project\.|Choose an engagement for .+\.|Choose a client\.|Add an engagement before adding work\.)/u.test(
+    raw,
+  );
+}
+
 /** Readable placement instruction for one submitted timer-start placement. */
 function timerPlacementInstruction(
   snapshot: Snapshot,
@@ -552,17 +564,19 @@ function timerCorrectionDisplay(
         }
       }
     }
-    const placement = timerPlacementInstruction(snapshot, values, raw);
-    if (placement !== undefined) {
-      const others = error.fieldErrors.filter(
-        (fieldError) =>
-          fieldError.field !== placement.field &&
-          fieldError.message !== raw &&
-          fieldError.field !== "clientId" &&
-          fieldError.field !== "engagementId" &&
-          fieldError.field !== "projectId",
-      );
-      return { summary: raw, errors: [...placement.errors, ...others] };
+    // Only a recognised placement refusal is replaced by its snapshot-derived
+    // instruction. An unrelated parsing refusal (a malformed Kind, for example)
+    // keeps its own message and field association even when the submitted
+    // placement would also be refused, and any independent field error is
+    // preserved beside the placement explanation.
+    if (isStartPlacementRefusal(raw)) {
+      const placement = timerPlacementInstruction(snapshot, values, raw);
+      if (placement !== undefined) {
+        const others = error.fieldErrors.filter(
+          (fieldError) => fieldError.field !== placement.field && fieldError.message !== raw,
+        );
+        return { summary: raw, errors: [...placement.errors, ...others] };
+      }
     }
     return { summary: raw, errors: error.fieldErrors };
   }

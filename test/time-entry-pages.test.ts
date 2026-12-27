@@ -3021,23 +3021,55 @@ describe("manual time-entry corrections", () => {
 
   it("replaces a visible incompatible project scriptlessly and explains Annual with Website Refresh (D1)", async () => {
     const { store, base } = await startApp({ seed: seedReplacementSite });
-    const refused = await send(base, {
+    const ledger = (): readonly unknown[] => store.snapshot().timeEntries ?? [];
+    const conflictReason =
+      "Website Refresh belongs to Spring Planning Review, not Annual Advisory Retainer. Choose another project or select Unassigned.";
+    // D3 opens on a zero-minute submission whose project belongs to another
+    // engagement: both independent problems are stated, each on its control.
+    const zero = await send(base, {
       method: "POST",
       path: "/new/time-entry",
-      form: complete({ clientId: "client-1", engagementId: "engagement-2", projectId: "project-1" }),
+      form: complete({ clientId: "client-1", engagementId: "engagement-2", projectId: "project-1" }, { minutes: "0" }),
     });
-    assert.equal(refused.status, 400, "a project from another engagement is refused");
+    assert.equal(zero.status, 400, "zero minutes with a foreign project is refused");
+    const zeroPage = new Page(zero.body);
+    const zeroScope = editorScope(zeroPage, "manual");
+    assert.equal(fieldAssociation(zeroPage, zeroScope, "minutes").invalid, true, "Minutes is marked invalid");
+    assert.deepEqual(
+      alertItems(zeroPage),
+      ["minutes must be a whole number of at least 1.", conflictReason],
+      "the opening alert lists the Minutes reason and the named project conflict once each, in order",
+    );
+    assert.equal(namedControl(zeroPage, zeroScope, "projectId").reason, conflictReason, "the project conflict is linked to Project");
+    assert.equal(ledger().length, 0, "the refusal writes nothing");
+
+    // Changing only Minutes and confirming leaves the unchanged conflict as the
+    // complete alert and the linked Project reason, and removes the raw wording.
+    const corrected = await withScriptlessPage(async (browser) => {
+      await browser.setContent(zero.body);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      await form.locator('[data-field="minutes"]').fill("30");
+      return await serializeEditor(browser, "confirm");
+    });
+    assert.equal(corrected.controls.minutes, "30", "the corrected Minutes are submitted");
+    assert.equal(corrected.controls.projectId, "project-1", "the foreign project is retained");
+    const refused = await send(base, { method: "POST", path: corrected.action, form: corrected.controls });
+    assert.equal(refused.status, 400, "the unchanged conflict is refused again once Minutes is valid");
     const page = new Page(refused.body);
     const scope = editorScope(page, "manual");
     assert.equal(placementChoice(page, scope, "client").label, "Northwind Advisory");
     assert.equal(placementChoice(page, scope, "engagement").label, "Annual Advisory Retainer");
     assert.equal(placementChoice(page, scope, "project").value, "project-1", "the conflicting project stays selected");
     assert.equal(placementChoice(page, scope, "project").label, "Website Refresh");
-    assert.equal(
-      namedControl(page, scope, "projectId").reason,
-      "Website Refresh belongs to Spring Planning Review, not Annual Advisory Retainer. Choose another project or select Unassigned.",
-      "the collision names both engagements",
+    assert.deepEqual(
+      alertItems(page),
+      [conflictReason],
+      "the whole alert is the named conflict and its remedy, with no raw diagnostic",
     );
+    const project = namedControl(page, scope, "projectId");
+    assert.equal(project.invalid, true, "Project is marked invalid");
+    assert.equal(project.reason, conflictReason, "the linked Project reason reads exactly as the alert");
+    assert.equal(occurrences(alertText(page), conflictReason), 1, "the conflict is stated once");
     assert.deepEqual(
       placementOptionsOf(page, scope, "project").filter((option) => option.value !== "").map((option) => [option.value, option.selectable]),
       [["project-1", true], ["project-2", true], ["project-3", true]],
@@ -3048,18 +3080,63 @@ describe("manual time-entry corrections", () => {
       true,
       "every visible engagement stays selectable",
     );
-    assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the refusal writes nothing");
+    assert.equal(ledger().length, 0, "the refusal writes nothing");
 
+    // Archiving the retained project and retrying the exact retained selection
+    // shows the unavailable reason once in the alert and beneath Project.
+    await store.setArchived("project", "project-1", true);
     const kept = await withScriptlessPage(async (browser) => {
       await browser.setContent(refused.body);
       return await serializeEditor(browser, "confirm");
     });
     assert.equal(kept.controls.projectId, "project-1", "a scriptless retry retains the submitted project");
     assert.equal(kept.controls.engagementId, "engagement-2");
-    const stillRefused = await send(base, { method: "POST", path: kept.action, form: kept.controls });
-    assert.equal(stillRefused.status, 400, "the unchanged conflict is refused again");
-    assert.equal((store.snapshot().timeEntries ?? []).length, 0);
+    const unavailable = await send(base, { method: "POST", path: kept.action, form: kept.controls });
+    assert.equal(unavailable.status, 400, "the archived project is refused again");
+    const unavailablePage = new Page(unavailable.body);
+    const unavailableScope = editorScope(unavailablePage, "manual");
+    assert.deepEqual(
+      alertItems(unavailablePage),
+      [UNAVAILABLE_PROJECT_REASON],
+      "the whole alert is the unavailable project reason, with no raw diagnostic",
+    );
+    const unavailableProject = namedControl(unavailablePage, unavailableScope, "projectId");
+    assert.equal(unavailableProject.invalid, true, "Project is marked invalid for the archived choice");
+    assert.equal(unavailableProject.reason, UNAVAILABLE_PROJECT_REASON, "the linked Project reason reads exactly as the alert");
+    assert.equal(placementChoice(unavailablePage, unavailableScope, "project").value, "project-1", "the archived choice stays retained");
+    assert.equal(placementChoice(unavailablePage, unavailableScope, "project").label, "Website Refresh (unavailable)");
+    assert.equal(placementChoice(unavailablePage, unavailableScope, "engagement").label, "Annual Advisory Retainer");
+    assert.equal(ledger().length, 0, "the archived refusal writes nothing");
 
+    // Unassigned clears the retained project; Retainer Review then saves.
+    const replaced = await withScriptlessPage(async (browser) => {
+      await browser.setContent(unavailable.body);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      await form.locator('[data-placement-select="project"]').selectOption("");
+      const cleared = await serializeEditor(browser, "confirm");
+      await form.locator('[data-placement-select="project"]').selectOption("project-3");
+      return { cleared, serialized: await serializeEditor(browser, "confirm") };
+    });
+    assert.equal(replaced.cleared.controls.projectId, "", "Unassigned clears the retained project");
+    assert.equal(replaced.serialized.controls.projectId, "project-3", "Retainer Review is the selected replacement");
+    assert.equal(replaced.serialized.controls.engagementId, "engagement-2");
+    const saved = await send(base, { method: "POST", path: replaced.serialized.action, form: replaced.serialized.controls });
+    assert.equal(saved.status, 303, "Retainer Review saves the confirmed entry");
+    const entry = onlyEntry(store);
+    assert.equal(entry.state, "confirmed");
+    assert.equal(entry.clientId, "client-1", "the entry inherits Northwind Advisory");
+    assert.equal(entry.engagementId, "engagement-2");
+    assert.equal(entry.projectId, "project-3");
+    assert.equal(entry.minutes, 30);
+    assert.equal(entry.date, "2026-12-18");
+    assert.equal(entry.kind, "prep");
+    assert.equal(entry.type, "billable");
+    assert.equal(entry.description, "Planning");
+    assert.equal(entry.rate, 200, "Annual's rate is inherited");
+    assert.equal(entry.roundingRule, "half_hour");
+
+    // The scripted editor opens on the same conflict, shows the linked reason
+    // and clears it when the project is explicitly replaced.
     const scripted = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
       await openRendered(browser, base, refused.body);
       const initial = await readEditor(browser);
@@ -3073,12 +3150,9 @@ describe("manual time-entry corrections", () => {
     assert.equal(scripted.chosen.selected.project, "project-3");
     assert.equal(scripted.chosen.projectReason, "", "the obsolete explanation is removed on replacement");
     assert.equal(scripted.serialized.controls.projectId, "project-3");
-    const saved = await send(base, { method: "POST", path: scripted.serialized.action, form: scripted.serialized.controls });
-    assert.equal(saved.status, 303);
-    const entry = onlyEntry(store);
-    assert.equal(entry.engagementId, "engagement-2");
-    assert.equal(entry.projectId, "project-3");
-    assert.equal(entry.rate, 200, "Annual's rate is inherited");
+    const second = await send(base, { method: "POST", path: scripted.serialized.action, form: scripted.serialized.controls });
+    assert.equal(second.status, 303);
+    assert.equal(ledger().length, 2, "the scripted replacement saves a second entry");
   });
 
   it("keeps a conflicting correction unresolved through scriptless retries until the project is replaced or cleared", async () => {
@@ -5847,6 +5921,16 @@ function alertText(page: Page): string {
   const alerts = page.elements.filter((element) => attrOf(element, "role") === "alert");
   assert.equal(alerts.length, 1, "the refusal shows one summary alert");
   return visibleText(alerts[0]);
+}
+
+/** Each listed problem of the one alert, in the order a person reads it. */
+function alertItems(page: Page): readonly string[] {
+  const alerts = page.elements.filter((element) => attrOf(element, "role") === "alert");
+  assert.equal(alerts.length, 1, "the refusal shows one summary alert");
+  return page
+    .descendants(alerts[0])
+    .filter((element) => element.tag === "li")
+    .map((item) => visibleText(item));
 }
 
 /** The reason and remedy an archived submitted project reports, verbatim. */

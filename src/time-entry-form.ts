@@ -291,6 +291,19 @@ function unavailableProjectMessage(unavailable: UnavailableChoice): string {
   return `${unavailable.name} is unavailable. Choose another project or select Unassigned.`;
 }
 
+/**
+ * True when one refusal is a raw placement diagnostic the store or validator
+ * produced: an unknown or missing hierarchy record, a parent-chain mismatch, a
+ * project that belongs to another engagement, or a blank placement id. Only
+ * these refusals are reconciled with the snapshot-derived placement reasons;
+ * every unrelated field refusal keeps its own message and association.
+ */
+function isPlacementRefusal(message: string): boolean {
+  return /^(?:The supplied parent IDs do not match\.|Unknown (?:client|engagement|project) |No (?:client|engagement|project) with id |Project .+ does not belong to Engagement |projectId .+ does not belong to engagementId |engagementId .+ does not belong to clientId |(?:clientId|engagementId|projectId) must be a nonblank |Choose a client, engagement or project\.|Choose an engagement for this client\.|Choose a client\.|Add an engagement before adding work\.)/u.test(
+    message,
+  );
+}
+
 /** The reason and remedy an unavailable submitted engagement reports, verbatim. */
 function unavailableEngagementMessage(unavailable: UnavailableChoice): string {
   return `${unavailable.name} is unavailable. Choose another engagement.`;
@@ -1794,43 +1807,60 @@ export function renderManualEditor(input: EditorInput): string {
       derived.push({ field: "projectId", message: placementConflict.message, display: placementConflict.message });
     }
   }
-  // Reconcile: a confirmed parent mismatch or unknown-project summary is
-  // replaced in place by its snapshot-derived Project reason while retaining
-  // the raw summary as the FieldError message, so the person reads the readable
-  // instruction once; every independently discovered problem follows.
+  // Reconcile every raw placement refusal with the snapshot-derived reason for
+  // the control it concerns. A raw diagnostic is recognised by its own wording
+  // — never by the submitted values alone — so an unrelated field refusal
+  // (an invalid Kind, an invalid Minutes value) keeps its message, display and
+  // association. The raw refusal stays the FieldError's `message` identity and
+  // the readable reason becomes its `display`, so `renderFormSummary` suppresses
+  // the raw sentence and the person reads the named explanation once.
+  const rawSummary = input.summary ?? "";
+  const derivedFor = (field: string): FieldError | undefined =>
+    derived.find((candidate) => candidate.field === field);
+  const preferredField = /project/u.test(rawSummary)
+    ? "projectId"
+    : /engagement/u.test(rawSummary)
+      ? "engagementId"
+      : /client/u.test(rawSummary)
+        ? "clientId"
+        : undefined;
+  const summaryTarget =
+    isPlacementRefusal(rawSummary)
+      ? (preferredField === undefined ? undefined : derivedFor(preferredField)) ??
+        derivedFor("projectId") ??
+        derivedFor("engagementId") ??
+        derivedFor("clientId")
+      : undefined;
   const mergedErrors: FieldError[] = [];
-  const placements: { raw: RegExp; replacement: FieldError }[] = [];
-  if (placementConflict !== undefined) {
-    placements.push({
-      raw: /^Project .+ does not belong to Engagement .+$/u,
-      replacement: { field: "projectId", message: "placement conflict", display: placementConflict.message },
-    });
-  }
-  if (unavailableProject !== undefined) {
-    const displayed = unavailableProjectMessage(unavailableProject);
-    placements.push({
-      raw: /^(?:No project with id|Project .+ does not belong to Engagement )/u,
-      replacement: { field: "projectId", message: "unavailable project", display: displayed },
-    });
-  }
   for (const fieldError of errors) {
-    const matched = placements.find(
-      (placement) => placement.replacement.field === fieldError.field && placement.raw.test(fieldError.message),
-    );
-    if (matched === undefined) {
-      mergedErrors.push(fieldError);
-      continue;
-    }
-    if (fieldError.display === matched.replacement.display) {
+    const target =
+      summaryTarget !== undefined && fieldError.message === rawSummary
+        ? summaryTarget
+        : isPlacementRefusal(fieldError.message)
+          ? derivedFor(fieldError.field)
+          : undefined;
+    if (target === undefined) {
       mergedErrors.push(fieldError);
       continue;
     }
     mergedErrors.push({
       ...fieldError,
-      display: matched.replacement.display,
+      display: target.display ?? target.message,
+    });
+  }
+  if (summaryTarget !== undefined && !mergedErrors.some((error) => error.message === rawSummary)) {
+    const value = values[summaryTarget.field];
+    mergedErrors.push({
+      field: summaryTarget.field,
+      message: rawSummary,
+      ...(value === undefined ? {} : { value }),
+      display: summaryTarget.display ?? summaryTarget.message,
     });
   }
   for (const candidate of derived) {
+    // The derived reason consumed by the raw summary is represented by that
+    // reconciled error alone; every independently discovered problem follows.
+    if (candidate === summaryTarget) continue;
     const generic = "Choose an engagement for this client.";
     const existing = mergedErrors.findIndex(
       (error) =>
