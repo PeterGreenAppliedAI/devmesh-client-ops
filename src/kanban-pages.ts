@@ -192,15 +192,22 @@ function scopePicker(snapshot: Snapshot, board: KanbanBoard): string {
 }
 
 /**
- * The heading summary of a board: the tasks the lanes actually show and the
- * distinct clients they belong to, in singular or plural words. It is derived
- * from the same groups the lanes render, so the sentence and the four counts
- * can never disagree.
+ * The heading summary of a board: the sum of `group.tasks.length` over the very
+ * groups `selectKanban` returned, so finished tasks are counted whether Show
+ * done is enabled or not while archive exclusions stay untouched. A client
+ * board names its own client, resolved from the stored record so even a board
+ * with no tasks reads `0 tasks for Northwind Advisory`; every other scope keeps
+ * the distinct-client count and `across` wording. The result is plain text,
+ * escaped once by its introduction.
  */
-function boardSummary(board: KanbanBoard): string {
+function boardSummary(snapshot: Snapshot, board: KanbanBoard): string {
   const tasks = board.groups.reduce((total, group) => total + group.tasks.length, 0);
-  const clients = new Set(board.groups.flatMap((group) => group.tasks.map((task) => task.clientId)));
   const taskWord = tasks === 1 ? "task" : "tasks";
+  if (board.scope.kind === "client") {
+    const name = findScopeName<Client>(snapshot.clients, board.scope.id, "client");
+    return `${tasks} ${taskWord} for ${name}`;
+  }
+  const clients = new Set(board.groups.flatMap((group) => group.tasks.map((task) => task.clientId)));
   const clientWord = clients.size === 1 ? "client" : "clients";
   return `${tasks} ${taskWord} across ${clients.size} ${clientWord}`;
 }
@@ -657,7 +664,7 @@ export function renderBoard(snapshot: Snapshot, scope: BoardScope, showDone = fa
   // it beside the counted summary and the scope's one creation control.
   return renderPage("Kanban", body, {
     ...layoutContextFor(boardPath(scope), snapshot),
-    renderHeading: (h1Html: string) => introduction(h1Html, boardSummary(board), creation),
+    renderHeading: (h1Html: string) => introduction(h1Html, boardSummary(snapshot, board), creation),
   });
 }
 
@@ -688,7 +695,7 @@ export function renderWorkspaceTaskPage(
     snapshot,
     path: initial === "list" ? "/tasks" : "/kanban",
     initial,
-    summary: boardSummary(board),
+    summary: boardSummary(snapshot, board),
     list: { id: TASK_LIST_ID, label: "Task list", fragment: content.body },
     board: {
       id: TASK_BOARD_ID,
