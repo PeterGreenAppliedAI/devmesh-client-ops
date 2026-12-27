@@ -299,7 +299,7 @@ function unavailableProjectMessage(unavailable: UnavailableChoice): string {
  * every unrelated field refusal keeps its own message and association.
  */
 function isPlacementRefusal(message: string): boolean {
-  return /^(?:The supplied parent IDs do not match\.|Unknown (?:client|engagement|project) |No (?:client|engagement|project) with id |Project .+ does not belong to Engagement |projectId .+ does not belong to engagementId |engagementId .+ does not belong to clientId |(?:clientId|engagementId|projectId) must be a nonblank |Choose a client, engagement or project\.|Choose an engagement for this client\.|Choose a client\.|Add an engagement before adding work\.)/u.test(
+  return /^(?:The supplied parent IDs do not match\.|Unknown (?:client|engagement|project)\b|No (?:client|engagement|project) with id |Project .+ does not belong to Engagement |projectId .+ does not belong to engagementId |engagementId .+ does not belong to clientId |(?:clientId|engagementId|projectId) must be a nonblank |Choose a client, engagement or project\.|Choose an engagement for this client\.|Choose a client\.|Add an engagement before adding work\.)/u.test(
     message,
   );
 }
