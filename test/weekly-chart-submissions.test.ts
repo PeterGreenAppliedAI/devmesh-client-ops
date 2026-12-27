@@ -541,7 +541,7 @@ describe("registered weekly charts after Log time submissions", () => {
       const descriptionForm = refusalForm(blankDescription.body);
       const description = fieldAssociation(descriptionForm.page, descriptionForm.scope, "description");
       assert.equal(description.invalid, true, "the Description control is marked invalid");
-      assert.equal(description.reason, "time entry.description must be nonblank on a confirmed entry");
+      assert.equal(description.reason, "Enter an invoice description to confirm this entry.");
       assertRetainedForm(descriptionForm.page, descriptionForm.scope, {
         date: "2026-12-15",
         minutes: "60",
@@ -598,7 +598,7 @@ describe("registered weekly charts after Log time submissions", () => {
       const refused = refusalForm(blankDescription.body);
       const description = fieldAssociation(refused.page, refused.scope, "description");
       assert.equal(description.invalid, true, "the Description control is marked invalid");
-      assert.equal(description.reason, "time entry.description must be nonblank on a confirmed entry");
+      assert.equal(description.reason, "Enter an invoice description to confirm this entry.");
       assertRetainedForm(refused.page, refused.scope, { date: "2026-12-18", minutes: "240", description: "" });
       assert.equal(timeEntries(store).length, 1, "the refusal writes nothing");
       await assertUnchangedWeek(reader, base, "D2 after the first refusal");
@@ -608,7 +608,7 @@ describe("registered weekly charts after Log time submissions", () => {
       const again = refusalForm(retried.body);
       const againDescription = fieldAssociation(again.page, again.scope, "description");
       assert.equal(againDescription.invalid, true, "the Description control is invalid again");
-      assert.equal(againDescription.reason, "time entry.description must be nonblank on a confirmed entry");
+      assert.equal(againDescription.reason, "Enter an invoice description to confirm this entry.");
       assertRetainedForm(again.page, again.scope, { date: "2026-12-18", minutes: "240", description: "" });
       assert.equal(timeEntries(store).length, 1, "the unchanged retry writes nothing");
       await assertUnchangedWeek(reader, base, "D2 after the unchanged retry");

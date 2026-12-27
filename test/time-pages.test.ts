@@ -357,7 +357,7 @@ describe("registered Time pages", () => {
     });
     assert.equal(refused.status, 400);
     const { form } = correctionOf(refused.body, "timer-start");
-    assert.equal(form.alert, "Unknown project-9.", "the correction page states the unknown project refusal");
+    assert.equal(form.alert, "Choose an available project.", "the correction page states the unknown project refusal");
     assert.equal(form.method, "post", "the correction posts back to the guarded target");
     assert.equal(form.action, "/time/timer/start", "the correction posts to the timer-start target");
     assert.equal(form.submitLabel, "Start timer", "the correction offers the Start timer submit");

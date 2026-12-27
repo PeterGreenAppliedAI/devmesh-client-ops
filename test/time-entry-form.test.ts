@@ -424,7 +424,7 @@ describe("time-entry editor fragments", () => {
     assert.equal(optionValues(archivedPage, archivedScope, "engagement").includes("engagement-1"), false, "an archived engagement is not offered");
     assert.equal(
       namedError(archivedPage, archivedScope, "engagementId"),
-      "Choose an engagement for this client.",
+      "Spring Planning Review is unavailable. Choose another engagement.",
       "the archived engagement is explained on Engagement",
     );
     await stores[0]!.setArchived("engagement", "engagement-1", false);

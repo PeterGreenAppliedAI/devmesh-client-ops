@@ -418,15 +418,123 @@ function endTimeDisplay(
     : { field: "endTime", message: raw, value, display: instruction };
 }
 
+/** One recognised instruction and the control it belongs to. */
+interface CorrectionInstruction {
+  readonly field: string;
+  readonly display: string;
+}
+
+/** The instruction a recognised entry refusal shows in place of validator wording. */
+function entryInstruction(raw: string, values: Readonly<Record<string, string>>): CorrectionInstruction | undefined {
+  const date = /^time entry(?: edit)?[.]date must be (a YYYY-MM-DD date|a real calendar date)$/u.exec(raw);
+  if (date !== null) {
+    const submitted = (values.date ?? "").trim();
+    return { field: "date", display: submitted === "" ? "Choose a date." : "Choose a valid calendar date." };
+  }
+  if (/^time entry(?: edit)?[.]description must be nonblank on a confirmed entry$/u.test(raw)) {
+    return { field: "description", display: "Enter an invoice description to confirm this entry." };
+  }
+  if (/^time entry(?: edit)?[.]description must be single-line text$/u.test(raw)) {
+    return { field: "description", display: "Enter the invoice description on one line." };
+  }
+  return undefined;
+}
+
+/**
+ * True when one Start timer refusal is a placement diagnostic the store's
+ * placement resolver or parent check produced, so it may be presented as a
+ * named instruction. Kind and session parsing refusals fail this test and
+ * keep their own wording and field associations.
+ */
+function isStartPlacementRefusal(raw: string): boolean {
+  return /^(?:The supplied parent IDs do not match\.|Unknown (?:client|engagement|project) |No (?:client|engagement|project) with id |Project .+ does not belong to Engagement |projectId .+ does not belong to engagementId |engagementId .+ does not belong to clientId |Choose a client, engagement or project\.|Choose an engagement for .+\.|Choose a client\.|Add an engagement before adding work\.)/u.test(
+    raw,
+  );
+}
+
+/** Readable placement instruction for one submitted timer-start placement. */
+function timerPlacementInstruction(
+  snapshot: Snapshot,
+  values: Readonly<Record<string, string>>,
+  raw: string,
+): { readonly field: string; readonly summary: string; readonly errors: readonly FieldError[] } | undefined {
+  const options = placementOptions(snapshot);
+  const clientId = values.clientId ?? "";
+  const engagementId = values.engagementId ?? "";
+  const projectId = values.projectId ?? "";
+  const rawRefusal = raw;
+  const fieldError = (field: string, value: string, display: string): FieldError =>
+    value === undefined
+      ? { field, message: rawRefusal === "" ? display : rawRefusal, display }
+      : { field, message: rawRefusal === "" ? display : rawRefusal, value, display };
+  if (projectId !== "") {
+    const visibleProject = options.projects.find((project) => project.id === projectId);
+    const stored = snapshot.projects.find((project) => project.id === projectId);
+    if (visibleProject === undefined) {
+      const instruction = stored === undefined
+        ? "Choose an available project."
+        : `${stored.name} is unavailable. Choose another project or select Engagement only.`;
+      return { field: "projectId", summary: instruction, errors: [fieldError("projectId", projectId, instruction)] };
+    }
+    const owner = options.engagements.find((engagement) => engagement.id === visibleProject.engagementId);
+    const chosen = options.engagements.find((engagement) => engagement.id === engagementId);
+    if (owner !== undefined && chosen !== undefined && owner.id !== chosen.id) {
+      const instruction = `${visibleProject.label} belongs to ${owner.label}, not ${chosen.label}. Choose another project or select Engagement only.`;
+      return { field: "projectId", summary: instruction, errors: [fieldError("projectId", projectId, instruction)] };
+    }
+    if (owner !== undefined && clientId !== "" && owner.clientId !== clientId) {
+      const owningClient = options.clients.find((client) => client.id === owner.clientId);
+      const selectedClient = options.clients.find((client) => client.id === clientId);
+      if (owningClient !== undefined && selectedClient !== undefined) {
+        const instruction = `${visibleProject.label} belongs to ${owningClient.label}, not ${selectedClient.label}. Choose another project or select Engagement only.`;
+        return { field: "projectId", summary: instruction, errors: [fieldError("projectId", projectId, instruction)] };
+      }
+    }
+    return undefined;
+  }
+  if (engagementId !== "") {
+    const visibleEngagement = options.engagements.find((engagement) => engagement.id === engagementId);
+    if (visibleEngagement === undefined) {
+      const stored = snapshot.engagements.find((engagement) => engagement.id === engagementId);
+      const instruction = stored === undefined
+        ? "Choose an available engagement."
+        : `${stored.name} is unavailable. Choose another engagement.`;
+      return { field: "engagementId", summary: instruction, errors: [fieldError("engagementId", engagementId, instruction)] };
+    }
+    if (clientId !== "" && visibleEngagement.clientId !== clientId) {
+      const owningClient = options.clients.find((client) => client.id === visibleEngagement.clientId);
+      const selectedClient = options.clients.find((client) => client.id === clientId);
+      if (owningClient !== undefined && selectedClient !== undefined) {
+        const instruction = `${visibleEngagement.label} belongs to ${owningClient.label}, not ${selectedClient.label}. Choose an engagement for ${selectedClient.label}.`;
+        return { field: "engagementId", summary: instruction, errors: [fieldError("engagementId", engagementId, instruction)] };
+      }
+    }
+    return undefined;
+  }
+  if (clientId !== "") {
+    const visibleClient = options.clients.find((client) => client.id === clientId);
+    if (visibleClient === undefined) {
+      const stored = snapshot.clients.find((client) => client.id === clientId);
+      const instruction = stored === undefined
+        ? "Choose an available client."
+        : `${stored.name} is unavailable. Choose another client.`;
+      return { field: "clientId", summary: instruction, errors: [fieldError("clientId", clientId, instruction)] };
+    }
+  }
+  return undefined;
+}
+
 /**
  * The presentation boundary of a recognised Time correction: the summary and
- * field errors one refusal shows together. A Start timer ambiguous-client
- * refusal becomes an engagement instruction attached to `engagementId`, the
- * two lower-bound end diagnostics become instructions attached to `endTime`,
- * and the running and saved timer upper bounds keep their distinct wording.
- * The original summary is the raw refusal wherever a field error repeats it,
- * so `renderFormSummary` suppresses the duplicate sentence. Every other
- * refusal keeps its summary and field errors unchanged.
+ * field errors one refusal shows together. A Start timer refusal becomes a
+ * named placement instruction attached to its control, the entry date and
+ * invoice-description diagnostics become readable instructions attached to
+ * their controls, the two lower-bound end diagnostics become instructions
+ * attached to `endTime`, and the running and saved timer upper bounds keep
+ * their distinct wording. Where a field error repeats the raw refusal, the
+ * summary stays that raw refusal so `renderFormSummary` suppresses the
+ * duplicate sentence. Every other refusal keeps its summary and field errors
+ * unchanged.
  */
 function timerCorrectionDisplay(
   snapshot: Snapshot,
@@ -456,13 +564,19 @@ function timerCorrectionDisplay(
         }
       }
     }
-    if (/^Unknown client /u.test(raw) && clientId !== "") {
-      const visible = options.clients.some((client) => client.id === clientId);
-      if (!visible) return { summary: "Choose an available client.", errors: error.fieldErrors };
-    }
-    if (/^Unknown engagement /u.test(raw) && engagementId !== "") {
-      const visible = options.engagements.some((engagement) => engagement.id === engagementId);
-      if (!visible) return { summary: "Choose an available engagement.", errors: error.fieldErrors };
+    // Only a recognised placement refusal is replaced by its snapshot-derived
+    // instruction. An unrelated parsing refusal (a malformed Kind, for example)
+    // keeps its own message and field association even when the submitted
+    // placement would also be refused, and any independent field error is
+    // preserved beside the placement explanation.
+    if (isStartPlacementRefusal(raw)) {
+      const placement = timerPlacementInstruction(snapshot, values, raw);
+      if (placement !== undefined) {
+        const others = error.fieldErrors.filter(
+          (fieldError) => fieldError.field !== placement.field && fieldError.message !== raw,
+        );
+        return { summary: raw, errors: [...placement.errors, ...others] };
+      }
     }
     return { summary: raw, errors: error.fieldErrors };
   }
@@ -488,6 +602,19 @@ function timerCorrectionDisplay(
           endTimeDisplay(raw, "Choose an end time at or before the saved end time and the current time.", values),
         ],
       };
+    }
+  }
+  if (pattern === "/new/time-entry" || pattern === "/time/time-N") {
+    const instruction = entryInstruction(raw, values);
+    if (instruction !== undefined) {
+      const others = error.fieldErrors.filter(
+        (fieldError) => fieldError.field !== instruction.field && fieldError.message !== raw,
+      );
+      const value = values[instruction.field];
+      const matched: FieldError = value === undefined
+        ? { field: instruction.field, message: raw, display: instruction.display }
+        : { field: instruction.field, message: raw, value, display: instruction.display };
+      return { summary: raw, errors: [matched, ...others] };
     }
   }
   return { summary: raw, errors: error.fieldErrors };
@@ -861,8 +988,8 @@ export function timeFormErrorPage(
       now,
       prefix,
       values: error.values,
-      errors: error.fieldErrors,
-      summary: error.message,
+      errors: display.errors,
+      summary: display.summary,
     });
     return renderPage("Log time", body, { ...layout, renderHeading: manualHeading, editor: true });
   }

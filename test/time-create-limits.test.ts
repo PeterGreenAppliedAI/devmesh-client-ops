@@ -379,7 +379,7 @@ describe("shared limits on POST /new/time-entry", () => {
     const foreignForm = editorOf(foreignPage);
     assert.equal(
       reasonOf(foreignPage, "engagementId"),
-      "Choose an engagement for this client.",
+      "Choose an available engagement.",
       "the placement correction precedes the duration refusal",
     );
     assert.equal(valueOf(foreignPage, "minutes"), "1441", "the submitted minutes survive the placement refusal");

@@ -1263,7 +1263,7 @@ describe("time and billing review W9 served diagnostics: captured page exception
 
 describe("time and billing review W9 Log time journeys", () => {
   const REFUSAL_MINUTES = "minutes must be a whole number of at least 1.";
-  const REFUSAL_DESCRIPTION = "time entry.description must be nonblank on a confirmed entry";
+  const REFUSAL_DESCRIPTION = "Enter an invoice description to confirm this entry.";
   const REFUSAL_ENGAGEMENT = "Choose an engagement for this client.";
   const NEW_ENTRY = "/new/time-entry";
   const NORMAL_FIELDS = {
