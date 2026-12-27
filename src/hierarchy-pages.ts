@@ -787,7 +787,13 @@ function engagementProjectGroup(
     },
     "No tasks or work items recorded yet.",
   );
-  return `<section aria-labelledby="${escapeHtml(headingId)}" data-project-scope="${escapeHtml(project.id)}">${head}${totals}${body}</section>`;
+  // Emptiness is decided from the project's own eligible selection before the
+  // history preferences hide finished rows, so a project holding only a done
+  // task still carries its totals while a project with no work at all can be
+  // compacted on phones by the marker alone.
+  const empty = work.tasks.length === 0 && work.items.length === 0;
+  const emptyMark = empty ? " data-project-empty" : "";
+  return `<section aria-labelledby="${escapeHtml(headingId)}" data-project-scope="${escapeHtml(project.id)}"${emptyMark}>${head}${totals}${body}</section>`;
 }
 
 /**

@@ -39,7 +39,6 @@ import {
   renderedBox,
   restingStyle,
   sameComputedColor,
-  tallyLayout,
   visitedPresentation,
   type BrowserFixture,
   livePresentation,
@@ -167,6 +166,176 @@ function assertEdgesEqual(
       Math.abs(actual.end - expected.end) <= LAYOUT_EPSILON,
     `${what}: starts and ends at the same content edge (${JSON.stringify(actual)} vs ${JSON.stringify(expected)})`,
   );
+}
+
+/** One rendered tally column as a person meets it: its words, tone, cell, figure and caption. */
+interface TallyCellReading {
+  readonly value: string;
+  readonly label: string;
+  readonly tone: string;
+  readonly box: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
+  readonly figure: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
+  readonly caption: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
+  readonly fragments: readonly { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number }[];
+  readonly overflow: { readonly scrollWidth: number; readonly clientWidth: number };
+}
+
+/**
+ * Measure one rendered tally list's four columns from Chromium's own geometry:
+ * each cell's stored value, written caption and tone, the cell's, figure's and
+ * caption's rectangles, every nonempty caption text fragment and whether the
+ * list overflows itself horizontally. Only data attributes and rendered text
+ * are read, so no class name, style string or markup shape is pinned.
+ */
+async function measureTallyList(list: Locator, what: string): Promise<readonly TallyCellReading[]> {
+  const cells = await list.evaluate((element) => {
+    const rect = (box: DOMRect | DOMRectReadOnly) => ({
+      left: box.left, top: box.top, right: box.right, bottom: box.bottom,
+    });
+    const items = Array.from(element.children).filter((child) => child.tagName.toLowerCase() === "li");
+    return items.map((cell) => {
+      const figure = cell.querySelector("strong");
+      const caption = cell.querySelector("[data-tone]");
+      if (figure === null || caption === null) throw new Error("the tally cell draws its number and caption");
+      const fragments: { left: number; top: number; right: number; bottom: number }[] = [];
+      const walker = document.createTreeWalker(caption, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        if ((node.textContent ?? "").trim() === "") continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        for (const one of Array.from(range.getClientRects())) {
+          if (one.width > 0 && one.height > 0) fragments.push(rect(one));
+        }
+      }
+      return {
+        value: cell.getAttribute("data-value") ?? "",
+        label: (caption.textContent ?? "").trim(),
+        tone: caption.getAttribute("data-tone") ?? "",
+        box: rect(cell.getBoundingClientRect()),
+        figure: rect(figure.getBoundingClientRect()),
+        caption: rect(caption.getBoundingClientRect()),
+        fragments,
+        overflow: { scrollWidth: element.scrollWidth, clientWidth: element.clientWidth },
+      };
+    });
+  });
+  assert.equal(cells.length, 4, `${what}: the tally draws its four cells`);
+  return cells;
+}
+
+/** One caption's written words as Chromium wraps them when its column narrows. */
+interface TallyCaptionWrap {
+  readonly label: string;
+  readonly box: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
+  readonly figure: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
+  readonly caption: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
+  readonly words: readonly {
+    readonly text: string;
+    readonly boxes: readonly { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number }[];
+  }[];
+  readonly lines: number;
+}
+
+/**
+ * Narrow one rendered tally list just past its longest caption word, so a
+ * two-word caption can no longer stay on one line and the list has to wrap it
+ * inside its own equal columns. Nothing but the list's own width changes: its
+ * tracks, its gutters and its captions are the page's own rules, and the
+ * disposable page that carries the narrower width is closed by its caller.
+ */
+async function squeezeTally(list: Locator, what: string): Promise<void> {
+  const width = await list.evaluate((element) => {
+    const style = getComputedStyle(element);
+    const px = (value: string): number => Number.parseFloat(value) || 0;
+    const gap = px(style.columnGap);
+    const inset = px(style.paddingLeft) + px(style.paddingRight);
+    const cells = Array.from(element.children).filter((child) => child.tagName.toLowerCase() === "li");
+    let widest = 0;
+    for (const cell of cells) {
+      const caption = cell.querySelector("[data-tone]");
+      if (caption === null) throw new Error("the tally cell draws its caption");
+      const walker = document.createTreeWalker(caption, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const text = node.textContent ?? "";
+        for (const match of text.matchAll(/\S+/g)) {
+          const at = match.index ?? 0;
+          const range = document.createRange();
+          range.setStart(node, at);
+          range.setEnd(node, at + match[0].length);
+          for (const rect of Array.from(range.getClientRects())) {
+            if (rect.width > widest) widest = rect.width;
+          }
+        }
+      }
+    }
+    // Each of the four equal tracks just clears its widest written word and
+    // the status dot before the first one: no word has to break, yet the two
+    // words of `In progress` cannot share a line.
+    const track = Math.ceil(widest) + 12;
+    const host = element as HTMLElement;
+    host.style.maxWidth = "none";
+    host.style.width = `${track * cells.length + gap * (cells.length - 1) + inset}px`;
+    return host.getBoundingClientRect().width;
+  });
+  assert.ok(width > 0, `${what}: the narrowed tally keeps a positive width`);
+}
+
+/**
+ * Read every caption of a narrowed tally list word by word: each written word's
+ * own rectangles (a word split across lines yields one per line), the number of
+ * lines the caption now occupies, and where its cell, figure and caption stand.
+ */
+async function measureTallyCaptionWrap(list: Locator, what: string): Promise<readonly TallyCaptionWrap[]> {
+  interface Box { left: number; top: number; right: number; bottom: number }
+  interface Cell {
+    label: string;
+    box: Box;
+    figure: Box;
+    caption: Box;
+    words: { text: string; boxes: Box[] }[];
+    lines: number;
+  }
+  const cells = await list.evaluate((element) => {
+    const rect = (box: DOMRect | DOMRectReadOnly): Box => ({
+      left: box.left, top: box.top, right: box.right, bottom: box.bottom,
+    });
+    const items = Array.from(element.children).filter((child) => child.tagName.toLowerCase() === "li");
+    return items.map((cell): Cell => {
+      const figure = cell.querySelector("strong");
+      const caption = cell.querySelector("[data-tone]");
+      if (figure === null || caption === null) throw new Error("the tally cell draws its number and caption");
+      const walker = document.createTreeWalker(caption, NodeFilter.SHOW_TEXT);
+      const words: { text: string; boxes: Box[] }[] = [];
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const text = node.textContent ?? "";
+        for (const match of text.matchAll(/\S+/g)) {
+          const at = match.index ?? 0;
+          const range = document.createRange();
+          range.setStart(node, at);
+          range.setEnd(node, at + match[0].length);
+          const boxes: Box[] = [];
+          for (const one of Array.from(range.getClientRects())) {
+            if (one.width > 0 && one.height > 0) boxes.push(rect(one));
+          }
+          words.push({ text: match[0], boxes });
+        }
+      }
+      const tops = new Set<number>();
+      for (const word of words) {
+        for (const box of word.boxes) tops.add(Math.round(box.top));
+      }
+      return {
+        label: (caption.textContent ?? "").trim(),
+        box: rect(cell.getBoundingClientRect()),
+        figure: rect(figure.getBoundingClientRect()),
+        caption: rect(caption.getBoundingClientRect()),
+        words,
+        lines: tops.size,
+      };
+    });
+  });
+  assert.equal(cells.length, 4, `${what}: the narrowed tally draws its four cells`);
+  return cells;
 }
 
 /**
@@ -868,47 +1037,185 @@ describe("hierarchy: the example workspace's record names", () => {
           `${at}: the first Work tally is the engagement's own`);
         assert.equal(await groupTallyList.getAttribute("data-count-scope"), "project",
           `${at}: the project group serves its own totals`);
-        const engagementLayout = await tallyLayout(engagementTallyList, `${at} Task counts`);
-        const groupLayout = await tallyLayout(groupTallyList, `${at} Project totals`);
-        for (const [name, layout] of [
-          ["Task counts", engagementLayout],
-          ["Project totals", groupLayout],
+        // D1 layout: both tallies are read from the rendered page, so the
+        // columns, the captions and the card's own width are measured as the
+        // reader meets them. Every figure sits above its complete single-line
+        // caption, the four columns of the two scopes stand over each other and
+        // neither list overflows the Work card at either width or theme.
+        const engagementCells = await measureTallyList(engagementTallyList, `${at} Task counts`);
+        const groupCells = await measureTallyList(groupTallyList, `${at} Project totals`);
+        const workPanel = recordPanel(view, "Work");
+        assert.equal(await workPanel.count(), 1, `${at}: the page draws its Work panel once`);
+        const workBox = await renderedBox(workPanel, `${at} Work panel`);
+        const workOverflow = await workPanel.evaluate((element) => ({
+          scrollWidth: element.scrollWidth,
+          clientWidth: element.clientWidth,
+        }));
+        assert.ok(
+          workOverflow.scrollWidth <= workOverflow.clientWidth,
+          `${at}: Work keeps its content inside the card (${workOverflow.scrollWidth} vs ${workOverflow.clientWidth})`,
+        );
+        for (const [name, cells] of [
+          ["Task counts", engagementCells],
+          ["Project totals", groupCells],
         ] as const) {
-          assert.equal(layout.display, "grid", `${at}: ${name} lays its statuses in columns`);
-          assert.equal(layout.tracks.length, 4, `${at}: ${name} gives each of its four statuses one track`);
-          assert.ok(layout.tracks.every((track) => track > 0), `${at}: ${name} lays positive tracks`);
-          const spread = Math.max(...layout.tracks) - Math.min(...layout.tracks);
-          assert.ok(spread <= LAYOUT_EPSILON, `${at}: ${name} gives its four statuses equal used tracks (${layout.tracks.join(", ")})`);
-          assert.ok(layout.columnGap > 0, `${at}: ${name} separates its columns`);
-          assert.equal(layout.cellDirection, "column", `${at}: ${name} stacks each caption below its number`);
-          assert.equal(layout.cellAlign, "flex-start", `${at}: ${name} left-aligns number and caption`);
-          assert.equal(layout.cellMinWidth, 0, `${at}: ${name} lets its cells shrink`);
-          assert.ok(layout.captionGap > 0, `${at}: ${name} keeps its caption off its number`);
-          assert.match(layout.captionWrap, /wrap/, `${at}: ${name} wraps its caption at spaces`);
-          assert.match(layout.captionBreak, /^(normal|initial|unset|break-word)$/, `${at}: ${name} never keeps a caption's words on one line`);
-          assert.match(layout.captionFallback, /anywhere|break-word/, `${at}: ${name} breaks a long caption rather than widening the card`);
+          assert.deepEqual(
+            cells.map((cell) => cell.value),
+            ["open", "in_progress", "waiting", "done"],
+            `${at}: ${name} keeps its four statuses in workflow order`,
+          );
+          assert.deepEqual(
+            cells.map((cell) => cell.label),
+            ["Open", "In progress", "Waiting", "Done"],
+            `${at}: ${name} words every status on its own`,
+          );
+          assert.deepEqual(
+            cells.map((cell) => cell.tone),
+            ["neutral", "info", "warning", "success"],
+            `${at}: ${name} keeps each status's own tone`,
+          );
+          // Equal columns, positive separation and left alignment are read from
+          // the rendered columns themselves: the four cells of each scope share
+          // one width and stand apart, and no figure leaves its column's left
+          // edge.
+          const widest = Math.max(...cells.map((one) => one.box.right - one.box.left));
+          for (const [index, cell] of cells.entries()) {
+            const label = cell.label;
+            const width = cell.box.right - cell.box.left;
+            assert.ok(width > 0, `${at}: ${name} lays ${label} a positive column (${width})`);
+            assert.ok(
+              Math.abs(width - widest) <= LAYOUT_EPSILON,
+              `${at}: ${name} gives ${label} one of four equal columns (${width} vs ${widest})`,
+            );
+            assert.ok(
+              cell.figure.left - cell.box.left <= LAYOUT_EPSILON,
+              `${at}: ${name} left-aligns ${label}'s number in its column (${cell.figure.left - cell.box.left})`,
+            );
+            assert.ok(
+              cell.caption.left - cell.box.left <= LAYOUT_EPSILON,
+              `${at}: ${name} left-aligns ${label}'s caption in its column (${cell.caption.left - cell.box.left})`,
+            );
+            assert.equal(
+              cell.fragments.length,
+              1,
+              `${at}: ${name} keeps ${label} on one line (${cell.fragments.length} fragments)`,
+            );
+            assert.ok(
+              cell.caption.top >= cell.figure.bottom - LAYOUT_EPSILON,
+              `${at}: ${name} sets ${label} beneath its figure (${cell.caption.top} vs ${cell.figure.bottom})`,
+            );
+            for (const [part, box] of [["figure", cell.figure], ["caption", cell.caption]] as const) {
+              assert.ok(
+                box.left >= cell.box.left - LAYOUT_EPSILON && box.right <= cell.box.right + LAYOUT_EPSILON,
+                `${at}: ${name} keeps ${label}'s ${part} inside its own column`,
+              );
+            }
+            for (const fragment of cell.fragments) {
+              assert.ok(
+                fragment.left >= cell.box.left - LAYOUT_EPSILON &&
+                  fragment.right <= cell.box.right + LAYOUT_EPSILON,
+                `${at}: ${name} keeps the whole ${label} word inside its own column`,
+              );
+            }
+            assert.ok(
+              cell.box.left >= workBox.left - LAYOUT_EPSILON && cell.box.right <= workBox.right + LAYOUT_EPSILON,
+              `${at}: ${name} keeps ${label}'s column inside Work`,
+            );
+            if (index > 0) {
+              const before = cells[index - 1]!.box;
+              const gap = cell.box.left - before.right;
+              assert.ok(
+                gap >= 1 - LAYOUT_EPSILON,
+                `${at}: ${name} separates ${label} from the column before it (${gap})`,
+              );
+            }
+          }
         }
-        // The two scopes share one treatment: same display, used tracks and gap,
-        // so the Open, In progress, Waiting and Done columns of the engagement's
-        // Task counts stand over the project's Project totals in the same places.
-        assert.deepEqual(engagementLayout, groupLayout, `${at}: both scopes present the same four-column tally`);
+        // The captions keep their natural wrapping: with the list narrowed until
+        // a two-word caption no longer fits on one line, `In progress` takes two
+        // lines whole rather than overflowing its column, the four columns stay
+        // equal and the list stays inside Work. Nothing here names a wrap rule.
+        await squeezeTally(engagementTallyList, `${at} Task counts`);
+        await squeezeTally(groupTallyList, `${at} Project totals`);
+        for (const [name, list] of [
+          ["Task counts", engagementTallyList],
+          ["Project totals", groupTallyList],
+        ] as const) {
+          const wrapped = await measureTallyCaptionWrap(list, `${at} ${name}`);
+          const inProgress = wrapped.find((cell) => cell.label === "In progress");
+          assert.ok(inProgress !== undefined, `${at}: ${name} still words its In progress caption`);
+          assert.ok(
+            inProgress.lines >= 2,
+            `${at}: ${name} wraps In progress onto more than one line when its column narrows (${inProgress.lines} lines)`,
+          );
+          assert.deepEqual(
+            inProgress.words.map((word) => word.text),
+            ["In", "progress"],
+            `${at}: ${name} keeps both written words of its In progress caption`,
+          );
+          for (const word of inProgress.words) {
+            assert.ok(word.boxes.length > 0, `${at}: ${name} draws the word ${word.text}`);
+            for (const box of word.boxes) {
+              assert.ok(
+                box.left >= inProgress.box.left - LAYOUT_EPSILON &&
+                  box.right <= inProgress.box.right + LAYOUT_EPSILON,
+                `${at}: ${name} keeps ${word.text} inside its own column while it wraps`,
+              );
+            }
+          }
+          assert.ok(
+            inProgress.caption.top >= inProgress.figure.bottom - LAYOUT_EPSILON,
+            `${at}: ${name} keeps the wrapped caption beneath its figure`,
+          );
+          const widths = wrapped.map((cell) => cell.box.right - cell.box.left);
+          assert.ok(
+            Math.max(...widths) - Math.min(...widths) <= LAYOUT_EPSILON,
+            `${at}: ${name} keeps its four columns equal while a caption wraps (${widths.join(", ")})`,
+          );
+          for (const [index, cell] of wrapped.entries()) {
+            assert.ok(
+              cell.box.left >= workBox.left - LAYOUT_EPSILON && cell.box.right <= workBox.right + LAYOUT_EPSILON,
+              `${at}: ${name} keeps ${cell.label}'s wrapped column inside Work`,
+            );
+            if (index > 0) {
+              assert.ok(
+                cell.box.left - wrapped[index - 1]!.box.right >= 1 - LAYOUT_EPSILON,
+                `${at}: ${name} keeps ${cell.label} clear of the column before it while it wraps`,
+              );
+            }
+          }
+        }
+        // Corresponding figures and captions stand in the same places across the
+        // two scopes, so a reader compares the engagement's Task counts with the
+        // project's Project totals column by column.
+        for (const [index, cell] of engagementCells.entries()) {
+          const other = groupCells[index]!;
+          for (const [what, one, two] of [
+            ["column", cell.box, other.box],
+            ["figure", cell.figure, other.figure],
+            ["caption", cell.caption, other.caption],
+          ] as const) {
+            assert.ok(
+              Math.abs(one.left - two.left) <= LAYOUT_EPSILON &&
+                Math.abs(one.right - two.right) <= LAYOUT_EPSILON,
+              `${at}: the ${cell.label} ${what} lines up across both scopes (${JSON.stringify(one)} vs ${JSON.stringify(two)})`,
+            );
+          }
+        }
+        assert.ok(
+          engagementCells[0]!.box.left >= workBox.left &&
+            engagementCells[3]!.box.right <= workBox.right + LAYOUT_EPSILON,
+          `${at}: Task counts spans the Work card's content width`,
+        );
         // Neither list adds an inline inset of its own beyond the one common
         // Work inset, so the two tallies of the same card accumulate the same
         // content edge from both card edges and stand over each other.
-        const workPanel = recordPanel(view, "Work");
-        assert.equal(await workPanel.count(), 1, `${at}: the page draws its Work panel once`);
         const engagementEdges = await accumulatedInlineEdges(engagementTallyList, workPanel, `${at} Task counts`);
         const groupEdges = await accumulatedInlineEdges(groupTallyList, workPanel, `${at} Project totals`);
         assert.ok(engagementEdges.start > 0 && engagementEdges.end > 0, `${at}: Task counts keeps a gutter from both edges`);
         assert.ok(Math.abs(engagementEdges.end - engagementEdges.start) <= LAYOUT_EPSILON,
           `${at}: Task counts is symmetric (${engagementEdges.start} vs ${engagementEdges.end})`);
         assertEdgesEqual(groupEdges, engagementEdges, `${at}: both tallies accumulate the same inline edges`);
-        // The four captions of each scope stay distinct words.
-        for (const list of [engagementTallyList, groupTallyList] as const) {
-          const captions = await list.locator("li [data-tone]").allInnerTexts();
-          assert.deepEqual(captions.map((text) => text.trim()), ["Open", "In progress", "Waiting", "Done"],
-            `${at}: each scope words all four statuses on their own`);
-        }
       });
 
       // D2: the project's task and decision stay inside Work with their own
@@ -3358,6 +3665,302 @@ describe("record reader: the populated engagement and project example", () => {
         "Meetings",
         "Record management",
       ]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  /**
+   * The issue's compact phone example: one active engagement holding four
+   * projects in the order they were created. Website Refresh has one done task
+   * and the next three hold no eligible work at all, so the phone page states
+   * each empty group once while the desktop page keeps their zero totals.
+   */
+  async function renovation(store: Store) {
+    const client = await store.createClient({ name: "Northwind" });
+    const engagement = await store.createEngagement({ clientId: client.id, name: "Renovation" });
+    const refresh = await store.createProject({ engagementId: engagement.id, name: "Website Refresh" });
+    const study = await store.createProject({ engagementId: engagement.id, name: "Pricing Study" });
+    const guide = await store.createProject({ engagementId: engagement.id, name: "Onboarding Guide" });
+    const plan = await store.createProject({ engagementId: engagement.id, name: "Hiring Plan" });
+    const finished = await store.createTask({
+      clientId: client.id,
+      engagementId: engagement.id,
+      projectId: refresh.id,
+      title: "Retire the old page",
+      status: "done",
+    });
+    const meeting = await store.createMeeting({
+      clientId: client.id,
+      engagementId: engagement.id,
+      projectId: plan.id,
+      title: "Weekly review",
+      date: "2026-03-01",
+    });
+    return { client, engagement, refresh, study, guide, plan, finished, meeting };
+  }
+
+  it("D2: compacts the empty project groups on phones and keeps their desktop totals", async () => {
+    const server = await running();
+    try {
+      const s = await renovation(server.store);
+      assert.equal(s.engagement.id, "engagement-1", "the first engagement is engagement-1");
+      const path = `/engagements/${s.engagement.id}`;
+      const page = await send(server.origin, path);
+      assert.equal(page.status, 200);
+      const record = readRecord(page.body);
+      const work = record.section("Work");
+      // The projects keep their stored order, and only the three empty groups
+      // are marked; every group still emits its totals for the desktop page.
+      assert.deepEqual(
+        record.projectGroups(work.element).map((group) => group.title),
+        ["Project Website Refresh", "Project Pricing Study", "Project Onboarding Guide", "Project Hiring Plan"],
+        "the groups follow in stored order",
+      );
+      const marked = record.page
+        .within(work.element, "data-project-scope")
+        .filter((element) => element.attrs.some((entry) => entry.name === "data-project-empty"))
+        .map((element) => attrOf(element, "data-project-scope"));
+      assert.deepEqual(marked, [s.study.id, s.guide.id, s.plan.id], "only the three empty groups carry the empty marker");
+      for (const id of [s.refresh.id, s.study.id, s.guide.id, s.plan.id]) {
+        const group = record.projectGroup(work.element, id);
+        assert.deepEqual(
+          record.tally(group.element).pairs.map((pair) => pair.count),
+          [id === s.refresh.id ? 0 : 0, 0, 0, id === s.refresh.id ? 1 : 0],
+          `the desktop totals stay in the emitted group for ${id}`,
+        );
+      }
+      // The finished-only group keeps its one done task in the done partition,
+      // states its done count and offers its switched-off Show done control.
+      const refreshGroup = record.projectGroup(work.element, s.refresh.id);
+      assert.deepEqual(
+        record.tally(refreshGroup.element).pairs.map((pair) => [pair.count, pair.label]),
+        [[0, "Open"], [0, "In progress"], [0, "Waiting"], [1, "Done"]],
+        "Website Refresh counts its one finished task",
+      );
+      const doneSwitch = readScopedHistorySwitch(
+        record.page,
+        record.group(refreshGroup.element, "Tasks").element,
+        "done",
+      );
+      assert.equal(doneSwitch.label, "Show done 1", "the finished task is counted behind Show done");
+      assert.equal(doneSwitch.enabled, false, "Show done starts off");
+      assert.equal(
+        record.rows().some((row) => row.id === s.finished.id),
+        false,
+        "the finished row stays hidden while Show done is off",
+      );
+      // Each group keeps its project-qualified accessible controls and their own
+      // destinations, and the three destinations all answer successfully.
+      const expected = [
+        [s.refresh.id, "Website Refresh"],
+        [s.study.id, "Pricing Study"],
+        [s.guide.id, "Onboarding Guide"],
+        [s.plan.id, "Hiring Plan"],
+      ] as const;
+      for (const [id, name] of expected) {
+        const group = record.projectGroup(work.element, id);
+        assert.deepEqual(record.groupHeaderActions(group.element), [
+          { label: "Open project", href: `/projects/${id}` },
+          { label: "Add task", href: `/projects/${id}/tasks/new` },
+          { label: "Add work item", href: `/projects/${id}/items/new` },
+        ], `${name} keeps its three scoped controls`);
+        assert.equal(attrOf(record.groupActionElement(group.element, "Open project"), "aria-label"), `Open project ${name}`);
+        assert.equal(attrOf(record.groupActionElement(group.element, "Add task"), "aria-label"), `Add task to ${name}`);
+        assert.equal(attrOf(record.groupActionElement(group.element, "Add work item"), "aria-label"), `Add work item to ${name}`);
+      }
+      for (const href of [`/projects/${s.study.id}`, `/projects/${s.study.id}/tasks/new`, `/projects/${s.study.id}/items/new`]) {
+        assert.equal((await send(server.origin, href)).status, 200, `Pricing Study's ${href} answers`);
+      }
+      for (const theme of THEMES) {
+        await browserFixture.withPage({ origin: server.origin, path }, { width: 390, theme }, async (view) => {
+          const at = `390/${theme}`;
+          const workPanel = recordPanel(view, "Work");
+          const workBox = await renderedBox(workPanel, `${at} Work panel`);
+          const overflow = await workPanel.evaluate((element) => ({
+            scrollWidth: element.scrollWidth,
+            clientWidth: element.clientWidth,
+          }));
+          assert.ok(overflow.scrollWidth <= overflow.clientWidth, `${at}: Work never scrolls sideways`);
+          // Website Refresh keeps its done total and its switched-off Show done
+          // control, with its finished row still hidden.
+          const refresh = view.locator(`[data-project-scope="${s.refresh.id}"]`).first();
+          assert.equal(await refresh.locator("ul[data-count-scope]").first().isVisible(), true,
+            `${at}: Website Refresh still shows its Project totals on a phone`);
+          assert.deepEqual(
+            (await measureTallyList(refresh.locator("ul[data-count-scope]").first(), `${at} Website Refresh totals`))
+              .map((cell) => [cell.label, cell.tone]),
+            [["Open", "neutral"], ["In progress", "info"], ["Waiting", "warning"], ["Done", "success"]],
+            `${at}: Website Refresh keeps its four written statuses`,
+          );
+          const showDone = refresh.getByRole("switch", { name: /Show done/ }).first();
+          assert.equal(await showDone.isVisible(), true, `${at}: Website Refresh offers its Show done switch`);
+          assert.equal(await showDone.getAttribute("aria-checked"), "false", `${at}: Show done starts off`);
+          assert.equal(
+            await view.locator(`[data-row-content][data-record-id="${s.finished.id}"]`).first().isVisible(),
+            false,
+            `${at}: the finished row stays hidden while Show done is off`,
+          );
+          // The three empty groups state their name and controls once and one
+          // empty sentence instead of a visible totals block, and each stays
+          // inside Work.
+          for (const [id, name] of expected.slice(1)) {
+            const group = view.locator(`[data-project-scope="${id}"]`).first();
+            assert.equal(await group.getAttribute("data-project-empty"), "", `${at}: ${name} is marked empty`);
+            const heading = group.locator("[data-group-head] > h3").first();
+            assert.equal(await heading.isVisible(), true, `${at}: ${name} keeps its visible heading`);
+            assert.equal(
+              (await heading.evaluate((element) => element.textContent ?? "")).replace(/\s+/g, " ").trim(),
+              `Project ${name}`,
+              `${at}: ${name} keeps its Project label and name`,
+            );
+            for (const label of [`Open project ${name}`, `Add task to ${name}`, `Add work item to ${name}`]) {
+              assert.equal(await group.getByRole("link", { name: label, exact: true }).first().isVisible(), true,
+                `${at}: ${name} keeps its ${label} control`);
+            }
+            assert.equal(await group.getByRole("link", { name: `Open project ${name}`, exact: true }).first()
+              .getAttribute("href"), `/projects/${id}`, `${at}: ${name} opens its own project`);
+            const sentences = group.locator(":scope > p");
+            assert.equal(await sentences.count(), 1, `${at}: ${name} states one empty sentence`);
+            assert.equal(await sentences.first().isVisible(), true, `${at}: ${name} shows its empty sentence`);
+            assert.equal((await sentences.first().innerText()).trim(), "No tasks or work items recorded yet.",
+              `${at}: ${name} names its emptiness once`);
+            // The Project totals heading, counts and open-item phrase are gone
+            // from the visible content and from the accessible presentation.
+            for (const hidden of [
+              group.locator("[data-tally-block=project] > h4"),
+              group.locator("[data-tally-block=project] [data-count-scope]"),
+              group.locator("[data-tally-block=project] [data-tally]"),
+            ]) {
+              assert.equal(await hidden.first().isVisible(), false,
+                `${at}: ${name} hides its Project totals from the visible page`);
+            }
+            assert.equal(await group.getByText("Project totals", { exact: true }).count() === 0 ||
+              !(await group.getByText("Project totals", { exact: true }).first().isVisible()), true,
+              `${at}: ${name} names no Project totals heading in the accessible page`);
+            assert.equal(await group.getByRole("list").count() > 0, false,
+              `${at}: ${name} draws no visible status list of zero totals`);
+            const box = await renderedBox(group, `${at} ${name} group`);
+            assert.ok(box.left >= workBox.left - LAYOUT_EPSILON && box.right <= workBox.right + LAYOUT_EPSILON,
+              `${at}: ${name} stays inside Work`);
+          }
+          // The engagement-wide tally stays visible with its zeroes, and Meetings
+          // follows Hiring Plan.
+          const engagementCells = await measureTallyList(
+            view.locator('[data-tally-block="engagement"] ul[data-count-scope]').first(),
+            `${at} Task counts`,
+          );
+          assert.deepEqual(
+            engagementCells.map((cell) => cell.label),
+            ["Open", "In progress", "Waiting", "Done"],
+            `${at}: the engagement still words all four Task counts`,
+          );
+          assert.equal(
+            (await view.locator('[data-tally-block="engagement"] [data-tally="open-items"]').first().innerText()).trim(),
+            "0 open work items",
+            `${at}: the engagement states its open-item total`,
+          );
+          const meetings = recordPanel(view, "Meetings");
+          const lastGroup = view.locator(`[data-project-scope="${s.plan.id}"]`).first();
+          assert.equal(await precedes(lastGroup, meetings), true, `${at}: Meetings follows Hiring Plan`);
+        });
+      }
+      // The same page at the desktop width keeps every empty group's zero totals
+      // and its one empty sentence, beside its name and controls.
+      for (const theme of THEMES) {
+        await browserFixture.withPage({ origin: server.origin, path }, { width: 1366, theme }, async (view) => {
+          const at = `1366/${theme}`;
+          for (const [id, name] of expected.slice(1)) {
+            const group = view.locator(`[data-project-scope="${id}"]`).first();
+            const totals = group.locator("[data-tally-block=project]").first();
+            assert.equal(await totals.isVisible(), true, `${at}: ${name} shows its desktop Project totals`);
+            assert.equal(await group.getByText("Project totals", { exact: true }).first().isVisible(), true,
+              `${at}: ${name} names its desktop totals heading`);
+            const cells = await measureTallyList(group.locator("ul[data-count-scope]").first(), `${at} ${name} totals`);
+            assert.deepEqual(cells.map((cell) => [cell.label, cell.tone]), [
+              ["Open", "neutral"], ["In progress", "info"], ["Waiting", "warning"], ["Done", "success"],
+            ], `${at}: ${name} words all four zero counts`);
+            assert.equal(
+              (await group.locator('[data-tally="open-items"]').first().innerText()).trim(),
+              "0 open work items",
+              `${at}: ${name} states its zero open-item phrase`,
+            );
+            assert.equal(await group.getByText("No tasks or work items recorded yet.").first().isVisible(), true,
+              `${at}: ${name} keeps its one empty sentence`);
+          }
+          const refreshTotals = view.locator(`[data-project-scope="${s.refresh.id}"] [data-count-scope]`).first();
+          assert.deepEqual(
+            (await measureTallyList(refreshTotals, `${at} Website Refresh totals`))
+              .map((cell) => [cell.label, cell.tone]),
+            [["Open", "neutral"], ["In progress", "info"], ["Waiting", "warning"], ["Done", "success"]],
+            `${at}: Website Refresh keeps its four desktop totals`,
+          );
+        });
+      }
+      // D4: an open work item makes Pricing Study populated again, so its totals
+      // return and its empty sentence goes while the other two groups stay as
+      // they were, and at the desktop width every group keeps its totals.
+      const item = await server.store.createItem({
+        clientId: s.client.id,
+        engagementId: s.engagement.id,
+        projectId: s.study.id,
+        kind: "question",
+        title: "Which plan?",
+        state: "open",
+      });
+      const revisited = await send(server.origin, path);
+      assert.equal(revisited.status, 200);
+      const after = readRecord(revisited.body);
+      const afterWork = after.section("Work");
+      const studyGroup = after.projectGroup(afterWork.element, s.study.id);
+      assert.deepEqual(
+        after.tally(studyGroup.element).pairs.map((pair) => [pair.count, pair.label]),
+        [[0, "Open"], [0, "In progress"], [0, "Waiting"], [0, "Done"]],
+        "Pricing Study counts four zero task counts again",
+      );
+      assert.equal(after.tally(studyGroup.element).openItems, "1 open work item");
+      const markedAfter = after.page
+        .within(afterWork.element, "data-project-scope")
+        .filter((element) => element.attrs.some((entry) => entry.name === "data-project-empty"))
+        .map((element) => attrOf(element, "data-project-scope"));
+      assert.deepEqual(markedAfter, [s.guide.id, s.plan.id],
+        "Pricing Study carries no empty marker once it holds work, and the two remaining empty groups stay marked");
+      for (const [id, name] of expected.slice(2)) {
+        const group = after.projectGroup(afterWork.element, id);
+        assert.equal(group.text.includes("No tasks or work items recorded yet."), true, `${name} keeps its empty sentence`);
+        assert.deepEqual(after.tally(group.element).pairs.map((pair) => pair.count), [0, 0, 0, 0],
+          `${name} keeps its desktop zero totals`);
+      }
+      assert.match(after.row(item.id).title, /Which plan\?/, "Pricing Study shows its new open work item row");
+      assert.equal(after.section("Work").text.includes("1 open work item"), true,
+        "the engagement-wide item total follows the new item");
+      await atEachViewport(server.origin, path, async (view, width, theme, at) => {
+        const group = view.locator(`[data-project-scope="${s.study.id}"]`).first();
+        const totals = group.locator("ul[data-count-scope]").first();
+        assert.equal(await totals.isVisible(), true, `${at}: Pricing Study shows its totals again`);
+        assert.deepEqual(
+          (await measureTallyList(totals, `${at} Pricing Study totals`)).map((cell) => cell.label),
+          ["Open", "In progress", "Waiting", "Done"],
+          `${at}: Pricing Study words all four counts`,
+        );
+        assert.equal(await group.getByText("No tasks or work items recorded yet.").count(), 0,
+          `${at}: Pricing Study states no empty sentence once it holds work`);
+        assert.equal(await group.locator(`[data-row-content][data-record-id="${item.id}"]`).first().isVisible(), true,
+          `${at}: Pricing Study shows its open work item row`);
+        for (const [id, name] of expected.slice(2)) {
+          const empty = view.locator(`[data-project-scope="${id}"]`).first();
+          const totalsBlock = empty.locator("[data-tally-block=project]").first();
+          assert.equal(await totalsBlock.isVisible(), width > 560, `${at}: ${name}'s totals follow the width`);
+          assert.equal(await empty.getByText("No tasks or work items recorded yet.").first().isVisible(), true,
+            `${at}: ${name} keeps its empty sentence`);
+        }
+      });
+      const refreshAfter = after.projectGroup(afterWork.element, s.refresh.id);
+      assert.deepEqual(
+        after.tally(refreshAfter.element).pairs.map((pair) => [pair.count, pair.label]),
+        [[0, "Open"], [0, "In progress"], [0, "Waiting"], [1, "Done"]],
+        "Website Refresh keeps its unchanged finished-only totals",
+      );
     } finally {
       await server.close();
     }
