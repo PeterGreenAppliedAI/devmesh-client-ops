@@ -1,5 +1,5 @@
 # Design for goal #1265
 
-Made by the factory's mockup step (options). A resolves the navigation inconsistency while preserving the existing agenda density and app frame. All three passed static checks for contrast and text fit, though browser rendering was unavailable in the sandbox.
+Made by the factory's mockup step (full). Task agenda now underlines each client, engagement and project link at rest, matching Recent activity and Due. Plain slash separators preserve the existing layout, with links wrapping naturally on phones in both themes. The workspace frame and all other Home content remain unchanged.
 
 Screenshots are in `screenshots/`. The records shown are synthetic sample data.

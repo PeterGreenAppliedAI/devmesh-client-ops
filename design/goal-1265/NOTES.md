@@ -1,9 +1,7 @@
-# Home · Task agenda
+# Home
 
-**A — Inline underlines** keeps the slash-separated path and uses the same muted, underlined links as Recent activity. Each name has its own underline. The slashes stay plain.
+In Task agenda, each client, engagement and project name is underlined before hover, including in Open blockers. The slashes stay plain so each destination is distinct. The muted color, underline weight and spacing match Recent activity and follow the same link treatment as Due.
 
-**B — Labeled links** borrows the Client, Engagement and Project labels from Due. On phones, the labels and links form three aligned rows. This makes the destination types explicit at the cost of a taller agenda.
+The path wraps between names on phones. Underlines remain visible in both themes, and keyboard focus outlines one link at a time. Screen readers announce the destination type with each name.
 
-**C — Icon links** pairs each underlined name with its familiar workspace icon on a pale indigo background that darkens with the theme. The extra padding gives each link a larger tap target but draws more attention away from task titles.
-
-**I recommend A.** It makes navigation visible before hover, matches both reference sections and preserves the number of tasks visible at a glance.
+The workspace frame, task order, controls and other Home sections are unchanged.
