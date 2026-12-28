@@ -2,62 +2,93 @@
 
 ## Release
 
-- **Target stage:** mvp
+- **Target stage:** beta
 - **Risk profile:** One consultant depends on the workspace for daily client operations. Failure can expose confidential client records and transcripts, lose commitments, or cause missed deadlines and incorrect billing.
 
 ## Core workflows
 
-| ID | Workflow | Mandatory steps | Business outcome | Surfaces | Test | Break |
-|---|---|---|---|---|---|---|
-| W1 | Set up a client workspace | Create a client profile, add engagements and projects, record work and meetings, restart and reopen the workspace | The client overview retains the profile, correctly scoped work, counts and meeting histories across restart | web | `test/workspace.integration.test.ts` | none yet |
-| W2 | Add work in the right engagement | Open Add task, Add work item or Add meeting, choose the engagement, submit the form and follow the redirect | Each submission creates exactly one record under the selected client and engagement, and opens its detail page | web | `test/create-start-pages.test.ts` | none yet |
-| W3 | Review upcoming deadlines | Open Due, filter by owner and client, inspect Overdue and Due soon, clear the filters | The matching tasks appear under the correct date groups with their stored deadlines and links, and clearing filters restores the full list | web | `test/due-pages.test.ts` | none yet |
-| W4 | Manage daily work from Home and Kanban | Review the task agenda, open a board, move a task to Waiting and then Done, restart | The task retains its other fields, leaves the attention area when done, and both movements remain in Recent activity after restart | web | `test/daily-operations.integration.test.ts` | none yet |
-| W5 | Reopen finished work | Open a project board, enable Show done, find a finished task and move it into an active lane | The task returns to active work and the board's finished and active counts reflect the move | web | `test/scoped-board-history.test.ts` | none yet |
-| W6 | Archive and restore work | Confirm Archive on a task, find it in Archived, open its detail and select Restore | The task appears once in Archived and returns to the active list after restoration | web | `test/archive-ui.test.ts` | none yet |
-| W7 | Build and retain the transcript library | Import pasted text, TXT, Markdown, DOCX and PDF, attach a transcript to an existing meeting, repeat an import, read sources and reopen after restart | Engagement-scoped reuse preserves meeting details, distinct originals remain accessible, and original bytes, extracted text and passages survive restart | web | `test/transcript-library.integration.test.ts` | none yet |
-| W8 | Find records and transcript passages | Submit a literal search, inspect grouped results and follow a passage link | Search excludes archived records, reports matching totals and opens the exact matching passage on its reader page | web | `test/search-pages.test.ts` | none yet |
-| W9 | Log time manually | Select the client and engagement, enter minutes, description and rate, save a draft or confirm the entry | The stored entry retains its minutes, rate and chosen state, and a rate override leaves the engagement rate unchanged | web | `test/time-entry-pages.test.ts` | none yet |
-| W10 | Turn timed work into billable time | Start a project timer, pause, resume, stop, review the draft, confirm it and preview the invoice memo | Paused time is excluded, the confirmed entry appears under the correct client's unbilled work, and the memo includes its rounded hours | web | `test/time-pages.test.ts` | none yet |
-| W11 | Review and mark an invoice memo | Enter the period and suffix, preview entries and subtotals, refresh a stale review, mark the reviewed entries invoiced and clear one invoice number | A stale review cannot mark entries, the fresh review locks the billed entries under the full invoice number, and clearing affects only the selected entry | web | `test/time-invoice-pages.test.ts` | none yet |
-| W12 | Manage client work through the assistant | Discover the catalogue, create a task, work item and meeting, look up their project, search and list tasks, complete the task and close the item | The 30 advertised tools operate on the web application's committed records, completed tasks leave open and due lists, and unsupported archival is refused | MCP, API | `test/mcp.integration.test.ts` | none yet |
-| W13 | Record dated task notes | Add a note to a visible task, retrieve its log and attempt a blank note | Notes retain their literal text and server timestamps in newest-first order, each addition records one edit, and a blank note changes nothing | MCP, API | `test/ops-task-notes.test.ts` | none yet |
-| W14 | Manage time through the assistant | Create a time entry, confirm it with a rate, query unbilled work and attempt to edit an invoiced entry | The assistant entry has the correct calculated hours and amount, confirmed work contributes to totals, and an invoiced entry remains locked | MCP, API | `test/ops-time.test.ts` | none yet |
-| W15 | Mark an invoice batch through the assistant | Build a memo, submit a batch containing a draft, confirm the draft, stamp both entries and clear one | Preview writes nothing, a refused batch leaves all entries unchanged, and clearing returns only the selected entry to unbilled work | MCP, API | `test/ops-time-invoice.test.ts` | none yet |
-| W16 | Replace a running stopwatch session | Start, pause and resume a timer, start another engagement's timer, stop it with an explicit end time | Replacement saves the first session's active minutes as a draft, and stopping saves the second session with its own placement, duration and calculated amount | MCP, API | `test/ops-timer.test.ts` | none yet |
+Every row, including the additional beta proposals W17–W26, is for the owner to keep, edit or remove.
+
+| ID  | Workflow                                              | Mandatory steps                                                                                                                                                                                                          | Business outcome                                                                                                                                                                                               | Surfaces      | Test                                          | Break    |
+| --- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- | --------------------------------------------- | -------- |
+| W1  | Set up and maintain a client workspace                | Create a client profile, add engagements and projects, record work and meetings, close a blocker, edit a meeting, complete a task and restart                                                                            | The client overview retains the profile, correctly scoped work, counts and edited meeting histories across restart. Finished work leaves the active lists and remains accessible                               | web           | `test/workspace.integration.test.ts`          | none yet |
+| W2  | Add work in the right engagement                      | Open Add task, Add work item or Add meeting, distinguish same-named records, choose the engagement, submit the form and follow the redirect                                                                              | Each submission creates exactly one record under the selected client and engagement, and opens its detail page                                                                                                 | web           | `test/create-start-pages.test.ts`             | none yet |
+| W3  | Review upcoming deadlines                             | Open Due, filter by owner and client, inspect Overdue and Due soon, clear the filters and revisit after the local day changes                                                                                            | The matching tasks appear under the correct date groups with their stored deadlines and links, clearing filters restores the full list, and the groups reflect the new day                                     | web           | `test/due-pages.test.ts`                      | none yet |
+| W4  | Manage daily work from Home and Kanban                | Review the task agenda, open a board, move a task to Waiting, attempt a move outside its scope, move it to Done and restart                                                                                              | The refused move changes nothing. The task retains its other fields, leaves the attention area when done, and both successful movements remain in the activity history after restart                           | web           | `test/daily-operations.integration.test.ts`   | none yet |
+| W5  | Reopen finished work                                  | Open a project board, enable Show done, inspect dated history, move a finished task to Waiting and navigate between board scopes                                                                                         | The task returns to active work, the finished and active counts reflect the move, and the Show done preference follows scope navigation                                                                        | web           | `test/scoped-board-history.test.ts`           | none yet |
+| W6  | Archive and restore work                              | Confirm Archive on a task, find it in Archived, open its detail and select Restore                                                                                                                                       | The task appears once in Archived, the archive records one activity event, and restoration returns the task to the active list                                                                                 | web           | `test/archive-ui.test.ts`                     | none yet |
+| W7  | Build and retain the transcript library               | Import pasted text, TXT, Markdown, DOCX and PDF, attach a transcript to an existing meeting, repeat an import, read sources and reopen after restart                                                                     | Engagement-scoped reuse preserves meeting details, distinct originals remain accessible, and original bytes, extracted text, passages and saved passage links survive restart                                  | web           | `test/transcript-library.integration.test.ts` | none yet |
+| W8  | Find records and transcript passages                  | Submit a literal search, inspect grouped results and matching totals, and follow a passage link beyond the first reader page                                                                                             | Search excludes archived records, reports the matching totals and opens the exact matching passage on its reader page                                                                                          | web           | `test/search-pages.test.ts`                   | none yet |
+| W9  | Log time manually                                     | Select the client and engagement, enter minutes and description, inherit or override the rate, correct a refusal and save a draft or confirm the entry                                                                   | The stored entry retains its minutes, rate and chosen state. Explicit zero remains distinct from an unpriced engagement, and an override leaves the engagement rate unchanged                                  | web           | `test/time-entry-pages.test.ts`               | none yet |
+| W10 | Turn timed work into billable time                    | Start a project timer, pause, resume, stop, review the draft, confirm it and preview the invoice memo                                                                                                                    | Paused time is excluded, the confirmed entry appears under the correct client's unbilled work, and the memo includes its rounded hours and amount                                                              | web           | `test/time-pages.test.ts`                     | none yet |
+| W11 | Review and mark an invoice memo                       | Configure the invoice prefix, enter the period and suffix, resolve an unpriced entry, preview entries and subtotals, refresh a stale review, mark the reviewed entries invoiced, reopen the invoice and clear one number | A stale review cannot mark entries. The fresh review locks the billed entries under the full invoice number, reopening shows the assigned entries, and clearing affects only the selected entry                | web           | `test/time-invoice-pages.test.ts`             | none yet |
+| W12 | Manage client work through the assistant              | Discover the catalogue, create a task, work item and meeting, look up their project, search and list tasks, complete the task, close and reopen the item and attempt archival                                            | Discovery lists all 35 tools. The operations use the web application's committed records, completed tasks leave open and due lists, reopening removes the completion date, and unsupported archival is refused | MCP, API      | `test/mcp.integration.test.ts`                | none yet |
+| W13 | Record dated task notes across the workspace          | Add a note through the assistant, read it on task detail, submit another through Add note, list both through the assistant, attempt a blank note and reopen the workspace                                                | Both surfaces share one newest-first log with server timestamps. Literal text survives restart, markup displays safely, and a blank submission leaves the log unchanged                                        | web, MCP, API | `test/task-notes-pages.test.ts`               | none yet |
+| W14 | Manage time through the assistant                     | Create a time entry, confirm it with a rate, query unbilled work and attempt to edit an invoiced entry                                                                                                                   | The assistant entry has the correct calculated hours and amount, confirmed work contributes to totals, and an invoiced entry remains locked                                                                    | MCP, API      | `test/ops-time.test.ts`                       | none yet |
+| W15 | Mark an invoice batch through the assistant           | Build a memo, submit a batch containing a draft, confirm the draft, stamp both entries and clear one                                                                                                                     | Preview writes nothing, a refused batch leaves all entries unchanged, and clearing returns only the selected entry to unbilled work                                                                            | MCP, API      | `test/ops-time-invoice.test.ts`               | none yet |
+| W16 | Replace a running stopwatch session                   | Start, inspect, pause and resume a timer, start another engagement's timer, stop it with an explicit end time                                                                                                            | Replacement saves the first session's active minutes as a draft, and stopping saves the second session with its own placement, duration and calculated amount                                                  | MCP, API      | `test/ops-timer.test.ts`                      | none yet |
+| W17 | Create a client hierarchy through the assistant       | Create a client, reuse its ID to create an engagement, create a project beneath it, add a task and open the resulting web records                                                                                        | The returned IDs identify the committed hierarchy and task. Invalid or archived parents are refused without creating records                                                                                   | MCP, API, web | `test/ops-hierarchy-create.test.ts`           | none yet |
+| W18 | Correct a task through the assistant                  | Change only its due date, inspect the reported changes, attempt an impossible date alongside a title change, and complete and reopen the task                                                                            | The date correction preserves other fields and dated notes, the invalid edit saves nothing, and completion and reopening maintain the server-owned completion date                                             | MCP, API      | `test/ops-patch-task.test.ts`                 | none yet |
+| W19 | Correct work items and meetings through the assistant | Replace meeting notes, correct a refused work-item title, inspect both web records and attempt a project link outside the engagement                                                                                     | Only changed fields are reported, meeting transcripts and omitted fields remain intact, and invalid placement leaves the records unchanged                                                                     | MCP, API, web | `test/ops-patch-records.test.ts`              | none yet |
+| W20 | Attach transcript text through the assistant          | Attach literal text to a visible meeting, inspect its source, search for a passage, repeat the attachment, attempt an oversized submission and reopen the workspace                                                      | The meeting retains its details, the original text and matching passage remain accessible, duplicate content is reused, and the oversized submission adds nothing                                              | MCP, API, web | `test/ops-attach-transcript.test.ts`          | none yet |
+| W21 | Set hourly-rate limits                                | Open Time settings, save minimum and maximum rates, reopen the workspace, attempt reversed and excessive bounds, then clear a bound                                                                                      | Valid bounds persist and govern client pricing. Invalid settings retain the submitted values for correction and leave stored settings and records unchanged                                                    | web           | `test/time-limit-pages.test.ts`               | none yet |
+| W22 | Change rates without repricing recorded work          | Set a client rate, record time, set an engagement override, record more time, clear the override, record again and inspect the ledger                                                                                    | New entries follow the applicable engagement or client rate. Earlier entries retain their recorded rates, rounding and amounts, and refused rate changes leave the ledger unchanged                            | MCP, API      | `test/ops-set-rates.test.ts`                  | none yet |
+| W23 | Review the time ledger                                | Open Drafts to confirm, inspect Unbilled by client, expand days in This week by day, open an entry editor and inspect invoiced entries                                                                                   | Drafts show their source and warnings, unbilled rows reconcile to client and combined totals, daily entries open the correct editor, and locked entries show their invoice number                              | web           | `test/time-ledger.test.ts`                    | none yet |
+| W24 | Recover an overlong timer                             | Attempt to stop a 25-hour session, inspect the correction form and retry with an earlier end time                                                                                                                        | The refused stop preserves the running session and ledger. The corrected stop saves one draft with 1,440 active minutes                                                                                        | web           | `test/timer-limits.test.ts`                   | none yet |
+| W25 | Recover from an unavailable web application           | Discover tools, list active clients, submit an unsupported argument, retry, stop the web app and repeat the lookup and discovery                                                                                         | Refused arguments leave the session usable. A stopped app produces a readable error naming the configured port while tool discovery continues to work                                                          | MCP, API      | `test/mcp-bridge.test.ts`                     | none yet |
+| W26 | Recover the workspace after interrupted saves         | Start competing owners, interrupt saves before and after replacement of the workspace document, reopen the directory and attempt startup with invalid stored data                                                        | Exactly one process owns the workspace, restart recovers a complete committed transaction and its originals, and invalid data prevents startup without being overwritten                                       | CLI, web      | `test/system/workspace-lock.test.ts`          | none yet |
 
 ## Core screens
 
-| Screen | Path | Widths | Themes |
-|---|---|---|---|
-| Home | `/` | 390, 1366 | light, dark |
-| Search | `/search` | 390, 1366 | light, dark |
-| Due | `/due` | 390, 1366 | light, dark |
-| Clients | `/clients` | 390, 1366 | light, dark |
-| Add client | `/clients/new` | 390, 1366 | light, dark |
-| Client detail | `/clients/client-1` | 390, 1366 | light, dark |
-| Engagement detail | `/engagements/engagement-1` | 390, 1366 | light, dark |
-| Project detail | `/projects/project-1` | 390, 1366 | light, dark |
-| Tasks | `/tasks` | 390, 1366 | light, dark |
-| Kanban | `/kanban` | 390, 1366 | light, dark |
-| Project board | `/projects/project-1/kanban` | 390, 1366 | light, dark |
-| Add task | `/new/task` | 390, 1366 | light, dark |
-| Task detail | `/tasks/task-1` | 390, 1366 | light, dark |
-| Work items | `/items` | 390, 1366 | light, dark |
-| Add work item | `/new/work-item` | 390, 1366 | light, dark |
-| Work item detail | `/items/item-1` | 390, 1366 | light, dark |
-| Meetings | `/meetings` | 390, 1366 | light, dark |
-| Add meeting | `/new/meeting` | 390, 1366 | light, dark |
-| Meeting detail | `/meetings/meeting-1` | 390, 1366 | light, dark |
-| Import transcript | `/engagements/engagement-1/transcripts/import` | 390, 1366 | light, dark |
-| Attach transcript | `/meetings/meeting-1/transcripts/import` | 390, 1366 | light, dark |
-| Transcript passages | `/meetings/:id/transcripts/:transcriptId/sources/:sourceId/passages` | 390, 1366 | light, dark |
-| Time | `/time` | 390, 1366 | light, dark |
-| Log time | `/new/time-entry` | 390, 1366 | light, dark |
-| Review time entry | `/time/time-1` | 390, 1366 | light, dark |
-| Time settings | `/time/settings` | 390, 1366 | light, dark |
-| Invoice memo | `/time/invoice-memo` | 390, 1366 | light, dark |
-| Archived | `/archived` | 390, 1366 | light, dark |
+| Screen                       | Path                                                                 | Widths    | Themes      |
+| ---------------------------- | -------------------------------------------------------------------- | --------- | ----------- |
+| Home                         | `/`                                                                  | 390, 1366 | light, dark |
+| Search                       | `/search`                                                            | 390, 1366 | light, dark |
+| Search results               | `/search?q=quokka`                                                   | 390, 1366 | light, dark |
+| Due                          | `/due`                                                               | 390, 1366 | light, dark |
+| Filtered Due                 | `/due?owner=Sam&client=client-1`                                     | 390, 1366 | light, dark |
+| Clients                      | `/clients`                                                           | 390, 1366 | light, dark |
+| Add client                   | `/clients/new`                                                       | 390, 1366 | light, dark |
+| Client detail                | `/clients/client-1`                                                  | 390, 1366 | light, dark |
+| Edit client                  | `/clients/client-1/edit`                                             | 390, 1366 | light, dark |
+| Add engagement               | `/clients/client-1/engagements/new`                                  | 390, 1366 | light, dark |
+| Engagement detail            | `/engagements/engagement-1`                                          | 390, 1366 | light, dark |
+| Edit engagement              | `/engagements/engagement-1/edit`                                     | 390, 1366 | light, dark |
+| Add project                  | `/engagements/engagement-1/projects/new`                             | 390, 1366 | light, dark |
+| Project detail               | `/projects/project-1`                                                | 390, 1366 | light, dark |
+| Edit project                 | `/projects/project-1/edit`                                           | 390, 1366 | light, dark |
+| Tasks                        | `/tasks`                                                             | 390, 1366 | light, dark |
+| Kanban                       | `/kanban`                                                            | 390, 1366 | light, dark |
+| Client board                 | `/clients/client-1/kanban`                                           | 390, 1366 | light, dark |
+| Engagement board             | `/engagements/engagement-1/kanban`                                   | 390, 1366 | light, dark |
+| Project board                | `/projects/project-1/kanban`                                         | 390, 1366 | light, dark |
+| Add task                     | `/new/task`                                                          | 390, 1366 | light, dark |
+| Engagement task form         | `/engagements/engagement-1/tasks/new`                                | 390, 1366 | light, dark |
+| Project task form            | `/projects/project-1/tasks/new`                                      | 390, 1366 | light, dark |
+| Task detail and dated notes  | `/tasks/task-1`                                                      | 390, 1366 | light, dark |
+| Edit task                    | `/tasks/task-1/edit`                                                 | 390, 1366 | light, dark |
+| Work items                   | `/items`                                                             | 390, 1366 | light, dark |
+| Add work item                | `/new/work-item`                                                     | 390, 1366 | light, dark |
+| Engagement work-item form    | `/engagements/engagement-1/items/new`                                | 390, 1366 | light, dark |
+| Project work-item form       | `/projects/project-1/items/new`                                      | 390, 1366 | light, dark |
+| Work item detail             | `/items/item-1`                                                      | 390, 1366 | light, dark |
+| Edit work item               | `/items/item-1/edit`                                                 | 390, 1366 | light, dark |
+| Meetings                     | `/meetings`                                                          | 390, 1366 | light, dark |
+| Add meeting                  | `/new/meeting`                                                       | 390, 1366 | light, dark |
+| Engagement meeting form      | `/engagements/engagement-1/meetings/new`                             | 390, 1366 | light, dark |
+| Project meeting form         | `/projects/project-1/meetings/new`                                   | 390, 1366 | light, dark |
+| Meeting detail and sources   | `/meetings/meeting-1`                                                | 390, 1366 | light, dark |
+| Edit meeting                 | `/meetings/meeting-1/edit`                                           | 390, 1366 | light, dark |
+| Import engagement transcript | `/engagements/engagement-1/transcripts/import`                       | 390, 1366 | light, dark |
+| Import project transcript    | `/projects/project-1/transcripts/import`                             | 390, 1366 | light, dark |
+| Attach transcript            | `/meetings/meeting-1/transcripts/import`                             | 390, 1366 | light, dark |
+| Transcript passages          | `/meetings/:id/transcripts/:transcriptId/sources/:sourceId/passages` | 390, 1366 | light, dark |
+| Time                         | `/time`                                                              | 390, 1366 | light, dark |
+| Log time                     | `/new/time-entry`                                                    | 390, 1366 | light, dark |
+| Review time entry            | `/time/time-1`                                                       | 390, 1366 | light, dark |
+| Time settings                | `/time/settings`                                                     | 390, 1366 | light, dark |
+| Invoice memo                 | `/time/invoice-memo`                                                 | 390, 1366 | light, dark |
+| Archived                     | `/archived`                                                          | 390, 1366 | light, dark |
 
 ## Boundary paths
 
@@ -82,26 +113,34 @@
 
 The safety floor (stored data lost or corrupted, or data exposed to someone the product doesn't allow, through a reachable path) blocks; security requirements and architecture boundaries hold.
 
-- Keep client data, transcripts, credentials and business records out of the repository. Use synthetic review data.
-- Preserve exclusive workspace ownership, committed data across restart, recovery from failed saves and refusal of invalid stored data without overwriting it.
-- Retain loopback-only HTTP access, matching Host and Origin checks, bounded request bodies, escaped output and the closed operations catalogue.
+- Every owner-approved core workflow must complete its mandatory steps and produce its stated business outcome. A failure of an approved outcome blocks beta.
+- Keep client data, transcripts, credentials, business records and application review screenshots out of the repository. Use synthetic review data.
+- Preserve exclusive ownership of the canonical workspace directory, serialized mutations and compatibility with supported legacy documents. Interrupted saves must leave a complete recoverable transaction. Invalid stored data must prevent startup without being overwritten.
+- Preserve record identity, parent relationships and effective archive visibility. Refused mutations must leave committed records and activity unchanged. Reads must not create activity.
+- Retain loopback-only HTTP access, matching Host and Origin checks, method and content-type restrictions, bounded request bodies, response security headers and escaped output.
+- Keep the MCP bridge on its fixed loopback destination with protocol-only stdout and no workspace ownership. Preserve the closed operation schemas, reject undeclared arguments and enforce validation in the web application.
+- Preserve engagement-scoped transcript reuse, immutable originals, source verification before metadata commits and stable passage destinations. Reject malformed and oversized submissions without publishing incomplete records.
+- Preserve recorded rates, rounding rules and calculated charges across changes to client and engagement pricing. Keep timer replacement atomic, exclude paused time, retain recoverable sessions after refused stops and enforce the documented duration and rate limits.
+- Invoice previews must leave the ledger unchanged. Refuse stale reviews and invalid batches without partial billing. Protect invoiced entries from editing until their invoice number is cleared.
 - Keep storage independent of pages and HTTP, the model dependency-free, direct filesystem access confined to its designated modules, and document parsers behind their adapters.
 - At 390 and 1366 pixels in light and dark themes, every core screen can be read and used, including by keyboard: no text or control is hidden, cut off, unreadable or impossible to reach. Other visual flaws are recorded and don't block the release.
+- Review populated, empty, validation-error and recovery states where applicable. Exercise navigation, create and edit submissions, board moves, archive confirmations, disclosures, task notes, timer controls and billing dialogs. Follow generated transcript links using the synthetic workspace's encoded record IDs.
+- Compare Home, client detail and Kanban component by component with the approved design references. Record design differences for production review. Design differences block only at production. Exact colour values, pixel dimensions and spacing may vary within the documented standard.
 - Pass the pull-request CI matrix on Ubuntu with Node 22 and 24, including dependency verification, the full test suite with Chromium, build and typecheck.
 
 ## Deferred
 
 - Static design previews and illustrative controls under `design/` remain review references. The running application supplies the actual routes and behaviour.
-- The README excludes deletion, archiving, restoration, generic editing, raw HTTP and document-upload tools from the MCP catalogue. Word and PDF imports remain web operations.
-- Task-note editing and deletion are outside the documented note operations.
+- Pixel-for-pixel reproduction of the mockups is unnecessary under `docs/UI_STANDARD.md`. Conformance to the documented component treatments is deferred to production.
+- The README excludes deletion, archiving, restoration, raw HTTP and document-upload tools from the MCP catalogue. Word and PDF imports remain web operations.
+- Assistant edits remain limited to the documented operations and their permitted fields. Moving records between parents, changing archive flags, rewriting attachments and changing invoiced entries through those operations are outside the documented contract.
+- Task-note editing and deletion are outside the documented note operations. Adding and reading dated notes on the web and through the assistant are proposed for beta.
 - No further release deferrals are established by the repository.
 
 ## Questions for the owner
 
-1. Which proposed workflows W1–W16 should be kept, edited or removed from the core release contract?
-2. Does the MVP stage adopted in `docs/UI_STANDARD.md` remain the intended release target for the current application?
-3. Which proposed screens should be core, and which synthetic workspace should supply their record IDs, transcript passages and populated billing states?
-4. The README describes a task-note log on the web task page, and `design/goal-855/` illustrates it. The implementation and tests establish the stored log and assistant operations, but no corresponding web note controls were found. Is the web log required for this release?
-5. Is an end-to-end Claude Desktop connection over SSH required for acceptance, or is the repository's local MCP stdio integration coverage sufficient?
-6. Which proposed workflows require deliberate break patches before approval? No repository patch files were found.
-7. Are there additional release requirements or deferrals in approved product specification `product-443aeadff55e`, revision 2, whose full text is absent from the checkout?
+1. Which proposed workflows W1–W26 should be kept, edited or removed from the core beta release contract?
+2. Which proposed screens should be core, and which synthetic workspace should supply their record IDs, transcript passages and populated billing states?
+3. Is an end-to-end Claude Desktop connection over SSH required for acceptance, or is the repository's local MCP stdio integration coverage sufficient?
+4. Which proposed workflows require deliberate break patches before approval? No repository patch files were found.
+5. Are there additional release requirements or deferrals in approved product specification `product-443aeadff55e`, revision 2, whose full text is absent from the checkout?
