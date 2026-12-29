@@ -30,6 +30,7 @@ import type { InvoicePreviewContext, TimePageContext } from "./time-routes.ts";
 import type { Snapshot } from "./store.ts";
 import { icon } from "./ui-icons.ts";
 import { requireRateCents } from "./model.ts";
+import type { ValidationDiagnostic } from "./model.ts";
 
 /** The typed input every invoice panel accepts. */
 export interface InvoicePanelInput {
@@ -44,6 +45,13 @@ export interface InvoicePanelInput {
   readonly summary?: string;
   /** A unique instance prefix keeping ids and popover targets distinct. */
   readonly prefix: string;
+  /**
+   * The structured refusal this correction came from, when the boundary knows
+   * it. The prefix-less presentation reads it to suppress only the setup
+   * problem the prerequisite already states, leaving independent problems and
+   * summaries visible.
+   */
+  readonly diagnostic?: ValidationDiagnostic;
 }
 
 /** One rendered control's id, unique per instance prefix. */
@@ -234,36 +242,50 @@ export function renderInvoicePeriodForm(input: InvoicePanelInput): string {
   );
 }
 
-/** True when a refusal sentence names the absent workspace invoice prefix. */
-function namesMissingPrefix(message: string): boolean {
-  return (
-    /invoice_prefix/i.test(message) ||
-    /no invoice prefix/i.test(message) ||
-    /\bprefix\b[^.]*\b(?:not set|missing|unset|required)\b/i.test(message)
+/** The setup control a refusal names when it is the suffix or the absent prefix. */
+type SetupField = "suffix" | "invoice_prefix";
+
+/**
+ * The setup control a structured refusal identifies: the suffix or the absent
+ * workspace prefix, and nothing else. An untagged refusal or a diagnostic for
+ * another control names no setup problem.
+ */
+function setupFieldOf(diagnostic: ValidationDiagnostic | undefined): SetupField | undefined {
+  if (diagnostic === undefined || diagnostic.kind !== "record_field") return undefined;
+  return diagnostic.field === "suffix" || diagnostic.field === "invoice_prefix"
+    ? diagnostic.field
+    : undefined;
+}
+
+/**
+ * The corrections a prefix-less refresh presents: the control setup already
+ * explains goes, because the prerequisite states that one problem once, while
+ * every unrelated date error and stale-review reason stays. A structured
+ * refusal suppresses the setup control's own correction; an untagged direct
+ * fixture keeps its explicit suffix association, so only that control's error
+ * is folded into the prerequisite.
+ */
+function setupErrors(input: InvoicePanelInput): readonly FieldError[] {
+  const setup = setupFieldOf(input.diagnostic) ?? "suffix";
+  return (input.errors ?? []).filter(
+    (error) => error.field !== "suffix" && error.field !== setup,
   );
 }
 
 /**
- * The presented corrections of a prefix-less refresh: the suffix refusal and
- * the missing-prefix summary sentence go, because the prerequisite states the
- * setup once, while every unrelated date error and stale-review reason stays.
+ * The summary of a prefix-less refresh: absent when the refusal is the setup
+ * problem the prerequisite already explains — its structured diagnostic names
+ * the setup control, or its sentence is the one the suppressed correction
+ * carried — and present for every independent summary.
  */
-function setupErrors(input: InvoicePanelInput): readonly FieldError[] {
-  return (input.errors ?? []).filter(
-    (error) => error.field !== "suffix" && !namesSetupReason(error.message),
-  );
-}
-
-/** The presented summary of a prefix-less refresh, absent when it was only the setup reason. */
 function setupSummary(input: InvoicePanelInput): string | undefined {
   const original = input.summary;
-  if (original === undefined || namesSetupReason(original)) return undefined;
-  return original;
-}
-
-/** True when a refusal sentence is the suffix or missing-prefix reason setup already states. */
-function namesSetupReason(message: string): boolean {
-  return namesMissingPrefix(message) || /\binvoice suffix\b/i.test(message);
+  if (original === undefined) return undefined;
+  if (setupFieldOf(input.diagnostic) !== undefined) return undefined;
+  const folded = (input.errors ?? []).some(
+    (error) => error.field === "suffix" && error.message === original,
+  );
+  return folded ? undefined : original;
 }
 
 /** The ordered client subtotals of one preview, each named and priced. */

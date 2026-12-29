@@ -28,6 +28,7 @@ import {
   parseTask,
   parseWorkItem,
   PersistenceError,
+  recordFieldDiagnostic,
   requireDate,
   requireRateCents,
   timerFieldDiagnostic,
@@ -35,6 +36,7 @@ import {
   ValidationError,
   type PlacementSelector,
   type RecordFamily,
+  type RecordFieldContext,
   type Client,
   type Engagement,
   type EngagementStatus,
@@ -99,6 +101,7 @@ import {
 import {
   INVOICE_REVIEW_CHANGED,
   selectInvoicePreview,
+  tagInvoiceReview,
   type InvoiceStampReview,
 } from "./invoice-memo.ts";
 import {
@@ -380,6 +383,15 @@ const DEFAULT_TIME_SETTINGS: TimeSettings = {
  * and are validated as a pair through the shared `rateBounds`; without the
  * copy's effective fallback endpoints.
  */
+/**
+ * The structured context of one workspace settings control. The shared
+ * diagnostic union has no separate settings family, so the settings controls
+ * keep the existing time-entry family beside their own exact field keys.
+ */
+function settingsContext(field: string): RecordFieldContext {
+  return { family: "time entry", field };
+}
+
 export function validateTimeSettings(value: unknown): TimeSettings {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new ValidationError("settings must be an object");
@@ -392,30 +404,48 @@ export function validateTimeSettings(value: unknown): TimeSettings {
   }
   for (const key of REQUIRED_SETTINGS_KEYS) {
     if (!Object.prototype.hasOwnProperty.call(record, key)) {
-      throw new ValidationError(`settings is missing field ${JSON.stringify(key)}`);
+      throw new ValidationError(
+        `settings is missing field ${JSON.stringify(key)}`,
+        recordFieldDiagnostic(settingsContext(key), "required"),
+      );
     }
   }
   const weekly = record.weekly_target_hours;
   if (typeof weekly !== "number" || !Number.isFinite(weekly) || weekly < 1) {
-    throw new ValidationError("weekly_target_hours must be a finite number of at least 1");
+    throw new ValidationError(
+      "weekly_target_hours must be a finite number of at least 1",
+      recordFieldDiagnostic(settingsContext("weekly_target_hours"), "invalid_field"),
+    );
   }
   const idle = record.idle_prompt_minutes;
   if (typeof idle !== "number" || !Number.isSafeInteger(idle) || idle <= 0) {
-    throw new ValidationError("idle_prompt_minutes must be a positive whole number");
+    throw new ValidationError(
+      "idle_prompt_minutes must be a positive whole number",
+      recordFieldDiagnostic(settingsContext("idle_prompt_minutes"), "invalid_field"),
+    );
   }
   const prefix = record.invoice_prefix;
   if (typeof prefix !== "string") {
-    throw new ValidationError("invoice_prefix must be a string");
+    throw new ValidationError(
+      "invoice_prefix must be a string",
+      recordFieldDiagnostic(settingsContext("invoice_prefix"), "invalid_field"),
+    );
   }
   if (/[\r\n\u2028\u2029]/.test(prefix)) {
-    throw new ValidationError("invoice_prefix must be single-line text");
+    throw new ValidationError(
+      "invoice_prefix must be single-line text",
+      recordFieldDiagnostic(settingsContext("invoice_prefix"), "multiline_description"),
+    );
   }
   const limits: { lowest_hourly_rate?: number; highest_hourly_rate?: number } = {};
   for (const key of RATE_LIMIT_KEYS) {
     if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
     const supplied = record[key];
     if (typeof supplied !== "number") {
-      throw new ValidationError(`${key} must be a number`);
+      throw new ValidationError(
+        `${key} must be a number`,
+        recordFieldDiagnostic(settingsContext(key), "invalid_field"),
+      );
     }
     limits[key] = supplied;
   }
@@ -2555,7 +2585,7 @@ function requireReviewedSelection(
       to: reviewed.to,
     });
   } catch {
-    throw new ValidationError(INVOICE_REVIEW_CHANGED);
+    throw tagInvoiceReview(new ValidationError(INVOICE_REVIEW_CHANGED));
   }
   const sameIds =
     preview.timeEntryIds.length === ids.length &&
@@ -2565,7 +2595,7 @@ function requireReviewedSelection(
     preview.memo !== reviewed.memo ||
     !sameIds
   ) {
-    throw new ValidationError(INVOICE_REVIEW_CHANGED);
+    throw tagInvoiceReview(new ValidationError(INVOICE_REVIEW_CHANGED));
   }
 }
 

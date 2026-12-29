@@ -27,7 +27,7 @@ import {
   MissingRecordError,
   type ValidationDiagnostic,
 } from "./model.ts";
-import { INVOICE_REVIEW_CHANGED } from "./invoice-memo.ts";
+import { isReviewedSelectionChanged } from "./invoice-memo.ts";
 import { isEffectivelyArchived } from "./archive.ts";
 import {
   defaultInvoicePeriod,
@@ -991,7 +991,7 @@ function refusedInvoiceGuidance(
   if (invoicePrefixOf(snapshot) === "") return setupReviewState();
   const fields = error.fieldErrors.map((fieldError) => fieldError.field);
   if (matched.pattern === "/time/invoice-memo/mark") {
-    if (error.message === INVOICE_REVIEW_CHANGED) {
+    if (isReviewedSelectionChanged(error)) {
       return {
         kind: "unreviewed",
         memoGuidance: "Time entries changed since this preview. Update the preview to build the memo from the current entries.",
@@ -1043,6 +1043,7 @@ function correctedInvoiceForm(
     values: error.values,
     errors: error.fieldErrors,
     summary: error.message,
+    ...(error.diagnostic === undefined ? {} : { diagnostic: error.diagnostic }),
   };
   const period = renderInvoicePeriodForm(input);
   const defaults = defaultInvoicePeriod(snapshot, now);
