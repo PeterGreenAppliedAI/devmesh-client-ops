@@ -418,6 +418,51 @@ describe("operations: patch_meeting directly", () => {
 });
 
 describe("operations: patch_work_item and patch_meeting project selection and visibility", () => {
+  it("refuses an archived project selection, then applies a corrected one from the original link", async () => {
+    await withStoreClock(async (started) => {
+      await seed(started.store);
+      await started.store.setArchived("project", "project-3", true);
+      const documentBefore = committed(started);
+      const activityBefore = activityCount(started);
+      await assert.rejects(
+        patchWorkItemOperation(started.store, { itemId: "item-1", projectId: "project-3" }),
+        /No project with id "project-3"/,
+      );
+      assert.equal(committed(started), documentBefore, "the refusal keeps the committed bytes");
+      assert.equal(activityCount(started), activityBefore, "the refusal records no activity");
+      assert.equal(itemRecord(started)["projectId"], "project-1", "the link stays as stored");
+
+      const corrected = await patchWorkItemOperation(started.store, { itemId: "item-1", projectId: "project-4" });
+      assert.deepEqual(corrected.changes, { projectId: { old: "project-1", new: "project-4" } });
+      assert.equal(itemRecord(started)["projectId"], "project-4");
+    });
+  });
+
+  it("D2: applies both project-only patches behind a queued project restoration in the same turn", async () => {
+    await withStoreClock(async (started) => {
+      await seed(started.store);
+      await started.store.setArchived("project", "project-3", true);
+      const restore = started.store.setArchived("project", "project-3", false);
+      const itemPatch = runOperation(started.store, () => new Date(2026, 11, 20, 12), bytes("patch_work_item", {
+        itemId: "item-1",
+        projectId: "project-3",
+      }));
+      const meetingPatch = runOperation(started.store, () => new Date(2026, 11, 20, 12), bytes("patch_meeting", {
+        meetingId: "meeting-1",
+        projectId: "project-3",
+      }));
+      const [, itemReply, meetingReply] = await Promise.all([restore, settle(itemPatch), settle(meetingPatch)]);
+      assert.equal(itemReply.status, 200, itemReply.body);
+      assert.equal(meetingReply.status, 200, meetingReply.body);
+      const itemResult = obj(obj(JSON.parse(itemReply.body))["result"]);
+      assert.deepEqual(itemResult["changes"], { projectId: { old: "project-1", new: "project-3" } });
+      const meetingResult = obj(obj(JSON.parse(meetingReply.body))["result"]);
+      assert.deepEqual(meetingResult["changes"], { projectId: { old: "project-1", new: "project-3" } });
+      assert.equal(itemRecord(started)["projectId"], "project-3");
+      assert.equal(meetingRecord(started)["projectId"], "project-3");
+    });
+  });
+
   it("clears, assigns and reassigns a project link within the same engagement", async () => {
     await withStoreClock(async (started) => {
       await seed(started.store);
@@ -909,6 +954,89 @@ describe("operations: patch_work_item and patch_meeting through POST /api/ops", 
         assert.equal(failed.status, 500);
         assert.deepEqual(JSON.parse(failed.body), { error: "An unexpected error occurred." });
         assert.equal(failed.body.includes("/tmp/secret"), false);
+      }
+    });
+  });
+});
+
+describe("operations: each patch and rate handler reads one snapshot only after its single queued update", () => {
+  const UPDATE_METHODS = ["updateTask", "updateItem", "updateMeeting", "updateClient", "updateEngagement"] as const;
+
+  it("dispatches one update before one projection read, and neither on a pre-queue refusal", async () => {
+    await withStoreClock(async (started) => {
+      await seed(started.store);
+      await started.store.createTask({
+        clientId: "client-1",
+        engagementId: "engagement-1",
+        projectId: "project-1",
+        title: "Prepare outline",
+      });
+      const events: string[] = [];
+      const real = started.store;
+      // Forwarded methods are bound to the real store, so the store's own
+      // internal callback snapshot bypasses this proxy and is never counted.
+      const tracked = new Proxy(real, {
+        get(target, prop, receiver) {
+          if (prop === "snapshot") {
+            return () => {
+              events.push("snapshot");
+              return target.snapshot();
+            };
+          }
+          if (typeof prop === "string" && (UPDATE_METHODS as readonly string[]).includes(prop)) {
+            return (...args: unknown[]) => {
+              events.push(`update:${prop}`);
+              const method = (target as unknown as Record<string, (...a: unknown[]) => unknown>)[prop];
+              return method.apply(target, args);
+            };
+          }
+          const value = Reflect.get(target, prop, receiver) as unknown;
+          return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+        },
+      }) as Store;
+
+      const successful: [string, Record<string, unknown>, string][] = [
+        ["patch_task", { taskId: "task-1", title: "Revised" }, "updateTask"],
+        ["patch_work_item", { itemId: "item-1", title: "Revised" }, "updateItem"],
+        ["patch_meeting", { meetingId: "meeting-1", notes: "Revised" }, "updateMeeting"],
+        ["set_client_rate", { clientId: "client-1", hourlyRate: 100 }, "updateClient"],
+        ["set_engagement_rate", { engagementId: "engagement-1", hourlyRate: 120 }, "updateEngagement"],
+      ];
+      for (const [operation, args, method] of successful) {
+        events.length = 0;
+        const reply = await settle(runOperation(tracked, () => new Date(2026, 11, 20, 12), bytes(operation, args)));
+        assert.equal(reply.status, 200, `${operation}: ${reply.body}`);
+        assert.deepEqual(events, [`update:${method}`, "snapshot"], `${operation} queues one update then projects once`);
+      }
+
+      const empty: [string, Record<string, unknown>][] = [
+        ["patch_task", { taskId: "task-1" }],
+        ["patch_work_item", { itemId: "item-1" }],
+        ["patch_meeting", { meetingId: "meeting-1" }],
+        ["set_client_rate", { clientId: "client-1" }],
+        ["set_engagement_rate", { engagementId: "engagement-1" }],
+        ["set_client_rate", { clientId: "client-1", hourlyRate: 50, clearRate: true }],
+        ["set_engagement_rate", { engagementId: "engagement-1", hourlyRate: 50, clearRate: true }],
+      ];
+      for (const [operation, args] of empty) {
+        events.length = 0;
+        const reply = await settle(runOperation(tracked, () => new Date(2026, 11, 20, 12), bytes(operation, args)));
+        assert.equal(reply.status, 400, `${operation} ${JSON.stringify(args)}: ${reply.body}`);
+        assert.deepEqual(events, [], `${operation} ${JSON.stringify(args)} neither queues nor reads a snapshot`);
+      }
+
+      const missing: [string, Record<string, unknown>, string][] = [
+        ["patch_task", { taskId: "task-99", title: "T" }, "updateTask"],
+        ["patch_work_item", { itemId: "item-99", title: "T" }, "updateItem"],
+        ["patch_meeting", { meetingId: "meeting-99", notes: "T" }, "updateMeeting"],
+        ["set_client_rate", { clientId: "client-99", hourlyRate: 50 }, "updateClient"],
+        ["set_engagement_rate", { engagementId: "engagement-99", hourlyRate: 50 }, "updateEngagement"],
+      ];
+      for (const [operation, args, method] of missing) {
+        events.length = 0;
+        const reply = await settle(runOperation(tracked, () => new Date(2026, 11, 20, 12), bytes(operation, args)));
+        assert.equal(reply.status, 404, `${operation}: ${reply.body}`);
+        assert.deepEqual(events, [`update:${method}`], `${operation} refuses inside the queue with no projection read`);
       }
     });
   });

@@ -193,6 +193,28 @@ describe("store: the queued beforeEdit callback", () => {
 });
 
 describe("operations: patch_task directly", () => {
+  it("D1: edits the restored task when the restoration and the patch are queued in the same turn", async () => {
+    await withStoreClock(async (started) => {
+      await seed(started.store);
+      await started.store.setArchived("task", "task-1", true);
+      const restore = started.store.setArchived("task", "task-1", false);
+      const patch = runOperation(started.store, () => new Date(2026, 11, 20, 12), bytes("patch_task", {
+        taskId: "task-1",
+        title: "Revised outline",
+      }));
+      const [, reply] = await Promise.all([restore, settle(patch)]);
+      assert.equal(reply.status, 200, reply.body);
+      const result = obj(obj(JSON.parse(reply.body))["result"]);
+      assert.deepEqual(result["changes"], { title: { old: "Prepare outline", new: "Revised outline" } });
+      assert.equal(taskRecord(started)["title"], "Revised outline");
+
+      const activityBefore = started.store.snapshot().activity?.length ?? 0;
+      const repeated = await patchTaskOperation(started.store, { taskId: "task-1", title: "Revised outline" });
+      assert.deepEqual(repeated.changes, {}, "a repeated title reports no change");
+      assert.equal(started.store.snapshot().activity?.length ?? 0, activityBefore, "a no-op records no activity");
+    });
+  });
+
   it("edits only the due date, keeping a dated note and every other field untouched", async () => {
     await withStoreClock(async (started) => {
       await seed(started.store);
@@ -788,6 +810,41 @@ describe("operations: patch_task through POST /api/ops", () => {
         assert.equal(scalar.allowBlank, true, `${key} allows a blank value`);
         assert.equal(scalar.choices, undefined, `${key} leaves choices to the store`);
       }
+    });
+  });
+});
+
+describe("operations: D4 queued client archival hides records from the following writes", () => {
+  it("refuses both later writes, keeps their records and records one archive event", async () => {
+    await withStoreClock(async (started) => {
+      await seed(started.store);
+      const rateBefore = started.store.snapshot().engagements.find((entry) => entry.id === "engagement-1")?.hourlyRate;
+      const activityBefore = started.store.snapshot().activity?.length ?? 0;
+      const archive = started.store.setArchived("client", "client-1", true);
+      const taskPatch = runOperation(started.store, () => new Date(2026, 11, 20, 12), bytes("patch_task", {
+        taskId: "task-1",
+        title: "Revised outline",
+      }));
+      const rateSet = runOperation(started.store, () => new Date(2026, 11, 20, 12), bytes("set_engagement_rate", {
+        engagementId: "engagement-1",
+        hourlyRate: 120,
+      }));
+      const [, taskReply, rateReply] = await Promise.all([archive, settle(taskPatch), settle(rateSet)]);
+      assert.equal(taskReply.status, 404, taskReply.body);
+      assert.deepEqual(JSON.parse(taskReply.body), { error: "Unknown task task-1." });
+      assert.equal(rateReply.status, 404, rateReply.body);
+      assert.deepEqual(JSON.parse(rateReply.body), { error: "Unknown engagement engagement-1." });
+      assert.equal(taskRecord(started)["title"], "Prepare outline");
+      assert.equal(
+        started.store.snapshot().engagements.find((entry) => entry.id === "engagement-1")?.hourlyRate,
+        rateBefore,
+      );
+      const activity = started.store.snapshot().activity ?? [];
+      assert.equal(activity.length, activityBefore + 1, "only the archive event is recorded");
+      const last = activity[activity.length - 1];
+      assert.equal(last?.action, "archive");
+      assert.equal(last?.targetKind, "client");
+      assert.equal(last?.targetId, "client-1");
     });
   });
 });

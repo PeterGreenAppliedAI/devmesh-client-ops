@@ -199,6 +199,34 @@ describe("store: the queued beforeEdit callback on updateClient and updateEngage
 });
 
 describe("operations: set_client_rate directly", () => {
+  it("D3: sets both own rates when the client restoration is queued in the same turn", async () => {
+    await withStoreClock(async (started) => {
+      await seed(started.store);
+      await started.store.setArchived("client", "client-1", true);
+      const plain = started.store.setArchived("client", "client-1", false);
+      const clientRate = runOperation(started.store, () => new Date(2026, 11, 20, 12), bytes("set_client_rate", {
+        clientId: "client-1",
+        hourlyRate: 100,
+      }));
+      const engagementRate = runOperation(started.store, () => new Date(2026, 11, 20, 12), bytes("set_engagement_rate", {
+        engagementId: "engagement-1",
+        hourlyRate: 120,
+      }));
+      const [, clientReply, engagementReply] = await Promise.all([plain, settle(clientRate), settle(engagementRate)]);
+      assert.equal(clientReply.status, 200, clientReply.body);
+      assert.equal(engagementReply.status, 200, engagementReply.body);
+      const clientResult = obj(obj(JSON.parse(clientReply.body))["result"]);
+      assert.deepEqual(clientResult["changes"], { hourlyRate: { old: null, new: 100 } });
+      const engagementResult = obj(obj(JSON.parse(engagementReply.body))["result"]);
+      assert.deepEqual(engagementResult["changes"], { hourlyRate: { old: null, new: 120 } });
+      const engagement = obj(engagementResult["engagement"]);
+      assert.equal(engagement["applicableRate"], 120);
+      assert.equal(engagement["rateSource"], "engagement");
+      assert.equal(clientRecord(started.store).hourlyRate, 100);
+      assert.equal(engagementRecord(started.store).hourlyRate, 120);
+    });
+  });
+
   it("sets, changes, repeats and clears the own rate, preserving the profile and reporting only stored changes", async () => {
     await withStoreClock(async (started) => {
       await seed(started.store);
