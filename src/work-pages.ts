@@ -14,7 +14,7 @@ import { icon, priorityGlyph, taskGlyph, type IconName } from "./ui-icons.ts";
 import {
   escapeHtml,
   actionLink,
-  fieldErrorsFor,
+  recordFormFieldErrors,
   link,
   FormError,
   redirect,
@@ -53,6 +53,7 @@ import {
   TASK_PRIORITIES,
   TASK_STATUSES,
   ValidationError,
+  type RecordFamily,
   type TaskStatus,
 } from "./model.ts";
 import type {
@@ -1419,7 +1420,7 @@ function formFailure(
   fields: readonly FieldSpec[],
   action: string,
   record: ArchiveRecord | undefined,
-  selected: string | undefined,
+  submittedProjectId: string | undefined,
   snapshot: Snapshot | undefined,
   recordFamily: ArchiveFamily | null,
   notice: string,
@@ -1442,29 +1443,28 @@ function formFailure(
       filled[field.name] = omittedControlValue(field, base) ?? "";
     }
   }
-  const errors = fieldErrorsFor(error.message, filled, fields, associateSelected(selected));
+  const errors = recordFormFieldErrors(
+    error,
+    recordFormFamily(recordFamily),
+    filled,
+    fields,
+    submittedProjectId,
+  );
   // A record hidden by an archive keeps its page marked after a refused save;
   // a creation form under an archived scope carries the parent's notice.
   const archive =
     record === undefined || snapshot === undefined || recordFamily === null
       ? ""
       : archiveNoticeFor(snapshot, record, recordFamily);
-  const failure = new FormError(error.message, filled, errors, fields, action).withNotice(archive + notice);
+  const failure = new FormError(error.message, filled, errors, fields, action, error.diagnostic).withNotice(
+    archive + notice,
+  );
   return failure.withPresentation(presentation);
 }
 
-/**
- * The project control a refusal may be associated with on either work form
- * path: the project select by its field identity, with the value the
- * submission gave it, when it gave one. `fieldErrorsFor` then associates the
- * refusal with that select only if the message quotes exactly that value and
- * names no hidden link, so an unknown project (on a create or an edit) points
- * at the select while a parent-chain or identity refusal stays in the summary
- * alone.
- */
-function associateSelected(selected: string | undefined): { field: string; value: string } | undefined {
-  if (selected === undefined || selected === "") return undefined;
-  return { field: "projectId", value: selected };
+/** The model record family of one work route family. */
+function recordFormFamily(family: ArchiveFamily | null): RecordFamily {
+  return family === "items" ? "work item" : "task";
 }
 
 /** A record id from a path that names no record: a missing record. */
@@ -1628,13 +1628,31 @@ export function workRoutes(
       Object.hasOwn(form, "engagementId") &&
       form["engagementId"] !== scope.engagement.id
     ) {
+      const submitted = form["engagementId"];
       return new ValidationError(
-        `Submitted engagementId ${JSON.stringify(form["engagementId"])} is not the parent engagement of this form`,
+        `Submitted engagementId ${JSON.stringify(submitted)} is not the parent engagement of this form`,
+        {
+          kind: "placement",
+          reason: "conflicting_parents",
+          selector: "engagementId",
+          family: "engagement",
+          id: submitted,
+          links: [submitted, scope.engagement.id],
+        },
       );
     }
     if (Object.hasOwn(form, "clientId") && form["clientId"] !== scope.client.id) {
+      const submitted = form["clientId"];
       return new ValidationError(
-        `Submitted clientId ${JSON.stringify(form["clientId"])} is not the client of this engagement`,
+        `Submitted clientId ${JSON.stringify(submitted)} is not the client of this engagement`,
+        {
+          kind: "placement",
+          reason: "conflicting_parents",
+          selector: "clientId",
+          family: "client",
+          id: submitted,
+          links: [submitted, scope.client.id],
+        },
       );
     }
     return null;
@@ -1657,13 +1675,22 @@ export function workRoutes(
     snap: Snapshot,
     scope: CreateScope,
     projectId: string,
+    family: "tasks" | "items",
   ): CreateScope {
     if (projectId === "") return scope;
     const project = snap.projects.find((candidate) => candidate.id === projectId);
     if (project === undefined) {
       // The submitted project is the form's own visible choice, so the refusal
       // is associated with that control; the summary carries the same message.
-      throw new ValidationError(`projectId: ${JSON.stringify(projectId)} is not a project of this engagement`);
+      throw new ValidationError(
+        `projectId: ${JSON.stringify(projectId)} is not a project of this engagement`,
+        {
+          kind: "record_field",
+          family: family === "tasks" ? "task" : "work item",
+          field: "projectId",
+          reason: "invalid_project_id",
+        },
+      );
     }
     if (project.engagementId !== scope.engagement.id) {
       // An existing project of another engagement is not this form's choice: the
@@ -1795,7 +1822,7 @@ export function workRoutes(
       // The optional selected project is resolved inside the boundary: an
       // unknown project is a correctable error, a blank one creates
       // engagement-only work.
-      selected = withSelectedProject(snap, scope, text(request.form, "projectId"));
+      selected = withSelectedProject(snap, scope, text(request.form, "projectId"), "tasks");
       const input = {
         ...taskEdit(values, true),
         clientId: scope.client.id,
@@ -1811,7 +1838,7 @@ export function workRoutes(
         fields,
         action,
         undefined,
-        values["projectId"],
+        undefined,
         snap,
         "tasks",
         createFormNotice(snap, scope, text(request.form, "projectId"), urlProject),
@@ -1841,7 +1868,7 @@ export function workRoutes(
       // The optional selected project is resolved inside the boundary: an
       // unknown project is a correctable error, a blank one creates
       // engagement-only work.
-      selected = withSelectedProject(snap, scope, text(request.form, "projectId"));
+      selected = withSelectedProject(snap, scope, text(request.form, "projectId"), "items");
       const input = {
         ...itemEdit(values, true),
         clientId: scope.client.id,
@@ -1857,7 +1884,7 @@ export function workRoutes(
         fields,
         action,
         undefined,
-        values["projectId"],
+        undefined,
         snap,
         "items",
         createFormNotice(snap, scope, text(request.form, "projectId"), urlProject),
@@ -1897,7 +1924,17 @@ export function workRoutes(
     const submitted = request.form["id"];
     let conflict: ValidationError | null =
       submitted !== undefined && submitted !== "" && submitted !== record.id
-        ? new ValidationError(`The submitted ${family === "tasks" ? "task" : "item"} id does not match this URL`)
+        ? new ValidationError(
+            `The submitted ${family === "tasks" ? "task" : "item"} id does not match this URL`,
+            {
+              kind: "placement",
+              reason: "link_mismatch",
+              selector: "id",
+              family: family === "tasks" ? "task" : "work item",
+              id: submitted,
+              links: [submitted, record.id],
+            },
+          )
         : null;
     if (conflict === null) {
       // The record's own parents are immutable, so a supplied client or

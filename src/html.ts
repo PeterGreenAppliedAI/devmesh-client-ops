@@ -13,7 +13,12 @@ import { createHash } from "node:crypto";
 import { TIMER_BAR_SCRIPT } from "./timer-bar.ts";
 import { TIME_EDITOR_SCRIPT } from "./time-editor-script.ts";
 import { PASSAGE_BOOKMARK_SCRIPT } from "./passage-bookmark-script.ts";
-import type { ValidationDiagnostic } from "./model.ts";
+import type {
+  MissingRecordError,
+  RecordFamily,
+  ValidationError,
+  ValidationDiagnostic,
+} from "./model.ts";
 
 const HTML_ESCAPES: Record<string, string> = {
   "&": "&amp;",
@@ -1187,6 +1192,59 @@ export function fieldErrorsForDiagnostic(
 }
 
 /**
+ * The structured conversion the task, work-item and meeting record forms share.
+ * A record-field refusal of the form's own family is delegated to
+ * `fieldErrorsForDiagnostic`, so the control it names is exactly the one the
+ * diagnostic identifies. A missing selected project is associated with the
+ * visible project select only when the refusal names the project family and its
+ * exact decoded id equals the nonempty project id the edit submitted; a blank
+ * project link keeps the store's own correction on that same select.
+ *
+ * A parent-chain conflict, a hidden identity or parent link, an unrelated
+ * refusal and an untagged refusal report nothing and stay in the summary alone.
+ */
+export function recordFormFieldErrors(
+  error: ValidationError | MissingRecordError,
+  family: RecordFamily,
+  values: Readonly<Record<string, string>>,
+  fields: readonly FieldSpec[],
+  submittedProjectId?: string,
+): readonly FieldError[] {
+  const diagnostic = error.diagnostic;
+  if (diagnostic === undefined) return [];
+  if (diagnostic.kind === "record_field") {
+    if (diagnostic.family !== family) return [];
+    return fieldErrorsForDiagnostic(diagnostic, error.message, values, fields);
+  }
+  if (
+    diagnostic.kind === "placement" &&
+    diagnostic.reason === "blank_link" &&
+    diagnostic.selector === "projectId"
+  ) {
+    return visibleProjectFieldError(error.message, values, fields);
+  }
+  if (diagnostic.kind === "missing_record" && diagnostic.family === "project") {
+    if (submittedProjectId === undefined || submittedProjectId === "") return [];
+    if (diagnostic.id === "" || diagnostic.id !== submittedProjectId) return [];
+    return visibleProjectFieldError(error.message, values, fields);
+  }
+  return [];
+}
+
+/** One problem on the visible project select, when the form draws one. */
+function visibleProjectFieldError(
+  message: string,
+  values: Readonly<Record<string, string>>,
+  fields: readonly FieldSpec[],
+): readonly FieldError[] {
+  const field = fields.find(
+    (candidate) => candidate.name === "projectId" && candidate.hidden !== true,
+  );
+  if (field === undefined) return [];
+  return [fieldErrorFor(field.name, message, values, fields)];
+}
+
+/**
  * The user's own instruction for a structured record-field refusal, derived
  * from the diagnostic and the form's own control: required text names the
  * control's label, an unoffered choice compares the diagnostic's ordered
@@ -1242,8 +1300,22 @@ function withDiagnosticDisplay(
     const field = fields.find(
       (candidate) => candidate.name === error.field && candidate.hidden !== true,
     );
-    const display = field === undefined ? undefined : diagnosticReason(diagnostic, field, recordForm);
-    return display === undefined ? { ...error } : { ...error, display };
+    if (field === undefined) return { ...error };
+    const display = diagnosticReason(diagnostic, field, recordForm);
+    if (display !== undefined) return { ...error, display };
+    // A tagged unoffered choice whose own vocabulary differs from the options
+    // the control offers is not an instruction about those choices: the
+    // existing label substitution is used, and the sentence-derived choice
+    // prompt is not inferred from wording the diagnostic has contradicted.
+    if (
+      diagnostic !== undefined &&
+      diagnostic.kind === "record_field" &&
+      diagnostic.reason === "invalid_choice" &&
+      diagnostic.field === field.name
+    ) {
+      return { ...error, display: displayMessage(error.message, fields) };
+    }
+    return { ...error };
   });
 }
 
