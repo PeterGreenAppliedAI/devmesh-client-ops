@@ -225,7 +225,8 @@ describe("placement reconciliation", () => {
         get(target, property, receiver) {
           if (property === "createTimeEntry") {
             return async (input: Parameters<Store["createTimeEntry"]>[0]) => {
-              await target.setArchived("engagement", input.engagementId, true);
+              const engagementId = input.engagementId;
+              if (engagementId !== undefined) await target.setArchived("engagement", engagementId, true);
               return target.createTimeEntry(input);
             };
           }
