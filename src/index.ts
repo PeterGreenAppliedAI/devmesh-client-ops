@@ -149,6 +149,8 @@ export interface HierarchyPathMatch {
     readonly transcriptId: string;
     readonly sourceId: string;
     readonly page?: number;
+    /** The saved passage identity of a resolver path, still undecoded. */
+    readonly resolveAnchor?: string;
   };
   /**
    * Set only for a path the Time matcher accepted: the matched Time pattern and
@@ -244,6 +246,20 @@ export function registerRoutes(
         return route === undefined ? undefined : adaptRoute(route);
       }
       if (matched.source !== undefined) {
+        // A POST to a recognized passage resolver path is that destination's
+        // own method refusal: it advertises only `Allow: GET` instead of the
+        // shell's generic pair, which the hierarchy fallback cannot supply once
+        // the source slot finds no POST route.
+        if (method === "POST" && matched.source.resolveAnchor !== undefined) {
+          return {
+            method: "POST",
+            render: () => ({
+              status: 405,
+              body: "Method not allowed.\n",
+              headers: { Allow: "GET" },
+            }),
+          };
+        }
         // The matched raw segments are already single-segment encoded ids; the
         // route decodes each exactly once, so it receives the request's own
         // spelling and refuses anything that is not the canonical encoding.
@@ -353,6 +369,7 @@ function adaptSourceRoute(
     readonly transcriptId: string;
     readonly sourceId: string;
     readonly page?: number;
+    readonly resolveAnchor?: string;
   },
 ): Route {
   return {
@@ -364,6 +381,7 @@ function adaptSourceRoute(
         transcriptId: source.transcriptId,
         sourceId: source.sourceId,
         ...(source.page === undefined ? {} : { page: source.page }),
+        ...(source.resolveAnchor === undefined ? {} : { resolveAnchor: source.resolveAnchor }),
       }),
   };
 }

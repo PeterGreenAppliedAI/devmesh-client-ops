@@ -41,7 +41,7 @@
  * handler decodes it exactly once, and a segment that is not exactly that
  * encoding is refused as a missing record.
  */
-import { escapeHtml, link, renderPage, uiLink, type Page } from "./html.ts";
+import { escapeHtml, link, redirect, renderPage, uiLink, type Page, type Redirect } from "./html.ts";
 import { layoutContextFor, type LayoutContext } from "./layout.ts";
 import { MissingRecordError } from "./model.ts";
 import type { Snapshot, Store, Transcript, TranscriptSource } from "./store.ts";
@@ -93,6 +93,12 @@ export function matchTranscriptSourcePath(
   readonly sourceId: string;
   /** The requested passages page; absent for the original and text views. */
   readonly page?: number;
+  /**
+   * The saved passage identity of a resolver path (`passages/resolve/:anchor`),
+   * still undecoded and matched by its complete canonical spelling. Absent for
+   * every other source path, including the passages pages of the reader.
+   */
+  readonly resolveAnchor?: string;
 } | null {
   const pathname = path.split("?")[0];
   // A path must start with the separator; `split` then yields an empty first
@@ -108,16 +114,27 @@ export function matchTranscriptSourcePath(
   if (!(SOURCE_VIEWS as readonly string[]).includes(last)) return null;
   const view = last as SourceView;
   let page: number | undefined;
+  let resolveAnchor: string | undefined;
   if (parts.length === 10) {
-    // Only the passages view has pages: `/.../passages/page/N`. The page number
-    // is a plain, canonical ASCII decimal with no sign, leading zero or
-    // percent-encoding, and it must fit JavaScript's safe integer range.
-    if (view !== "passages" || parts[8] !== "page") return null;
-    const rawPage = parts[9];
-    if (!/^[1-9][0-9]*$/.test(rawPage)) return null;
-    const parsed = Number(rawPage);
-    if (!Number.isSafeInteger(parsed)) return null;
-    page = parsed;
+    // Only the passages view has a tenth segment: `/.../passages/page/N` for a
+    // reader page, or `/.../passages/resolve/:anchor` for a saved passage
+    // identity. The page number is a plain, canonical ASCII decimal with no
+    // sign, leading zero or percent-encoding, and it must fit JavaScript's safe
+    // integer range; the anchor is matched by its complete canonical spelling
+    // and never percent-decoded, so any other spelling names no record.
+    if (view !== "passages") return null;
+    if (parts[8] === "page") {
+      const rawPage = parts[9];
+      if (!/^[1-9][0-9]*$/.test(rawPage)) return null;
+      const parsed = Number(rawPage);
+      if (!Number.isSafeInteger(parsed)) return null;
+      page = parsed;
+    } else if (parts[8] === "resolve") {
+      if (parsePassageAnchor(parts[9]) === null) return null;
+      resolveAnchor = parts[9];
+    } else {
+      return null;
+    }
   } else if (view === "passages") {
     page = 1;
   }
@@ -128,6 +145,7 @@ export function matchTranscriptSourcePath(
     transcriptId: parts[4],
     sourceId: parts[6],
     ...(page === undefined ? {} : { page }),
+    ...(resolveAnchor === undefined ? {} : { resolveAnchor }),
   };
 }
 
@@ -656,6 +674,25 @@ function legacyAliases(
   end: number,
 ): readonly string[] {
   return boundaries
+    .filter((boundary) => boundary.start > start && boundary.start < end)
+    .map((boundary) => boundary.anchor);
+}
+
+/**
+ * The compatibility accounting for the previously published continuation
+ * boundaries a row reaches: every legacy boundary offset after the row's own
+ * start and up to and including its end. This is the set the earlier reader
+ * measured its rows with, so under an unchanged layout the split positions stay
+ * exactly where they were published; it is never emitted, because a boundary at
+ * the row's end is already the next row's own fragment (`legacyAliases` owns
+ * what is emitted, and is always a subset of this accounting).
+ */
+function legacyAccountedAliases(
+  boundaries: readonly LegacyBoundary[],
+  start: number,
+  end: number,
+): readonly string[] {
+  return boundaries
     .filter((boundary) => boundary.start > start && boundary.start <= end)
     .map((boundary) => boundary.anchor);
 }
@@ -703,12 +740,16 @@ function buildPassageRows(
       // fragment, marked on the row that holds its text.
       let end = sourceStart + relativeEnd;
       let aliases = legacyAliases(boundaries, start, end);
+      // Measured with the previously published boundary accounting, so the row
+      // sizes — and therefore every split position — stay where the earlier
+      // reader put them; the emitted alias set is never wider than this.
+      let accounted = legacyAccountedAliases(boundaries, start, end);
       // The exact row size is the fixed markup with its actual displayed range,
       // its alias fragments and the escaped text cost, so no quotation text is
       // rendered here and nothing rendered can grow the row past its allowance.
       let bytes =
         Buffer.byteLength(
-          rowMarkup(passage, source.format, "", start, end, partIndex, anchor, linkHref, aliases),
+          rowMarkup(passage, source.format, "", start, end, partIndex, anchor, linkHref, accounted),
           "utf8",
         ) + escapedBytes;
       // The fixed measurement above should already bound the row. If a stored
@@ -725,9 +766,10 @@ function buildPassageRows(
         relativeEnd = lastStart;
         end = sourceStart + relativeEnd;
         aliases = legacyAliases(boundaries, start, end);
+        accounted = legacyAccountedAliases(boundaries, start, end);
         bytes =
           Buffer.byteLength(
-            rowMarkup(passage, source.format, "", start, end, partIndex, anchor, linkHref, aliases),
+            rowMarkup(passage, source.format, "", start, end, partIndex, anchor, linkHref, accounted),
             "utf8",
           ) + escapedBytes;
       }
@@ -908,7 +950,7 @@ function pageByteLength(title: string, body: string, layout?: LayoutContext): nu
  * One planned passages document: the pages the reader actually serves, in
  * order, and the total number of displayed rows across them.
  */
-interface PassagesPlan {
+export interface PassagesPlan {
   readonly pages: readonly (readonly PassageRow[])[];
   readonly totalRows: number;
   /** True when the whole source fit the single, unlinked page. */
@@ -1024,6 +1066,20 @@ export function cachedPassagePlan(
   return plan;
 }
 
+/**
+ * A verified source's requested passages page lying beyond the last page its
+ * current layout produces, whether the source fits a single page or spans
+ * several. It stays a `MissingRecordError`, so the shell's ordinary 404
+ * handling is unchanged; an invalid page number, an unresolved reference and a
+ * failed verification keep their own errors.
+ */
+export class PassagePageMissingError extends MissingRecordError {
+  constructor(message: string) {
+    super(message);
+    this.name = "PassagePageMissingError";
+  }
+}
+
 export function passagesSection(
   read: TranscriptSourceRead,
   meetingId: string,
@@ -1045,10 +1101,10 @@ export function passagesSection(
       : cachedPassagePlan(options.planCache, read, meetingId, title, options.layout);
   const finalPage = plan.pages.length;
   if (plan.singlePage && page > 1) {
-    throw new MissingRecordError("No page for that path");
+    throw new PassagePageMissingError("No page for that path");
   }
   if (page > finalPage) {
-    throw new MissingRecordError(`No page ${page} of ${finalPage} for that source`);
+    throw new PassagePageMissingError(`No page ${page} of ${finalPage} for that source`);
   }
   let firstRow = 1;
   for (let index = 0; index < page - 1; index += 1) firstRow += plan.pages[index]?.length ?? 0;
@@ -1100,29 +1156,78 @@ export function passageSearchLinks(
   if (source === undefined) return links;
   if (!source.passages.some((passage) => wanted.has(passage.id))) return links;
   const layout = layoutContextFor(sourcePageHref(meeting.id, transcript.id, source.id, 1), snapshot);
-  const plan = planPassagePages(
-    {
-      meetingId: meeting.id,
-      transcriptId: transcript.id,
-      sourceId: source.id,
-      filename: source.filename,
-      format: source.format,
-      passages: source.passages,
-    },
-    meeting.id,
-    "Passages",
-    layout,
-  );
-  for (const [index, rows] of plan.pages.entries()) {
-    const href = sourcePageHref(meeting.id, transcript.id, source.id, index + 1);
-    for (const row of rows) {
-      // Only a passage's first displayed row carries its bookmark; a
-      // continuation row is not where the passage starts.
-      if (row.partIndex !== 1 || !wanted.has(row.passage.id)) continue;
-      links.set(row.passage.id, `${href}#${encodeURIComponent(passageAnchorId(source.id, row.passage.id))}`);
-    }
+  const metadata: PassageSourceMetadata = {
+    meetingId: meeting.id,
+    transcriptId: transcript.id,
+    sourceId: source.id,
+    filename: source.filename,
+    format: source.format,
+    passages: source.passages,
+  };
+  const plan = planPassagePages(metadata, meeting.id, "Passages", layout);
+  for (const bookmark of plannedBookmarks(metadata, plan, meeting.id)) {
+    // Only a passage's first displayed row carries its bookmark; a continuation
+    // row is not where the passage starts.
+    if (bookmark.row.partIndex !== 1 || !wanted.has(bookmark.row.passage.id)) continue;
+    links.set(bookmark.row.passage.id, bookmark.destination);
   }
   return links;
+}
+
+/** One planned row with the reader page it falls on and its own bookmark. */
+interface PlannedBookmark {
+  /** The 1-based reader page holding that row. */
+  readonly page: number;
+  readonly row: PassageRow;
+  /** The canonical destination `sourcePageHref(..., page) + '#' + anchor`. */
+  readonly destination: string;
+}
+
+/**
+ * Every planned row of one source in reader order, each with the canonical
+ * bookmark its own page and anchor produce. Page one keeps the base `/passages`
+ * URL, so a bookmark never grows a `/page/1` suffix.
+ */
+function plannedBookmarks(
+  source: PassageSourceMetadata,
+  plan: PassagesPlan,
+  meetingId: string,
+): readonly PlannedBookmark[] {
+  const bookmarks: PlannedBookmark[] = [];
+  for (const [index, rows] of plan.pages.entries()) {
+    const href = sourcePageHref(meetingId, source.transcriptId, source.sourceId, index + 1);
+    for (const row of rows) {
+      bookmarks.push({
+        page: index + 1,
+        row,
+        destination: `${href}#${encodeURIComponent(row.anchor)}`,
+      });
+    }
+  }
+  return bookmarks;
+}
+
+/**
+ * The row a saved passage identity selects: a base identity names the stored
+ * passage's first displayed row, and a continuation offset names the one row
+ * whose half-open displayed range holds that absolute UTF-16 offset. A row that
+ * ends at the offset does not own it, and the row's current anchor is returned
+ * even when it differs from the saved one.
+ */
+function selectPassageBookmark(
+  bookmarks: readonly PlannedBookmark[],
+  passageId: string,
+  offset?: number,
+): PlannedBookmark | undefined {
+  for (const bookmark of bookmarks) {
+    if (bookmark.row.passage.id !== passageId) continue;
+    if (offset === undefined) {
+      if (bookmark.row.partIndex === 1) return bookmark;
+      continue;
+    }
+    if (bookmark.row.start <= offset && offset < bookmark.row.end) return bookmark;
+  }
+  return undefined;
 }
 
 /**
@@ -1136,6 +1241,32 @@ export function passageSearchLinks(
  */
 export function passageAnchorId(sourceId: string, passageId: string): string {
   return `passage-${unitHex(sourceId)}-${unitHex(passageId)}`;
+}
+
+/**
+ * A saved passage identity as a resolver path segment carries it: the base
+ * anchor and an optional continuation offset. Each identity is a nonempty run
+ * of four-digit lowercase hexadecimal code units; the offset is a positive safe
+ * integer in canonical lowercase hexadecimal without leading zeroes. The
+ * complete spelling is matched, never percent-decoded, so every other form
+ * names no passage.
+ */
+interface ParsedPassageAnchor {
+  readonly base: string;
+  readonly offset?: number;
+}
+
+function parsePassageAnchor(raw: string): ParsedPassageAnchor | null {
+  const match = /^(passage-(?:[0-9a-f]{4})+-(?:[0-9a-f]{4})+)(?:--([1-9a-f][0-9a-f]*))?$/.exec(raw);
+  if (match === null) return null;
+  const base = match[1];
+  const offsetHex = match[2];
+  if (offsetHex === undefined) return { base };
+  const offset = Number.parseInt(offsetHex, 16);
+  // The canonical-form check refuses an unsafe integer and any spelling the
+  // number cannot reproduce exactly, so an offset is always positive and exact.
+  if (!Number.isSafeInteger(offset) || offset <= 0 || offset.toString(16) !== offsetHex) return null;
+  return { base, offset };
 }
 
 /**
@@ -1162,6 +1293,8 @@ export interface TranscriptSourceRequest {
   readonly sourceId: string;
   /** The requested passages page; page one when absent. */
   readonly page?: number;
+  /** The saved passage identity of a resolver path, still undecoded. */
+  readonly resolveAnchor?: string;
 }
 
 /** The binary original answer: exact bytes and a header-safe attachment name. */
@@ -1182,6 +1315,7 @@ export interface TranscriptSourceRoute {
     | OriginalBytesResponse
     | { readonly status: number; readonly body: string; readonly headers?: Readonly<Record<string, string>> }
     | Page
+    | Redirect
   >;
 }
 
@@ -1222,9 +1356,57 @@ export function transcriptSourceRoutes(store: Store): TranscriptSourceRoutes {
     return await borrow().readSource(target.transcriptId, target.sourceId, target.engagementId);
   }
 
+  /**
+   * Resolve one saved passage identity: the verified source read supplies the
+   * stored passages and the current plan, the complete base anchor selects the
+   * stored passage, the optional offset selects the row holding that text, and
+   * the redirect names that row's own bookmark. Every miss is a
+   * `MissingRecordError` (a 404), while a referenced original that fails
+   * verification keeps the read's own `PersistenceError` (a generic 500).
+   */
+  async function resolvePassage(request: TranscriptSourceRequest): Promise<Redirect> {
+    const anchor = parsePassageAnchor(request.resolveAnchor ?? "");
+    if (anchor === null) throw new MissingRecordError("No record for that path");
+    const read = await readFor(request);
+    const passage = read.passages.find(
+      (candidate) => passageAnchorId(read.sourceId, candidate.id) === anchor.base,
+    );
+    if (passage === undefined) throw new MissingRecordError("No passage for that anchor");
+    const offset = anchor.offset;
+    if (offset !== undefined) {
+      // A continuation offset names text strictly inside the stored passage at
+      // a Unicode code point boundary: the stored endpoints are the passage's
+      // own base bookmark and a split surrogate pair names no text.
+      if (!(passage.range.start < offset && offset < passage.range.end)) {
+        throw new MissingRecordError("No passage text at that offset");
+      }
+      const relative = offset - passage.range.start;
+      if (
+        isLowSurrogate(passage.text.charCodeAt(relative)) &&
+        isHighSurrogate(passage.text.charCodeAt(relative - 1))
+      ) {
+        throw new MissingRecordError("No passage text at that offset");
+      }
+    }
+    // The layout is the canonical page-one source path's, shared by every page
+    // of the source, and the bounded plan cache keeps repeated lookups from
+    // measuring the passages again.
+    const layout = layoutContextFor(
+      sourcePageHref(read.meetingId, read.transcriptId, read.sourceId, 1),
+      snapshot(),
+    );
+    const plan = cachedPassagePlan(planCache, read, read.meetingId, "Passages", layout);
+    const selected = selectPassageBookmark(plannedBookmarks(read, plan, read.meetingId), passage.id, offset);
+    if (selected === undefined) throw new MissingRecordError("No page for that passage");
+    return redirect(selected.destination);
+  }
+
   const get = (view: SourceView): TranscriptSourceRoute => ({
     method: "GET",
     async render(request) {
+      if (view === "passages" && request.resolveAnchor !== undefined) {
+        return await resolvePassage(request);
+      }
       const read = await readFor(request);
       if (view === "original") return originalBytesResult(read);
       if (view === "text") {
@@ -1255,3 +1437,4 @@ export function transcriptSourceRoutes(store: Store): TranscriptSourceRoutes {
     passages: { get: get("passages") },
   };
 }
+

@@ -1870,6 +1870,78 @@ function isInternalPath(pathname: string): boolean {
 }
 
 /**
+ * The code-unit hex spelling of one stored id, as `passageAnchorId` writes it:
+ * every UTF-16 code unit as four lowercase hexadecimal digits. It is kept
+ * private here so a redirect destination can check that the passage fragment
+ * names the very source its own path segment decodes to.
+ */
+function redirectUnitHex(value: string): string {
+  let out = "";
+  for (let index = 0; index < value.length; index += 1) {
+    out += value.charCodeAt(index).toString(16).padStart(4, "0");
+  }
+  return out;
+}
+
+/**
+ * The decoded string of one canonical passage reader record segment: the fixed
+ * `~` prefix, base64url of a nonempty run of four-digit lowercase hexadecimal
+ * code units, in the one spelling the segment codec emits. Anything else,
+ * including a padded, non-canonical or percent-escaped spelling, names no
+ * record.
+ */
+function decodeRedirectRecordSegment(segment: string): string | null {
+  if (!segment.startsWith("~")) return null;
+  const body = segment.slice(1);
+  if (body === "" || !/^[A-Za-z0-9_-]+$/.test(body)) return null;
+  const hex = Buffer.from(body, "base64url").toString("utf8");
+  if (hex === "" || hex.length % 4 !== 0 || !/^[0-9a-f]+$/.test(hex)) return null;
+  if (Buffer.from(hex, "utf8").toString("base64url") !== body) return null;
+  let value = "";
+  for (let index = 0; index < hex.length; index += 4) {
+    value += String.fromCharCode(Number.parseInt(hex.slice(index, index + 4), 16));
+  }
+  return value;
+}
+
+/**
+ * True when the raw destination is one complete canonical passage bookmark the
+ * reader itself builds: exactly three canonical record segments under the fixed
+ * meetings/transcripts/sources path, an optional canonical safe decimal page
+ * greater than one (page one is the base URL), no query string, and a required
+ * source-qualified passage fragment with an optional positive safe hexadecimal
+ * continuation offset in canonical spelling. The raw destination is compared
+ * with the parsed path and fragment, so no normalization, traversal or escaped
+ * spelling can reach a different destination.
+ */
+function isCanonicalPassageBookmark(rawPath: string, rawFragment: string, target: URL): boolean {
+  if (rawFragment === "" || rawPath.includes("?") || target.search !== "") return false;
+  if (target.pathname !== rawPath || `#${rawFragment}` !== target.hash) return false;
+  const path = /^\/meetings\/([^/]+)\/transcripts\/([^/]+)\/sources\/([^/]+)\/passages(?:\/page\/([1-9][0-9]*))?$/.exec(
+    rawPath,
+  );
+  if (path === null) return false;
+  const meetingId = decodeRedirectRecordSegment(path[1]);
+  const transcriptId = decodeRedirectRecordSegment(path[2]);
+  const sourceId = decodeRedirectRecordSegment(path[3]);
+  if (meetingId === null || transcriptId === null || sourceId === null) return false;
+  const rawPage = path[4];
+  if (rawPage !== undefined) {
+    const page = Number(rawPage);
+    if (!Number.isSafeInteger(page) || page <= 1 || String(page) !== rawPage) return false;
+  }
+  const anchor = /^passage-((?:[0-9a-f]{4})+)-((?:[0-9a-f]{4})+)(?:--([1-9a-f][0-9a-f]*))?$/.exec(rawFragment);
+  if (anchor === null) return false;
+  if (anchor[1] !== redirectUnitHex(sourceId)) return false;
+  const offsetHex = anchor[3];
+  if (offsetHex !== undefined) {
+    const offset = Number.parseInt(offsetHex, 16);
+    if (!Number.isSafeInteger(offset) || offset <= 0 || offset.toString(16) !== offsetHex) return false;
+  }
+  return true;
+}
+
+/**
  * Build a redirect to a server-chosen destination. The destination must be an
  * internal absolute path that names one of this server's own fixed routes;
  * anything else is refused, so a redirect can never send a browser off the
@@ -1904,7 +1976,18 @@ export function redirect(location: string): Redirect {
   ) {
     throw new Error("Redirect destinations must be internal routes");
   }
-  // Only the server's own fixed route paths are valid destinations.
+  // Only the server's own fixed route paths are valid destinations, or one
+  // complete canonical passage reader bookmark the reader itself builds.
+  const hashAt = location.indexOf("#");
+  if (
+    hashAt >= 0 &&
+    isCanonicalPassageBookmark(location.slice(0, hashAt), location.slice(hashAt + 1), target)
+  ) {
+    return {
+      location,
+      headers: { ...REDIRECT_HEADERS, Location: location },
+    };
+  }
   if (!isInternalPath(target.pathname)) {
     throw new Error("Redirect destinations must be internal routes");
   }
