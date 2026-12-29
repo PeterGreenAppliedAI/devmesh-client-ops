@@ -44,6 +44,7 @@ import {
 } from "./layout.ts";
 import { MissingRecordError, ValidationError, type Store } from "./store.ts";
 import { runOperation, type OpsOperationResult } from "./ops-api.ts";
+import { acceptsOpsContentType } from "./ops-media-type.ts";
 import { PassagePageMissingError } from "./transcript-source-pages.ts";
 import {
   decodeMultipart,
@@ -441,7 +442,6 @@ const TEXT_HEADERS: Readonly<Record<string, string>> = Object.freeze({
 });
 
 const FORM_MEDIA_TYPE = "application/x-www-form-urlencoded";
-const JSON_MEDIA_TYPE = "application/json";
 
 function response(status: number, body: string): RouteResult {
   return { status, body: `${body}\n` };
@@ -793,16 +793,10 @@ function isFormContentType(header: string | undefined): boolean {
 }
 
 /**
- * True when a Content-Type header names the JSON media type this endpoint
- * accepts, with no parameter or one UTF-8 charset parameter (quoted or not,
- * case-insensitive); any other type or parameter is not this endpoint's media
- * type.
+ * The form media type policy: one form type, optionally one UTF-8 charset.
+ * Only the url-encoded form branch uses this shared predicate; the operations
+ * endpoint has its own stricter validator in `src/ops-media-type.ts`.
  */
-function isJsonContentType(header: string | undefined): boolean {
-  return isMediaType(header, JSON_MEDIA_TYPE);
-}
-
-/** The shared media type policy: one type, optionally one UTF-8 charset. */
 function isMediaType(header: string | undefined, expected: string): boolean {
   if (header === undefined) return false;
   const [type, ...params] = header.split(";");
@@ -1441,7 +1435,11 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
       // the same ownership check and `send` as any other response, so the shell
       // computes the length and keeps no-store.
       if (opsRoute !== undefined) {
-        if (!isJsonContentType(singleHeader(req, "content-type"))) {
+        // The individual field occurrences come from `headersDistinct`, so a
+        // duplicate declaration is visible here instead of folded into the
+        // normalized header; the validator refuses anything but one complete
+        // JSON media type with an optional quoted-or-bare UTF-8 charset.
+        if (!acceptsOpsContentType(req.headersDistinct["content-type"] ?? [])) {
           throw new Rejection(415);
         }
         // Only this captured JSON slot may collect above the ordinary limit,
