@@ -17,7 +17,7 @@
  * the returned record and a fresh committed snapshot to the shared detail
  * projection in `src/ops-records.ts`.
  */
-import { MissingRecordError, ValidationError, ITEM_KINDS, ITEM_STATES, TASK_PRIORITIES, TASK_STATUSES } from "./model.ts";
+import { MissingRecordError, ValidationError } from "./model.ts";
 import { submitTranscript } from "./transcript-import.ts";
 import { transcriptService, type TranscriptImportOutcome } from "./transcript-store.ts";
 import type {
@@ -28,6 +28,8 @@ import type {
   ItemState,
   Meeting,
   ProjectStatus,
+  RecordFamily,
+  RecordFieldReason,
   Task,
   TaskNote,
   TaskPriority,
@@ -306,14 +308,22 @@ type PatchReportField = PatchScalarField | "finishedOn";
 /** The editable fields the change map compares, completion day included. */
 const PATCH_REPORT_FIELDS: readonly PatchReportField[] = [...PATCH_SCALAR_FIELDS, "finishedOn"];
 
-/** The store's own validated-text and date reasons a task validation can raise. */
-const TASK_TITLE_REASON = "task.title must be nonblank";
-const TASK_DUE_DATE_REASONS: readonly string[] = [
-  "task.dueDate must be a YYYY-MM-DD date",
-  "task.dueDate must be a real calendar date",
-];
-const TASK_STATUS_REASON = `task.status must be one of ${TASK_STATUSES.join(", ")}`;
-const PATCH_PRIORITY_REASON = `task.priority must be one of ${TASK_PRIORITIES.join(", ")}`;
+/** True when an error carries the exact record-field diagnostic named. */
+export function hasRecordFieldDiagnostic(
+  error: ValidationError,
+  family: RecordFamily,
+  field: string,
+  reason: RecordFieldReason,
+): boolean {
+  const diagnostic = error.diagnostic;
+  return (
+    diagnostic !== undefined &&
+    diagnostic.kind === "record_field" &&
+    diagnostic.family === family &&
+    diagnostic.field === field &&
+    diagnostic.reason === reason
+  );
+}
 
 /** The task form's wording for the task's closed status choice, shared with the JSON schema refusal. */
 export const TASK_STATUS_CHOICE = "Choose a valid status";
@@ -325,30 +335,24 @@ const PATCH_PRIORITY_CHOICE = "Choose a valid priority";
 
 /**
  * The task form's own wording for the store's task title, status and due-date
- * reasons — the exact translations the operation error boundary and the patch
- * edit refusal share. Any other reason is not a task translation and returns
- * undefined so its caller keeps the original message.
+ * diagnostics — the exact translations the operation error boundary and the
+ * patch edit refusal share. Any other refusal is not a task translation and
+ * returns undefined so its caller keeps the original message.
  */
-export function taskValidationMessage(message: string): string | undefined {
-  if (message === TASK_TITLE_REASON) return TASK_TITLE_REQUIRED;
-  if (TASK_DUE_DATE_REASONS.includes(message)) return TASK_DUE_DATE_INVALID;
-  if (message === TASK_STATUS_REASON) return TASK_STATUS_CHOICE;
+export function taskValidationMessage(error: ValidationError): string | undefined {
+  if (hasRecordFieldDiagnostic(error, "task", "title", "required")) return TASK_TITLE_REQUIRED;
+  if (hasRecordFieldDiagnostic(error, "task", "dueDate", "invalid_date")) return TASK_DUE_DATE_INVALID;
+  if (hasRecordFieldDiagnostic(error, "task", "status", "invalid_choice")) return TASK_STATUS_CHOICE;
   return undefined;
 }
 
 /** The record form's wording for a project selection that is not a usable id. */
-const PATCH_PROJECT_REASON = "task.projectId must be a nonblank project id";
 const PATCH_PROJECT_NONBLANK = "Project must be a nonblank project id";
 
 /** The shared edit shape every patchable record family accepts for a project link. */
 interface ProjectSelectionEdit {
   projectId?: string;
   clearProject?: boolean;
-}
-
-/** The store's cross-engagement reason, matched exactly before translation. */
-function patchProjectChainReason(projectId: string, engagementId: string): string {
-  return `projectId ${JSON.stringify(projectId)} does not belong to engagementId ${JSON.stringify(engagementId)}`;
 }
 
 /**
@@ -387,11 +391,14 @@ function projectSelection(
  */
 function editRefusal(error: unknown): unknown {
   if (!(error instanceof ValidationError)) return error;
-  const message = error.message;
-  const task = taskValidationMessage(message);
+  const task = taskValidationMessage(error);
   if (task !== undefined) return new ValidationError(task);
-  if (message === PATCH_PRIORITY_REASON) return new ValidationError(PATCH_PRIORITY_CHOICE);
-  if (message === PATCH_PROJECT_REASON) return new ValidationError(PATCH_PROJECT_NONBLANK);
+  if (hasRecordFieldDiagnostic(error, "task", "priority", "invalid_choice")) {
+    return new ValidationError(PATCH_PRIORITY_CHOICE);
+  }
+  if (hasRecordFieldDiagnostic(error, "task", "projectId", "invalid_project_id")) {
+    return new ValidationError(PATCH_PROJECT_NONBLANK);
+  }
   return error;
 }
 
@@ -402,7 +409,22 @@ function editRefusal(error: unknown): unknown {
  */
 function projectChainRefusal(error: unknown, projectId: string | undefined, engagementId: string): unknown {
   if (!(error instanceof ValidationError) || projectId === undefined || engagementId === "") return error;
-  if (error.message !== patchProjectChainReason(projectId, engagementId)) return error;
+  const diagnostic = error.diagnostic;
+  if (
+    diagnostic === undefined ||
+    diagnostic.kind !== "placement" ||
+    diagnostic.reason !== "link_mismatch" ||
+    diagnostic.selector !== "projectId" ||
+    diagnostic.family !== "project" ||
+    diagnostic.id !== projectId
+  ) {
+    return error;
+  }
+  const links = diagnostic.links;
+  if (links === undefined || links.length !== 3) return error;
+  if (links[0] !== projectId || links[2] !== engagementId) return error;
+  const queuedParent = links[1];
+  if (queuedParent === undefined || queuedParent === "" || queuedParent === engagementId) return error;
   return new ValidationError(
     `Project ${JSON.stringify(projectId)} does not belong to Engagement ${JSON.stringify(engagementId)}`,
   );
@@ -507,47 +529,45 @@ export async function patchTaskOperation(
   }
 }
 
-/** The store's own work-item edit reasons that the item form rewords. */
-const ITEM_TITLE_REASON = "work item.title must be nonblank";
-const ITEM_KIND_REASON = `work item.kind must be one of ${ITEM_KINDS.join(", ")}`;
-const ITEM_STATE_REASON = `work item.state must be one of ${ITEM_STATES.join(", ")}`;
-const ITEM_PROJECT_REASON = "work item.projectId must be a nonblank project id when supplied";
-
 /** The work item form's wording for one item edit refusal. */
 const ITEM_TITLE_REQUIRED = "Title is required";
 const ITEM_KIND_CHOICE = "Choose a valid kind";
 const ITEM_STATE_CHOICE = "Choose a valid state";
 
-/** The store's own meeting edit reasons that the meeting form rewords. */
-const MEETING_TITLE_REASON = "meeting.title must be nonblank";
-const MEETING_DATE_REASONS: readonly string[] = [
-  "meeting.date must be a YYYY-MM-DD date",
-  "meeting.date must be a real calendar date",
-];
-const MEETING_PROJECT_REASON = "meeting.projectId must be a nonblank project id when supplied";
-
 /** The meeting form's wording for one meeting edit refusal. */
 const MEETING_TITLE_REQUIRED = "Title is required";
 const MEETING_DATE_INVALID = "Enter a valid date for date";
 
-/** Report the item's title, kind and state reasons in the item form's wording. */
+/** Report the item's title, kind and state diagnostics in the item form's wording. */
 function itemEditRefusal(error: unknown): unknown {
   if (!(error instanceof ValidationError)) return error;
-  const message = error.message;
-  if (message === ITEM_TITLE_REASON) return new ValidationError(ITEM_TITLE_REQUIRED);
-  if (message === ITEM_KIND_REASON) return new ValidationError(ITEM_KIND_CHOICE);
-  if (message === ITEM_STATE_REASON) return new ValidationError(ITEM_STATE_CHOICE);
-  if (message === ITEM_PROJECT_REASON) return new ValidationError(PATCH_PROJECT_NONBLANK);
+  if (hasRecordFieldDiagnostic(error, "work item", "title", "required")) {
+    return new ValidationError(ITEM_TITLE_REQUIRED);
+  }
+  if (hasRecordFieldDiagnostic(error, "work item", "kind", "invalid_choice")) {
+    return new ValidationError(ITEM_KIND_CHOICE);
+  }
+  if (hasRecordFieldDiagnostic(error, "work item", "state", "invalid_choice")) {
+    return new ValidationError(ITEM_STATE_CHOICE);
+  }
+  if (hasRecordFieldDiagnostic(error, "work item", "projectId", "invalid_project_id")) {
+    return new ValidationError(PATCH_PROJECT_NONBLANK);
+  }
   return error;
 }
 
-/** Report the meeting's title and date reasons in the meeting form's wording. */
+/** Report the meeting's title, date and project diagnostics in the meeting form's wording. */
 function meetingEditRefusal(error: unknown): unknown {
   if (!(error instanceof ValidationError)) return error;
-  const message = error.message;
-  if (message === MEETING_TITLE_REASON) return new ValidationError(MEETING_TITLE_REQUIRED);
-  if (MEETING_DATE_REASONS.includes(message)) return new ValidationError(MEETING_DATE_INVALID);
-  if (message === MEETING_PROJECT_REASON) return new ValidationError(PATCH_PROJECT_NONBLANK);
+  if (hasRecordFieldDiagnostic(error, "meeting", "title", "required")) {
+    return new ValidationError(MEETING_TITLE_REQUIRED);
+  }
+  if (hasRecordFieldDiagnostic(error, "meeting", "date", "invalid_date")) {
+    return new ValidationError(MEETING_DATE_INVALID);
+  }
+  if (hasRecordFieldDiagnostic(error, "meeting", "projectId", "invalid_project_id")) {
+    return new ValidationError(PATCH_PROJECT_NONBLANK);
+  }
   return error;
 }
 
@@ -672,18 +692,19 @@ export async function patchMeetingOperation(
   }
 }
 
-/** The store's own negative-rate refusals for the two hierarchy rate setters. */
-const RATE_MODEL_NEGATIVE_SUFFIX = "hourlyRate must not be negative";
-const RATE_MODEL_SUBCENT_SUFFIXES: readonly string[] = [
-  "hourlyRate must have at most two decimal places",
-  "hourlyRate must be a nonnegative number with at most two decimal places",
-];
-
 /** The hierarchy rate forms' wording for a negative or sub-cent price. */
 const CLIENT_RATE_FORM_WORDING =
   "Hourly rate ($) must be a nonnegative dollar amount with at most two decimal places";
 const ENGAGEMENT_RATE_FORM_WORDING =
   "Hourly rate ($, optional) must be a nonnegative dollar amount with at most two decimal places";
+
+/** True when a rate setter refusal is the family's hourlyRate negative or sub-cent diagnostic. */
+function rateFormDiagnostic(error: ValidationError, family: RecordFamily): boolean {
+  return (
+    hasRecordFieldDiagnostic(error, family, "hourlyRate", "negative_rate") ||
+    hasRecordFieldDiagnostic(error, family, "hourlyRate", "invalid_rate_precision")
+  );
+}
 
 /**
  * Translate only the client setter's negative-rate and sub-cent model refusals
@@ -692,11 +713,7 @@ const ENGAGEMENT_RATE_FORM_WORDING =
  */
 function clientRateRefusal(error: unknown): unknown {
   if (!(error instanceof ValidationError)) return error;
-  const message = error.message;
-  if (message === `client.${RATE_MODEL_NEGATIVE_SUFFIX}`) {
-    return new ValidationError(CLIENT_RATE_FORM_WORDING);
-  }
-  if (RATE_MODEL_SUBCENT_SUFFIXES.some((suffix) => message === `client.${suffix}`)) {
+  if (rateFormDiagnostic(error, "client")) {
     return new ValidationError(CLIENT_RATE_FORM_WORDING);
   }
   return error;
@@ -709,11 +726,7 @@ function clientRateRefusal(error: unknown): unknown {
  */
 function engagementRateRefusal(error: unknown): unknown {
   if (!(error instanceof ValidationError)) return error;
-  const message = error.message;
-  if (message === `engagement.${RATE_MODEL_NEGATIVE_SUFFIX}`) {
-    return new ValidationError(ENGAGEMENT_RATE_FORM_WORDING);
-  }
-  if (RATE_MODEL_SUBCENT_SUFFIXES.some((suffix) => message === `engagement.${suffix}`)) {
+  if (rateFormDiagnostic(error, "engagement")) {
     return new ValidationError(ENGAGEMENT_RATE_FORM_WORDING);
   }
   return error;
