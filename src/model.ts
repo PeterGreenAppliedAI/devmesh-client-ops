@@ -77,7 +77,9 @@ export type RecordFieldReason =
   | "invalid_project_id"
   | "negative_rate"
   | "invalid_rate_precision"
-  | "invalid_field";
+  | "invalid_field"
+  | "blank_confirmed_description"
+  | "multiline_description";
 
 /** A refused record field: its family, exact field key and reason. */
 export type RecordFieldDiagnostic =
@@ -95,6 +97,27 @@ export type RecordFieldDiagnostic =
       /** The ordered vocabulary the field offers. */
       readonly allowed: readonly string[];
     };
+
+/** The stable reasons a timer control refusal carries. */
+export type TimerFieldReason =
+  | "running_end_before_start"
+  | "running_end_after_now"
+  | "saved_end_before_start"
+  | "saved_end_after_bound"
+  | "multiline_text";
+
+/** A refused timer control: its control key and stable reason. */
+export interface TimerFieldDiagnostic {
+  readonly kind: "timer_field";
+  /** The submitted control key the refusal concerns. */
+  readonly field: string;
+  readonly reason: TimerFieldReason;
+}
+
+/** Build the structured identity of one refused timer control. */
+export function timerFieldDiagnostic(field: string, reason: TimerFieldReason): TimerFieldDiagnostic {
+  return { kind: "timer_field", field, reason };
+}
 
 /** A referenced record that does not exist: its family and exact decoded id. */
 export interface MissingRecordDiagnostic {
@@ -141,7 +164,8 @@ export interface PlacementDiagnostic {
 export type ValidationDiagnostic =
   | RecordFieldDiagnostic
   | MissingRecordDiagnostic
-  | PlacementDiagnostic;
+  | PlacementDiagnostic
+  | TimerFieldDiagnostic;
 
 /** The record family and exact field key a validator is reporting on. */
 export interface RecordFieldContext {

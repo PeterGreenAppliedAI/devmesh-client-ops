@@ -409,16 +409,51 @@ interface CorrectionDisplay {
 /** One lower-bound end refusal's instruction, shared by stop and entry edits. */
 const END_AFTER_START = "Choose an end time at or after the timer start.";
 
+/**
+ * One control's field error keeping the raw refusal as its identity: the
+ * submitted value accompanies it when the submission carried one, and the
+ * readable instruction replaces the validator wording only when supplied.
+ */
+function instructionField(
+  field: string,
+  raw: string,
+  values: Readonly<Record<string, string>>,
+  instruction?: string,
+): FieldError {
+  const value = values[field];
+  const display = instruction === undefined ? {} : { display: instruction };
+  return value === undefined
+    ? { field, message: raw, ...display }
+    : { field, message: raw, value, ...display };
+}
+
 /** One end-time field error keeping the raw refusal as its identity. */
 function endTimeDisplay(
   raw: string,
   instruction: string,
   values: Readonly<Record<string, string>>,
 ): FieldError {
-  const value = values.endTime;
-  return value === undefined
-    ? { field: "endTime", message: raw, display: instruction }
-    : { field: "endTime", message: raw, value, display: instruction };
+  return instructionField("endTime", raw, values, instruction);
+}
+
+/**
+ * Attach one recognised instruction to its own control while keeping every
+ * independent field error: another control's reason survives, and so does a
+ * second refusal this one does not explain. The raw refusal stays the summary.
+ */
+function withInstruction(
+  error: FormError,
+  field: string,
+  instruction?: string,
+): CorrectionDisplay {
+  const raw = error.message;
+  const others = error.fieldErrors.filter(
+    (fieldError) => fieldError.field !== field && fieldError.message !== raw,
+  );
+  return {
+    summary: raw,
+    errors: [instructionField(field, raw, error.values, instruction), ...others],
+  };
 }
 
 /** One recognised instruction and the control it belongs to. */
@@ -427,17 +462,29 @@ interface CorrectionInstruction {
   readonly display: string;
 }
 
-/** The instruction a recognised entry refusal shows in place of validator wording. */
-function entryInstruction(raw: string, values: Readonly<Record<string, string>>): CorrectionInstruction | undefined {
-  const date = /^time entry(?: edit)?[.]date must be (a YYYY-MM-DD date|a real calendar date)$/u.exec(raw);
-  if (date !== null) {
+/**
+ * The instruction a recognised entry refusal shows in place of validator
+ * wording, selected by the refusal's structured record-field reason rather
+ * than by its sentence, so a rewritten message keeps its own instruction.
+ */
+function entryInstruction(
+  diagnostic: ValidationDiagnostic | undefined,
+  values: Readonly<Record<string, string>>,
+): CorrectionInstruction | undefined {
+  if (diagnostic === undefined || diagnostic.kind !== "record_field") return undefined;
+  if (diagnostic.family !== "time entry") return undefined;
+  if (diagnostic.field === "date" && diagnostic.reason === "invalid_date") {
     const submitted = (values.date ?? "").trim();
-    return { field: "date", display: submitted === "" ? "Choose a date." : "Choose a valid calendar date." };
+    return {
+      field: "date",
+      display: submitted === "" ? "Choose a date." : "Choose a valid calendar date.",
+    };
   }
-  if (/^time entry(?: edit)?[.]description must be nonblank on a confirmed entry$/u.test(raw)) {
+  if (diagnostic.field !== "description") return undefined;
+  if (diagnostic.reason === "blank_confirmed_description") {
     return { field: "description", display: "Enter an invoice description to confirm this entry." };
   }
-  if (/^time entry(?: edit)?[.]description must be single-line text$/u.test(raw)) {
+  if (diagnostic.reason === "multiline_description") {
     return { field: "description", display: "Enter the invoice description on one line." };
   }
   return undefined;
@@ -625,12 +672,18 @@ function timerCorrectionDisplay(
 ): CorrectionDisplay {
   const values = error.values;
   const raw = error.message;
+  const diagnostic = error.diagnostic;
+  const timerDiagnostic = diagnostic !== undefined && diagnostic.kind === "timer_field" ? diagnostic : undefined;
   if (pattern === "/time/timer/start") {
     const options = placementOptions(snapshot);
     const clientId = values.clientId ?? "";
     const engagementId = values.engagementId ?? "";
     const projectId = values.projectId ?? "";
-    const diagnostic = error.diagnostic;
+    // A multiline note is associated with its own control directly, keeping
+    // the validator's own wording rather than replacing it.
+    if (timerDiagnostic !== undefined && timerDiagnostic.field === "note" && timerDiagnostic.reason === "multiline_text") {
+      return withInstruction(error, "note");
+    }
     // The resolver's ambiguous-client refusal names its client structurally, and
     // the instruction is built from the current visible placement labels of the
     // client-only submission: the readable choices in stored order.
@@ -679,43 +732,42 @@ function timerCorrectionDisplay(
     return { summary: raw, errors: error.fieldErrors };
   }
   if (pattern === "/time/timer/stop") {
-    if (raw === "end must not precede start") {
-      return { summary: raw, errors: [endTimeDisplay(raw, END_AFTER_START, values)] };
+    if (timerDiagnostic !== undefined && timerDiagnostic.field === "endTime") {
+      if (timerDiagnostic.reason === "running_end_before_start") {
+        return withInstruction(error, "endTime", END_AFTER_START);
+      }
+      if (timerDiagnostic.reason === "running_end_after_now") {
+        return withInstruction(error, "endTime", "Choose an end time at or before the current time.");
+      }
     }
-    if (raw === "end must not be after now") {
-      return {
-        summary: raw,
-        errors: [endTimeDisplay(raw, "Choose an end time at or before the current time.", values)],
-      };
+    if (
+      timerDiagnostic !== undefined &&
+      timerDiagnostic.field === "description" &&
+      timerDiagnostic.reason === "multiline_text"
+    ) {
+      return withInstruction(error, "description", "Enter the invoice description on one line.");
     }
   }
   if (pattern === "/time/time-N") {
-    if (raw === "The corrected end must not be before the timer start") {
-      return { summary: raw, errors: [endTimeDisplay(raw, END_AFTER_START, values)] };
-    }
-    if (raw === "The corrected end must not be after the original, current or clock instant") {
-      return {
-        summary: raw,
-        errors: [
-          endTimeDisplay(raw, "Choose an end time at or before the saved end time and the current time.", values),
-        ],
-      };
+    if (timerDiagnostic !== undefined && timerDiagnostic.field === "endTime") {
+      if (timerDiagnostic.reason === "saved_end_before_start") {
+        return withInstruction(error, "endTime", END_AFTER_START);
+      }
+      if (timerDiagnostic.reason === "saved_end_after_bound") {
+        return withInstruction(
+          error,
+          "endTime",
+          "Choose an end time at or before the saved end time and the current time.",
+        );
+      }
     }
   }
   if (pattern === "/new/time-entry" || pattern === "/time/time-N") {
-    // A tagged placement refusal is reconciled by its structured identity in
-    // the editor, never by comparing its sentence with the parser patterns.
-    const tagged = error.diagnostic !== undefined && error.diagnostic.kind !== "record_field";
-    const instruction = tagged ? undefined : entryInstruction(raw, values);
+    // Only a structured time-entry record-field diagnostic selects an entry
+    // instruction, so a placement or timer refusal keeps its own wording.
+    const instruction = entryInstruction(diagnostic, values);
     if (instruction !== undefined) {
-      const others = error.fieldErrors.filter(
-        (fieldError) => fieldError.field !== instruction.field && fieldError.message !== raw,
-      );
-      const value = values[instruction.field];
-      const matched: FieldError = value === undefined
-        ? { field: instruction.field, message: raw, display: instruction.display }
-        : { field: instruction.field, message: raw, value, display: instruction.display };
-      return { summary: raw, errors: [matched, ...others] };
+      return withInstruction(error, instruction.field, instruction.display);
     }
   }
   return { summary: raw, errors: error.fieldErrors };

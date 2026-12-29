@@ -7,7 +7,7 @@
  * caller supplies epoch milliseconds and the complete pause history, and every
  * figure is derived from that history without sorting or mutating it.
  */
-import { ValidationError } from "./model.ts";
+import { ValidationError, timerFieldDiagnostic } from "./model.ts";
 
 /** One pause as `[pauseStart, resumeOrNull]`; a null resume marks the open pause. */
 export type TimerPause = readonly [pauseStart: number, resumeOrNull: number | null];
@@ -103,7 +103,10 @@ export function activeMilliseconds(start: number, end: number, pauses: TimerPaus
   const sessionStart = requireInstant(start, "start");
   const sessionEnd = requireInstant(end, "end");
   if (sessionEnd < sessionStart) {
-    throw new ValidationError("end must not precede start");
+    throw new ValidationError(
+      "end must not precede start",
+      timerFieldDiagnostic("endTime", "running_end_before_start"),
+    );
   }
   const history = requirePauses(sessionStart, pauses);
   let paused = 0;
@@ -134,7 +137,10 @@ export function stopDetails(
   const sessionEnd = requireInstant(end, "end");
   const current = requireInstant(now, "now");
   if (sessionEnd > current) {
-    throw new ValidationError("end must not be after now");
+    throw new ValidationError(
+      "end must not be after now",
+      timerFieldDiagnostic("endTime", "running_end_after_now"),
+    );
   }
   const active = activeMilliseconds(sessionStart, sessionEnd, pauses);
   const minutes = Math.max(1, Math.floor(active / MINUTE_MILLISECONDS));

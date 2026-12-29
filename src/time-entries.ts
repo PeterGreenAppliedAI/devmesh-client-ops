@@ -10,15 +10,26 @@
  * parent-chain checks and persistence stay inside the store's write queue.
  */
 import {
+  recordFieldDiagnostic,
   requireDate,
   requireRateCents,
   requireRoundingRule,
   ValidationError,
+  type RecordFieldContext,
   type RoundingRule,
 } from "./model.ts";
 import { timeAmount, timeHours } from "./time-math.ts";
 import { requireTimerPauses } from "./timer-math.ts";
 import type { TimerPauseRecord } from "./timer.ts";
+
+/** The exact record identity a time-entry date field carries. */
+const ENTRY_DATE_CONTEXT: RecordFieldContext = Object.freeze({ family: "time entry", field: "date" });
+
+/** The exact record identity a time-entry description field carries. */
+const ENTRY_DESCRIPTION_CONTEXT: RecordFieldContext = Object.freeze({
+  family: "time entry",
+  field: "description",
+});
 
 /** What kind of work a time entry records. */
 export type TimeEntryKind = "meeting" | "build" | "prep" | "research" | "admin";
@@ -366,19 +377,26 @@ function requireDescription(
   what: string,
   confirmed: boolean,
   trimmed: boolean,
+  context?: RecordFieldContext,
 ): string {
   if (typeof value !== "string") {
     throw new ValidationError(`${what} must be a string`);
   }
   if (/[\r\n\u2028\u2029]/.test(value)) {
-    throw new ValidationError(`${what} must be single-line text`);
+    throw new ValidationError(
+      `${what} must be single-line text`,
+      recordFieldDiagnostic(context, "multiline_description"),
+    );
   }
   const text = value.trim();
   if (trimmed && text !== value) {
     throw new ValidationError(`${what} must be trimmed`);
   }
   if (confirmed && text === "") {
-    throw new ValidationError(`${what} must be nonblank on a confirmed entry`);
+    throw new ValidationError(
+      `${what} must be nonblank on a confirmed entry`,
+      recordFieldDiagnostic(context, "blank_confirmed_description"),
+    );
   }
   return text;
 }
@@ -415,7 +433,7 @@ export function parseTimeEntry(value: unknown, what = "time entry"): TimeEntry {
   const record = requireRecord(value, what);
   rejectUnknownKeys(record, TIME_ENTRY_KEYS, what);
   const id = requireNonblank(record.id, `${what}.id`);
-  const date = requireDate(record.date, `${what}.date`);
+  const date = requireDate(record.date, `${what}.date`, ENTRY_DATE_CONTEXT);
   const clientId = requireNonblank(record.clientId, `${what}.clientId`);
   const engagementId = requireNonblank(record.engagementId, `${what}.engagementId`);
   const projectId = optionalProjectId(record.projectId, `${what}.projectId`);
@@ -448,6 +466,7 @@ export function parseTimeEntry(value: unknown, what = "time entry"): TimeEntry {
     `${what}.description`,
     state === "confirmed",
     true,
+    ENTRY_DESCRIPTION_CONTEXT,
   );
   if (typeof record.invoiceNumber !== "string") {
     throw new ValidationError(`${what}.invoiceNumber must be a string`);
@@ -595,7 +614,7 @@ export function validateTimeEntryCreate(
   const clientId = optionalPlacementId(record.clientId, "clientId");
   const engagementId = optionalPlacementId(record.engagementId, "engagementId");
   const projectId = optionalPlacementId(record.projectId, "projectId");
-  const date = requireDate(record.date, `${what}.date`);
+  const date = requireDate(record.date, `${what}.date`, ENTRY_DATE_CONTEXT);
   const minutes = requireMinutes(record.minutes, `${what}.minutes`);
   const kind = requireEnum(record.kind, TIME_ENTRY_KINDS, `${what}.kind`);
   const type =
@@ -609,7 +628,13 @@ export function validateTimeEntryCreate(
   const description =
     record.description === undefined
       ? ""
-      : requireDescription(record.description, `${what}.description`, state === "confirmed", false);
+      : requireDescription(
+          record.description,
+          `${what}.description`,
+          state === "confirmed",
+          false,
+          ENTRY_DESCRIPTION_CONTEXT,
+        );
   let rate: number | null | undefined;
   if (record.rate === undefined) rate = undefined;
   else if (record.rate === null) rate = null;
@@ -699,7 +724,7 @@ export function validateTimeEntryEdit(value: unknown): TimeEntryEditFields {
   } = {};
   let supplied = false;
   if (record.date !== undefined) {
-    changes.date = requireDate(record.date, `${what}.date`);
+    changes.date = requireDate(record.date, `${what}.date`, ENTRY_DATE_CONTEXT);
     supplied = true;
   }
   if (record.minutes !== undefined) {
@@ -720,6 +745,7 @@ export function validateTimeEntryEdit(value: unknown): TimeEntryEditFields {
       `${what}.description`,
       false,
       false,
+      ENTRY_DESCRIPTION_CONTEXT,
     );
     supplied = true;
   }

@@ -30,6 +30,7 @@ import {
   PersistenceError,
   requireDate,
   requireRateCents,
+  timerFieldDiagnostic,
   requireRoundingRule,
   ValidationError,
   type PlacementSelector,
@@ -2233,13 +2234,20 @@ function requireKeyRecord(value: unknown, what: string): Record<string, unknown>
   return value as Record<string, unknown>;
 }
 
-/** Validate a note: single-line text, refused before trimming, then trimmed. */
-function requireTimerNote(value: unknown, what: string): string {
+/**
+ * Validate a timer note or stop description: single-line text, refused before
+ * trimming, then trimmed. The readable label and the submitted control key are
+ * supplied separately so a multiline refusal always names its own control.
+ */
+function requireTimerNote(value: unknown, what: string, control: string): string {
   if (typeof value !== "string") {
     throw new ValidationError(`${what} must be a string`);
   }
   if (/[\r\n\u2028\u2029]/.test(value)) {
-    throw new ValidationError(`${what} must be single-line text`);
+    throw new ValidationError(
+      `${what} must be single-line text`,
+      timerFieldDiagnostic(control, "multiline_text"),
+    );
   }
   return value.trim();
 }
@@ -2279,7 +2287,7 @@ function requireTimerStart(value: unknown): {
           }
           return record.kind as TimerKind;
         })();
-  const note = record.note === undefined ? "" : requireTimerNote(record.note, "timer.note");
+  const note = record.note === undefined ? "" : requireTimerNote(record.note, "timer.note", "note");
   return { placement, kind, note };
 }
 
@@ -2289,7 +2297,7 @@ function requireTimerStop(value: unknown): { readonly description?: string; read
   const record = requireKeyRecord(value, what);
   requireClosedKeys(record, TIMER_STOP_KEYS, what);
   const description =
-    record.description === undefined ? undefined : requireTimerNote(record.description, `${what}.description`);
+    record.description === undefined ? undefined : requireTimerNote(record.description, `${what}.description`, "description");
   const endedAt =
     record.endedAt === undefined ? undefined : requireTimerTimestamp(record.endedAt, `${what}.endedAt`);
   return {
@@ -3525,7 +3533,7 @@ class StoreImpl implements Store {
         options.replacement === true
           ? " Stop the current timer with an earlier end time first."
           : " Choose an earlier end time to stop this timer.";
-      const guidance = new ValidationError(`${error.message}${recovery}`);
+      const guidance = new ValidationError(`${error.message}${recovery}`, error.diagnostic);
       (guidance as ValidationError & { field?: string }).field =
         (error as ValidationError & { field?: string }).field;
       throw guidance;
@@ -3778,11 +3786,15 @@ class StoreImpl implements Store {
         );
         const endMs = new Date(correctedAt).getTime();
         if (endMs < startMs) {
-          throw new ValidationError("The corrected end must not be before the timer start");
+          throw new ValidationError(
+            "The corrected end must not be before the timer start",
+            timerFieldDiagnostic("endTime", "saved_end_before_start"),
+          );
         }
         if (endMs > bound) {
           throw new ValidationError(
             "The corrected end must not be after the original, current or clock instant",
+            timerFieldDiagnostic("endTime", "saved_end_after_bound"),
           );
         }
         const pauses = current.pauseHistory ?? [];
@@ -3809,7 +3821,7 @@ class StoreImpl implements Store {
           requireEntryMinutes(details.minutes, current.minutes);
         } catch (error) {
           if (!(error instanceof ValidationError)) throw error;
-          const guidance = new ValidationError(`${error.message} Choose an earlier end time.`);
+          const guidance = new ValidationError(`${error.message} Choose an earlier end time.`, error.diagnostic);
           (guidance as ValidationError & { field?: string }).field =
             (error as ValidationError & { field?: string }).field;
           throw guidance;
