@@ -648,6 +648,41 @@ describe("real submissions use the structured diagnostic", () => {
     assert.equal(retry.status, 303);
     assert.equal(retry.headers.location, "/clients/client-1/kanban");
     assert.equal(ws.store.snapshot().tasks.find((t) => t.id === "task-1")?.status, "waiting");
+
+    // The route itself returns a FormError whose diagnostic names the task
+    // status and its ordered vocabulary, not just a rendered message.
+    const { kanbanRoutes } = await import("../src/kanban-pages.ts");
+    const routes = kanbanRoutes(ws.store);
+    await ws.store.createTask({ clientId: "client-1", engagementId: "engagement-1", title: "Next", status: "open" });
+    await assert.rejects(
+      async () => {
+        await routes.move.post!.render({
+          method: "POST",
+          path: "/tasks/task-2/move",
+          form: {
+            scopeKind: "client",
+            scopeId: "client-1",
+            id: "task-2",
+            clientId: "client-1",
+            engagementId: "engagement-1",
+            projectId: "",
+            status: "paused",
+          },
+        });
+      },
+      (error: unknown) => {
+        assert.ok(error instanceof FormError);
+        assert.equal(error.message, `task.status must be one of ${TASK_STATUSES.join(", ")}`);
+        assert.deepEqual(error.diagnostic, {
+          kind: "record_field",
+          family: "task",
+          field: "status",
+          reason: "invalid_choice",
+          allowed: [...TASK_STATUSES],
+        });
+        return true;
+      },
+    );
   });
 
   it("D4: an unclassified refusal stays summary-only and keeps the submitted value", async () => {
