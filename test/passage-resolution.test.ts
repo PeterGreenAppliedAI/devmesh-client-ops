@@ -521,9 +521,10 @@ describe("passage resolution: base-anchor resolution end to end", () => {
       }
       assert.deepEqual(server.store.snapshot(), structuredClone(snapshotBefore), "no resolver request wrote anything");
       // A wrong meeting, transcript or source id in the path is a 404 too.
+      const current = server.store.snapshot();
       const other = await server.store.createMeeting({
-        clientId: server.store.snapshot().clients[0].id,
-        engagementId: (await server.store.snapshot()).engagements[0].id,
+        clientId: current.clients[0].id,
+        engagementId: current.engagements[0].id,
         title: "Other",
         date: "2026-09-10",
         notes: "N.",
