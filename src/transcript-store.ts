@@ -94,6 +94,8 @@ import {
   PersistenceError,
   ValidationError,
   type Meeting,
+  type TranscriptFieldDiagnostic,
+  type ValidationDiagnostic,
 } from "./model.ts";
 import {
   openStore,
@@ -280,9 +282,9 @@ function requireRecord(value: unknown, what: string, keys: readonly string[]): R
   return record;
 }
 
-function requireNonblank(value: unknown, what: string): string {
+function requireNonblank(value: unknown, what: string, diagnostic?: ValidationDiagnostic): string {
   if (typeof value !== "string" || value.trim() === "") {
-    throw new ValidationError(`${what} must be a nonblank string`);
+    throw new ValidationError(`${what} must be a nonblank string`, diagnostic);
   }
   return value;
 }
@@ -306,6 +308,23 @@ function sha256Hex(bytes: Uint8Array): string {
 function importedResult(outcome: ImportOutcome): ImportResult {
   if (!outcome.ok) throw new ValidationError("unreachable: a refused import has no result");
   return (outcome as { ok: true; result: ImportResult }).result;
+}
+
+/** The source control an input refusal concerns. */
+type TranscriptSourceKind = "paste" | "file";
+
+/** The transcript diagnostic for a refusal about one raw input source. */
+function inputRefused(
+  source: TranscriptSourceKind,
+  code: string,
+): TranscriptFieldDiagnostic {
+  return {
+    kind: "transcript_field",
+    reason: "input_refused",
+    field: source === "paste" ? "paste" : "file",
+    source,
+    code,
+  };
 }
 
 /** The source id for an original of a transcript: the canonical content and its distinct bytes. */
@@ -572,8 +591,16 @@ function requireAssertions(
     if (!Object.hasOwn(fields, name)) return;
     const supplied = fields[name];
     if (supplied !== expected) {
+      const diagnostic: TranscriptFieldDiagnostic = {
+        kind: "transcript_field",
+        reason: "conflicting_assertion",
+        assertedKey: name,
+        supplied,
+        expected,
+      };
       throw new ValidationError(
         `Submitted ${name} ${JSON.stringify(supplied)} conflicts with the URL's ${name} ${JSON.stringify(expected)}`,
+        diagnostic,
       );
     }
   };
@@ -581,8 +608,16 @@ function requireAssertions(
   assert("engagementId", scope.engagementId);
   if (Object.hasOwn(fields, "meetingId")) {
     if (create) {
+      const diagnostic: TranscriptFieldDiagnostic = {
+        kind: "transcript_field",
+        reason: "conflicting_assertion",
+        assertedKey: "meetingId",
+        supplied: fields.meetingId,
+        expected: "",
+      };
       throw new ValidationError(
         `Submitted meetingId ${JSON.stringify(fields.meetingId)} conflicts with a create that names no meeting`,
+        diagnostic,
       );
     }
     assert("meetingId", scope.meeting?.id ?? "");
@@ -603,14 +638,20 @@ function requireInput(
   const hasPaste = paste !== undefined && paste !== "";
   const hasFile = file !== null;
   if (hasPaste === hasFile) {
+    const diagnostic: TranscriptFieldDiagnostic = {
+      kind: "transcript_field",
+      reason: "source_exclusivity",
+      field: PASTE_CONTROL,
+    };
     throw new ValidationError(
       "Submit exactly one transcript: a nonempty paste or a selected file, never both and never neither",
+      diagnostic,
     );
   }
   if (hasFile) {
     const selected = file as SubmissionFile;
     if (selected.filename === "") {
-      throw new ValidationError("the submitted file must have a nonempty filename");
+      throw new ValidationError("the submitted file must have a nonempty filename", inputRefused("file", "nonempty_filename"));
     }
     return { kind: "file", bytes: new Uint8Array(selected.bytes), filename: selected.filename };
   }
@@ -632,7 +673,16 @@ function createRequest(
   scope: ResolvedScope,
 ): { target: TranscriptTarget; engagementOnly: boolean } {
   if (!Object.hasOwn(fields, "title") || !Object.hasOwn(fields, "date")) {
-    throw new ValidationError("creating a meeting needs a title and a date");
+    const missing: string[] = [];
+    if (!Object.hasOwn(fields, "title")) missing.push("title");
+    if (!Object.hasOwn(fields, "date")) missing.push("date");
+    const diagnostic: TranscriptFieldDiagnostic = {
+      kind: "transcript_field",
+      reason: "omitted_create_controls",
+      field: missing[0]!,
+      missing,
+    };
+    throw new ValidationError("creating a meeting needs a title and a date", diagnostic);
   }
   let projectId: string | undefined;
   let engagementOnly = false;
@@ -643,8 +693,16 @@ function createRequest(
     } else {
       const selected = snapshot.projects.find((p) => p.id === supplied);
       if (selected === undefined || selected.engagementId !== scope.engagementId) {
+        const diagnostic: TranscriptFieldDiagnostic = {
+          kind: "transcript_field",
+          reason: "project_outside_engagement",
+          field: "projectId",
+          projectId: supplied,
+          engagementId: scope.engagementId,
+        };
         throw new ValidationError(
           `Submitted projectId ${JSON.stringify(supplied)} is not a project of engagement ${JSON.stringify(scope.engagementId)}`,
+          diagnostic,
         );
       }
       projectId = selected.id;
@@ -894,7 +952,10 @@ class TranscriptStoreImpl implements TranscriptStore {
     const kind = record.kind;
     if (kind === "paste") {
       if ("bytes" in record || "filename" in record) {
-        throw new ValidationError("transcript input carries exactly one raw paste or file, not both");
+        throw new ValidationError(
+          "transcript input carries exactly one raw paste or file, not both",
+          { kind: "transcript_field", reason: "source_exclusivity", field: "paste" },
+        );
       }
       if (typeof record.text !== "string") {
         throw new ValidationError("transcript input.text must be a string");
@@ -902,25 +963,38 @@ class TranscriptStoreImpl implements TranscriptStore {
       // The paste's own limit is the core adapter's refusal, classified like
       // every other refusal, so an oversized paste is not an argument error.
       const outcome = importPastedText(record.text);
-      return this.accepted(outcome, false);
+      return this.accepted(outcome, false, "paste");
     }
     if (kind !== "file") {
-      throw new ValidationError('transcript input.kind must be "paste" or "file"');
+      throw new ValidationError(
+        'transcript input.kind must be "paste" or "file"',
+        { kind: "transcript_field", reason: "input_refused", code: "invalid_kind" },
+      );
     }
     if ("text" in record) {
-      throw new ValidationError("transcript input carries exactly one raw paste or file, not both");
+      throw new ValidationError(
+        "transcript input carries exactly one raw paste or file, not both",
+        { kind: "transcript_field", reason: "source_exclusivity", field: "paste" },
+      );
     }
     if (!(record.bytes instanceof Uint8Array)) {
-      throw new ValidationError("transcript input.bytes must be a Uint8Array");
+      throw new ValidationError(
+        "transcript input.bytes must be a Uint8Array",
+        inputRefused("file", "invalid_bytes"),
+      );
     }
-    const filename = requireNonblank(record.filename, "transcript input.filename");
+    const filename = requireNonblank(
+      record.filename,
+      "transcript input.filename",
+      inputRefused("file", "nonempty_filename"),
+    );
     const bytes = new Uint8Array(record.bytes);
     // The adapters classify an unsupported extension (`unsupported_format`) and
     // an oversized original (`too_large`) as content refusals, not argument
     // errors; the import keeps that classification and writes nothing.
     const format = fileFormat(filename);
     if (format === "unsupported") throw unsupportedFormat(filename);
-    if (bytes.length > MAX_TRANSCRIPT_BYTES) throw tooLarge("original", bytes.length);
+    if (bytes.length > MAX_TRANSCRIPT_BYTES) throw tooLarge("original", bytes.length, "file");
     let outcome: ImportOutcome;
     if (format === "docx") {
       outcome = (await importDocx(bytes, filename, this.docxParser)) as ImportOutcome;
@@ -929,11 +1003,11 @@ class TranscriptStoreImpl implements TranscriptStore {
     } else {
       outcome = importFileBytes(bytes, filename);
     }
-    return this.accepted(outcome, true);
+    return this.accepted(outcome, true, "file");
   }
 
   /** Accept a successful import, refusing a refusal as a classified refusal. */
-  private accepted(outcome: ImportOutcome, file: boolean): PreparedImport {
+  private accepted(outcome: ImportOutcome, file: boolean, source: TranscriptSourceKind): PreparedImport {
     if (!outcome.ok) {
       const refusal = (
         outcome as {
@@ -941,13 +1015,16 @@ class TranscriptStoreImpl implements TranscriptStore {
           refusal: { code: string; message: string; supportedExports: readonly string[] };
         }
       ).refusal;
-      const error = new ValidationError(`transcript_refused: ${refusal.message}`);
+      const error = new ValidationError(
+        `transcript_refused: ${refusal.message}`,
+        inputRefused(source, refusal.code),
+      );
       (error as ValidationError & { code?: string; refusal?: unknown }).code = "parser_refused";
       (error as ValidationError & { code?: string; refusal?: unknown }).refusal = refusal;
       throw error;
     }
     const result = importedResult(outcome);
-    requireWellFormed(result);
+    requireWellFormed(result, source);
     const pastedText = file ? undefined : result.originalText;
     return {
       result,
@@ -990,8 +1067,16 @@ class TranscriptStoreImpl implements TranscriptStore {
       const clientId = requireNonblank(rawClientId, "transcript target.create.clientId");
       const engagementId = requireNonblank(rawEngagementId, "transcript target.create.engagementId");
       const projectId = optionalNonblank(rawProjectId, "transcript target.create.projectId");
-      const title = requireNonblank(rawTitle, "transcript target.create.title");
-      const date = requireNonblank(rawDate, "transcript target.create.date");
+      const title = requireNonblank(
+        rawTitle,
+        "transcript target.create.title",
+        { kind: "record_field", family: "meeting", field: "title", reason: "required" },
+      );
+      const date = requireNonblank(
+        rawDate,
+        "transcript target.create.date",
+        { kind: "transcript_field", reason: "blank_date", field: "date" },
+      );
       const notes = optionalText(rawNotes, "transcript target.create.notes");
       return Object.freeze({
         create: Object.freeze({
@@ -1754,8 +1839,8 @@ function fileFormat(filename: string): ImportFormat | "unsupported" {
  * adapter's own refusal code and guidance, exactly like a refusal the adapters
  * return.
  */
-function refusedImport(code: string, message: string): ValidationError {
-  const error = new ValidationError(`transcript_refused: ${message}`);
+function refusedImport(code: string, message: string, source: TranscriptSourceKind): ValidationError {
+  const error = new ValidationError(`transcript_refused: ${message}`, inputRefused(source, code));
   const refusal = Object.freeze({ code, message, supportedExports: SUPPORTED_EXPORTS });
   (error as ValidationError & { code?: string; refusal?: unknown }).code = "parser_refused";
   (error as ValidationError & { code?: string; refusal?: unknown }).refusal = refusal;
@@ -1767,19 +1852,21 @@ function unsupportedFormat(filename: string): ValidationError {
   return refusedImport(
     "unsupported_format",
     `The file ${JSON.stringify(filename)} is not a supported format; import pasted text, or a UTF-8 .txt or .md file.`,
+    "file",
   );
 }
 
 /** The refusal for content that exceeds the inclusive byte limit. */
-function tooLarge(what: string, length: number): ValidationError {
+function tooLarge(what: string, length: number, source: TranscriptSourceKind): ValidationError {
   return refusedImport(
     "too_large",
     `The ${what} content is ${length} bytes; it must be at most ${MAX_TRANSCRIPT_BYTES} bytes. Nothing was truncated.`,
+    source,
   );
 }
 
 /** Require the import's text to be well-formed Unicode within the limit. */
-function requireWellFormed(result: ImportResult): void {
+function requireWellFormed(result: ImportResult, source: TranscriptSourceKind): void {
   if (canonicalize(result.extractedText) !== result.canonicalText) {
     throw new ValidationError("the import's canonical text is not its extracted text's canonical content");
   }
@@ -1791,7 +1878,7 @@ function requireWellFormed(result: ImportResult): void {
       throw new ValidationError(`the import's ${what} is not well-formed Unicode`);
     }
     if (utf8Length(text) > MAX_TRANSCRIPT_BYTES) {
-      throw tooLarge(what, utf8Length(text));
+      throw tooLarge(what, utf8Length(text), source);
     }
   }
 }

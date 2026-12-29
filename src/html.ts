@@ -578,6 +578,7 @@ export function renderFormError(
     error.fieldErrors,
     error.fields,
     error.presentation !== undefined,
+    error.values,
   );
   const body = renderForm({
     action: error.action,
@@ -585,6 +586,7 @@ export function renderFormError(
     values: error.values,
     errors,
     summary: error.message,
+    diagnostic: error.diagnostic,
     // A record form keeps its own primary wording and grouping; a form without
     // that metadata keeps the `Try again` default it has always had.
     ...(error.presentation === undefined
@@ -675,11 +677,18 @@ export function renderFormSummary(
   errors: readonly FieldError[] = [],
   fields: readonly FieldSpec[] = [],
   presentation?: FormPresentation,
+  diagnostic?: ValidationDiagnostic,
+  values: Readonly<Record<string, string>> = {},
 ): string {
-  const shown = displayMessages(fields, presentation !== undefined);
+  const recordForm = presentation !== undefined;
+  const shown = displayMessages(fields, recordForm, diagnostic);
   const items = errors.map((error) => {
     const field = fields.find((candidate) => candidate.name === error.field && candidate.hidden !== true);
-    return `<li>${escapeHtml(error.display ?? shown(error.message, field))}</li>`;
+    const text =
+      error.display ??
+      displayForError(error, field, diagnostic, fields, recordForm, values) ??
+      shown(error.message, field);
+    return `<li>${escapeHtml(text)}</li>`;
   });
   // The alert lists every reported problem in the user's own words. The form's
   // own message is the alert's sentence only when no listed field error carries
@@ -704,79 +713,50 @@ export function renderFormSummary(
 function displayMessages(
   fields: readonly FieldSpec[],
   recordForm: boolean,
+  diagnostic?: ValidationDiagnostic,
 ): (message: string, field?: FieldSpec) => string {
   return (message, field) =>
-    (field === undefined ? undefined : recordReason(message, field, fields, recordForm)) ??
+    (field === undefined ? undefined : diagnosticReason(diagnostic, field, recordForm)) ??
     displayMessage(message, fields);
 }
 
 /**
- * The user's own words for a field's refusal, when the message names exactly
- * that field and states one of the reasons the validator is known to use: a
- * missing value, a date it cannot read, or a value outside the offered set.
- * The instruction is built from the field's base label (its `(optional)`
- * suffix left out), so it reads the same in the alert and beside the control.
- * A message about another control, a quoted value, or any other reason returns
- * undefined and is translated word for word as before.
+ * The wording one reported error is shown with: its explicit display first,
+ * then a structured reason derived from the diagnostic and the control it
+ * names, then — for an independently reported error on a blank required control
+ * beside a different field's diagnostic — that control's own required
+ * instruction, and otherwise the quote-aware label substitution.
  */
-function recordReason(
-  message: string,
-  field: FieldSpec,
+function displayForError(
+  error: FieldError,
+  field: FieldSpec | undefined,
+  diagnostic: ValidationDiagnostic | undefined,
   fields: readonly FieldSpec[],
   recordForm: boolean,
+  values: Readonly<Record<string, string>>,
 ): string | undefined {
-  if (namedVisibleField(message, fields) !== field.name) return undefined;
-  // Only the validator's complete messages are recognised: the whole message is
-  // `<field> must be <reason>`, with no leading or trailing text. The subject is
-  // the record-qualified field path (`task.dueDate`, `work item.title`). A
-  // refusal that names another record's field, quotes a value or carries any
-  // other reason is not one of these shapes and falls through to the
-  // quote-aware label substitution.
-  const complete = /^(.*\S) must be (.+)$/u.exec(message);
-  if (complete === null || !subjectNamesField(complete[1], field)) return undefined;
-  const reason = complete[2];
-  if (reason === "nonblank") return `${field.label} is required`;
+  if (error.display !== undefined) return error.display;
+  if (field === undefined) return undefined;
+  const derived = diagnosticReason(diagnostic, field, recordForm);
+  if (derived !== undefined) return derived;
+  const submitted = error.value ?? values[field.name];
   if (
-    recordForm &&
-    field.type === "date" &&
-    (reason === "a YYYY-MM-DD date" || reason === "a real calendar date")
+    diagnostic !== undefined &&
+    diagnosticFieldName(diagnostic) !== field.name &&
+    field.required === true &&
+    submitted === ""
   ) {
-    return `Enter a valid date for ${lowerLabel(field)}`;
-  }
-  const choice = /^one of (.+)$/u.exec(reason);
-  if (choice !== null && offeredChoice(field, choice[1])) {
-    return `Choose a valid ${lowerLabel(field)}`;
+    return `${field.label} is required`;
   }
   return undefined;
 }
 
-/**
- * True when a refusal's subject is exactly the field's own name: a bare control
- * name (`dueDate`) on its own, or the record-qualified path the store writes
- * (`task.dueDate`, `work item.title`), whose leading words are the record's own
- * family words.
- */
-function subjectNamesField(subject: string, field: FieldSpec): boolean {
-  const words = subject.split(/\s+/u);
-  const last = words[words.length - 1] ?? "";
-  if (fieldName(last) !== field.name) return false;
-  if (!last.includes(".")) return words.length === 1;
-  return words.slice(0, -1).every((word) => RECORD_PREFIXES.has(word));
-}
-
-/**
- * True when an enum refusal's allowed list is exactly the values the select
- * offers. A message that lists another set (a refusal about a value from
- * another enum, which the validator states with this enum's own values only
- * when the field itself is the select's) is not an instruction about the
- * offered choices, so it falls through to the label substitution.
- */
-function offeredChoice(field: FieldSpec, allowed: string): boolean {
-  if (field.type !== "select") return false;
-  const offered = (field.options ?? []).map((option) => option.value);
-  const listed = allowed.split(/, /u);
-  if (offered.length === 0 || listed.length !== offered.length) return false;
-  return listed.every((value, index) => value === offered[index]);
+/** The visible control key a structured diagnostic names, when it names one. */
+function diagnosticFieldName(diagnostic: ValidationDiagnostic | undefined): string | undefined {
+  if (diagnostic === undefined) return undefined;
+  if (diagnostic.kind === "record_field") return diagnostic.field;
+  if (diagnostic.kind === "transcript_field") return diagnostic.field;
+  return undefined;
 }
 
 /** A field's base label in lower case, for an instruction such as `due date`. */
@@ -847,16 +827,12 @@ function displayMessage(message: string, fields: readonly FieldSpec[]): string {
     // A qualified field name is always a reference. A bare control name is a
     // reference only where it introduces the problem: as the message's first
     // word before its reason, immediately before a quoted value, or in the
-    // store's known missing-field wording that lists the controls a form needs
-    // (`creating a meeting needs a title and a date`). A bare word that merely
-    // appears in ordinary prose (the "date" at the end of a date reason,
-    // "file" in import guidance) is left exactly as written.
+    // word that merely appears in ordinary prose (the "date" at the end of a
+    // date reason, "file" in import guidance) is left exactly as written.
     const reference =
       cleaned.includes(".") ||
       (firstWord && next !== undefined && /^(must|is|has|cannot|should|was|does)\b/.test(next)) ||
-      followedByQuotedValue(parts, index) ||
-      namedInRequiredList(words, wordIndex - 1, labels) ||
-      namedInAlternativeList(words, wordIndex - 1);
+      followedByQuotedValue(parts, index);
     if (!reference) {
       rebuilt.push(word);
       continue;
@@ -866,76 +842,6 @@ function displayMessage(message: string, fields: readonly FieldSpec[]): string {
   }
   return rebuilt.join("");
 }
-
-/**
- * True when a word names one of the controls a refusal's known missing-field
- * wording lists: a list introduced by `needs`, `requires`, `missing` or
- * `without`, whose items may be separated by articles, `and`/`or`, descriptive
- * words and other listed controls (`needs a title and a date`). Only a word
- * that is one of the form's own control names is a reference; ordinary prose
- * after the introducer ends the list.
- */
-function namedInRequiredList(
-  words: readonly string[],
-  index: number,
-  labels: ReadonlyMap<string, string>,
-): boolean {
-  for (let candidate = index - 1; candidate >= 0; candidate -= 1) {
-    const name = wordName(words[candidate]);
-    if (REQUIRED_LIST_INTRODUCERS.has(name)) return true;
-    if (REQUIRED_LIST_FILLERS.has(name)) continue;
-    if (labels.has(name)) continue;
-    return false;
-  }
-  return false;
-}
-
-/** The bare field name a message word carries, without punctuation or padding. */
-function wordName(word: string): string {
-  const leading = /^[^A-Za-z0-9_]*/.exec(word)?.[0] ?? "";
-  const trailing = /[^A-Za-z0-9_\]]*$/.exec(word)?.[0] ?? "";
-  return word
-    .slice(leading.length, word.length - trailing.length)
-    .replace(/[[][0-9]+[]]/g, "");
-}
-
-/**
- * True when a word names one of the controls a refusal's known "exactly one"
- * wording offers as alternatives: the source controls of a transcript import
- * (`Submit exactly one transcript: a nonempty paste or a selected file, never
- * both and never neither`). The wording introduces a choice between controls,
- * so a word after it that is one of the form's own control names is a
- * reference. Ordinary prose outside that wording is left exactly as written.
- */
-function namedInAlternativeList(words: readonly string[], index: number): boolean {
-  for (let candidate = index - 1; candidate >= 0; candidate -= 1) {
-    if (wordName(words[candidate]) !== "exactly") continue;
-    return wordName(words[candidate + 1] ?? "") === "one";
-  }
-  return false;
-}
-
-/** Wording that introduces the controls a refusal says the form needs. */
-const REQUIRED_LIST_INTRODUCERS: ReadonlySet<string> = new Set([
-  "needs",
-  "requires",
-  "missing",
-  "without",
-]);
-
-/** Wording that may sit between an introducer and the controls it lists. */
-const REQUIRED_LIST_FILLERS: ReadonlySet<string> = new Set([
-  "a",
-  "an",
-  "the",
-  "and",
-  "or",
-  "real",
-  "valid",
-  "nonblank",
-  "nonempty",
-  "positive",
-]);
 
 /** True when the next non-whitespace text after a word opens a quoted value. */
 function followedByQuotedValue(parts: readonly MessagePart[], index: number): boolean {
@@ -1017,161 +923,7 @@ function splitMessageParts(message: string): MessagePart[] {
 }
 
 /**
- * The visible control a refusal message names, when the message names one.
- *
- * A message names a field only by its actual identity: the qualified form the
- * store uses (`task.title`, `meeting.date`, `engagement.status`) or a bare
- * word that is exactly one of the visible controls' names (`projectId`). A
- * word inside a quoted submitted value, and an incidental word that merely
- * reads like a field name, is not a field reference. A parent link
- * (`engagementId`, `clientId`) and any other hidden control is never matched,
- * so an identity or parent problem stays in the summary alone.
- *
- * The message is read as the text outside every complete quoted value: a
- * quoted value may itself contain spaces, field-like words and even an escaped
- * quote (`\"`), and none of it is ever a field reference. So a parent value
- * that quotes a field name (such as `engagementId "title"`) never marks that
- * visible control. A name outside the quotes may still introduce a quoted
- * value (`projectId: "..."`) and is named as usual.
- *
- * A message that names one of the form's hidden controls (an identity or
- * parent link) in text that the user did not submit is about that link, so it
- * reports no visible control and stays in the summary alone: an unassignable
- * project message (`projectId "p" does not belong to engagementId "e"`)
- * names the hidden engagement link, not the project select. A hidden control is
- * named only by its qualified form (`task.id`): an identity link is never
- * named by a bare message word, because an incidental word such as `id` in
- * `No project with id "p"` is ordinary text, not a field reference. A parent
- * link may still be named bare, as its refusals do (`engagementId "e"`).
- */
-export function namedVisibleField(
-  message: string,
-  fields: readonly FieldSpec[],
-): string | undefined {
-  const visible = new Set<string>();
-  const hidden = new Set<string>();
-  for (const field of fields) {
-    if (field.hidden === true) hidden.add(field.name);
-    else visible.add(field.name);
-  }
-  const unquotedWords = wordsOutsideQuotes(message);
-  // The hidden controls named in the message's own text (never a quoted value).
-  // A hidden control whose qualified name is named (`task.id`) is about that
-  // control; the message then reports no visible control and stays in the
-  // summary alone.
-  const namesHidden = unquotedWords.some((word) => {
-    const name = hiddenName(word);
-    return name !== undefined && hidden.has(name);
-  });
-  for (const word of unquotedWords) {
-    const name = fieldName(word);
-    // A hidden control has no visible field of its own, and a message about
-    // one stays in the summary alone rather than marking a visible control.
-    if (name === "" || hidden.has(name) || namesHidden) continue;
-    if (visible.has(name)) return name;
-  }
-  return undefined;
-}
-
-/** The field a message word names, if it names one: a qualified name
- * (`task.title`, `task.dueDate:`) names the part after its record prefix, and
- * a bare word must be a control's exact name. Padded indexes are ignored. */
-function fieldName(word: string): string {
-  const unquoted = word.replace(/[[][0-9]+[]]/g, "").replace(/[:;,]$/, "");
-  if (unquoted === "") return "";
-  return unquoted.includes(".") ? unquoted.slice(unquoted.lastIndexOf(".") + 1) : unquoted;
-}
-
-/** The hidden control a message word names, if it names one: a qualified name
- * (`task.id`) names it, and so does a bare parent link (`engagementId`), as the
- * parent refusals name it. A bare `id` is not a reference: it is an incidental
- * word of ordinary text (`No project with id "p"`). */
-function hiddenName(word: string): string | undefined {
-  const cleaned = word.replace(/[[][0-9]+[]]/g, "").replace(/[:;,]$/, "");
-  if (cleaned === "") return undefined;
-  if (cleaned.includes(".")) return fieldName(cleaned);
-  return cleaned === "id" ? undefined : cleaned;
-}
-
-/**
- * The text words of a message that lie outside every complete quoted value.
- * A quoted value opens at a quote character that begins a word (`"`, `'` or a
- * backtick) and runs until the next same quote that closes it; an escaped
- * quote (`\"`, `\'`) is part of the value it does not close. An unclosed quote
- * runs to the end of the message, so the rest of the message stays treated as
- * value text rather than as field references. A quote inside a word (such as
- * an apostrophe) is not a value opener.
- */
-function wordsOutsideQuotes(message: string): readonly string[] {
-  const words: string[] = [];
-  let word = "";
-  let quote: string | null = null;
-  for (let index = 0; index < message.length; index += 1) {
-    const char = message[index];
-    if (quote !== null) {
-      if (char === "\\" && message[index + 1] === quote) {
-        index += 1;
-        continue;
-      }
-      if (char === quote) quote = null;
-      continue;
-    }
-    if (char === "\"" || char === "'" || char === "`") {
-      // A quote inside a word (such as an apostrophe) is not a value opener.
-      if (word === "") quote = char;
-      continue;
-    }
-    if (/\s/.test(char)) {
-      if (word !== "") words.push(word);
-      word = "";
-      continue;
-    }
-    word += char;
-  }
-  if (word !== "") words.push(word);
-  return words;
-}
-
-/**
- * The field problems a refusal message reports: the visible control it names,
- * with the submitted value the form holds. A message that names no visible
- * control (a hidden identity or parent link, or a record the form cannot
- * name) reports nothing and stays in the summary alone.
- *
- * `selected` names the control a form boundary already knows the refusal is
- * about, by its field identity (the project select), together with the value
- * the submission gave it. It is used only when the message names no visible
- * control of its own and its own text (outside every quoted value) quotes
- * exactly that submitted value as a complete reference (`No project with id
- * "project-99"`). The value is compared as the text the message carries, so
- * the store's JSON-encoded form (`\"`, `\\`, `\n`, `\t`) matches a value
- * that contains a quote, a backslash or a newline. Then the problem is
- * associated with that control, whatever other control happens to hold the
- * same text, so an unknown value the user selected points at the choice that
- * has to be corrected. It never overrides a message that names a visible
- * control, and a message about a hidden identity or parent link (a submitted
- * parent mismatch, an unassignable parent chain) names a different value or a
- * hidden link, so it stays in the summary alone.
- */
-export function fieldErrorsFor(
-  message: string,
-  values: Readonly<Record<string, string>>,
-  fields: readonly FieldSpec[],
-  selected?: { readonly field: string; readonly value: string },
-): readonly FieldError[] {
-  const named = namedVisibleField(message, fields);
-  if (named !== undefined) return [fieldErrorFor(named, message, values, fields)];
-  if (selected === undefined || selected.value === "") return [];
-  // A selected control that is not a visible control of this form (a hidden
-  // link, or a name the form does not carry) has no control to associate.
-  const field = fields.find((candidate) => candidate.name === selected.field && candidate.hidden !== true);
-  if (field === undefined) return [];
-  if (!quotesSubmittedValue(message, selected.value)) return [];
-  return [fieldErrorFor(field.name, message, values, fields)];
-}
-
-/**
- * The structured counterpart of `fieldErrorsFor`: the visible control a
+ * The one shared diagnostic association helper: the visible control a
  * structured record-field refusal names, by its exact field identity, with the
  * submitted value the form holds. A refusal about an absent, hidden or unknown
  * control reports nothing and stays in the summary alone; a missing-record
@@ -1183,10 +935,10 @@ export function fieldErrorsForDiagnostic(
   values: Readonly<Record<string, string>>,
   fields: readonly FieldSpec[],
 ): readonly FieldError[] {
-  if (diagnostic === undefined || diagnostic.kind !== "record_field") return [];
-  const field = fields.find(
-    (candidate) => candidate.name === diagnostic.field && candidate.hidden !== true,
-  );
+  const name = diagnosticFieldName(diagnostic);
+  if (diagnostic === undefined || name === undefined) return [];
+  if (diagnostic.kind !== "record_field" && diagnostic.kind !== "transcript_field") return [];
+  const field = fields.find((candidate) => candidate.name === name && candidate.hidden !== true);
   if (field === undefined) return [];
   return [fieldErrorFor(field.name, message, values, fields)];
 }
@@ -1258,7 +1010,9 @@ function diagnosticReason(
   field: FieldSpec,
   recordForm: boolean,
 ): string | undefined {
-  if (diagnostic === undefined || diagnostic.kind !== "record_field") return undefined;
+  if (diagnostic === undefined) return undefined;
+  if (diagnostic.kind === "transcript_field") return undefined;
+  if (diagnostic.kind !== "record_field") return undefined;
   if (diagnostic.field !== field.name) return undefined;
   switch (diagnostic.reason) {
     case "required":
@@ -1294,14 +1048,14 @@ function withDiagnosticDisplay(
   errors: readonly FieldError[],
   fields: readonly FieldSpec[],
   recordForm: boolean,
+  values: Readonly<Record<string, string>> = {},
 ): readonly FieldError[] {
   return errors.map((error) => {
     if (error.display !== undefined) return { ...error };
     const field = fields.find(
       (candidate) => candidate.name === error.field && candidate.hidden !== true,
     );
-    if (field === undefined) return { ...error };
-    const display = diagnosticReason(diagnostic, field, recordForm);
+    const display = displayForError(error, field, diagnostic, fields, recordForm, values);
     if (display !== undefined) return { ...error, display };
     // A tagged unoffered choice whose own vocabulary differs from the options
     // the control offers is not an instruction about those choices: the
@@ -1311,7 +1065,7 @@ function withDiagnosticDisplay(
       diagnostic !== undefined &&
       diagnostic.kind === "record_field" &&
       diagnostic.reason === "invalid_choice" &&
-      diagnostic.field === field.name
+      diagnostic.field === error.field
     ) {
       return { ...error, display: displayMessage(error.message, fields) };
     }
@@ -1330,125 +1084,6 @@ function fieldErrorFor(
   const value = values[name] ?? field?.value;
   return value === undefined ? { field: name, message } : { field: name, message, value };
 }
-
-/**
- * True when a refusal message quotes the submitted value of the selected
- * control as the value it cannot find or match, outside any field reference:
- * the message's own text quotes exactly that value as one complete quoted
- * value (`No project with id "project-99"`) and names no hidden parent link.
- * The quoted text is decoded the way the message wrote it (the store writes
- * it with `JSON.stringify`), so an invalid value holding a double quote, a
- * backslash, a newline or a tab still matches its own serialized message.
- * Then the value the user selected is the problem, so the presentation
- * boundary associates the message with that control. A message about a hidden
- * parent link (a parent chain that needs a submitted parent) names that link
- * and stays in the summary alone.
- */
-function quotesSubmittedValue(message: string, value: string): boolean {
-  if (quotedReference(message, value) === undefined) return false;
-  const parents = new Set(["clientId", "engagementId"]);
-  const linked = wordsOutsideQuotes(message).some((word) => {
-    const name = hiddenName(word);
-    return name !== undefined && parents.has(name);
-  });
-  return !linked;
-}
-
-/** The quoted reference in a message that carries `value`; undefined when no
- * quoted reference carries it. A quoted reference is a complete quoted value
- * that is delimited as a value in the message: it opens at a quote character
- * that begins a word and closes at the matching quote (escaped quotes belong
- * to the value) before a word boundary, so the value appears as a whole
- * (`"project-99"`, `"project-99" is not a project`) and never as a fragment
- * of a longer value (`"project-99x"`). A reference is not required to be the
- * whole quoted value, so a message that qualifies a value (`"project-99" (not
- * a project)`) still carries it. */
-function quotedReference(message: string, value: string): string | undefined {
-  if (value === "") return undefined;
-  const opens = /("|'|`)/g;
-  for (let match = opens.exec(message); match !== null; match = opens.exec(message)) {
-    // A quote inside a word (such as an apostrophe) opens no value.
-    if (match.index > 0 && !/\s/.test(message[match.index - 1])) continue;
-    const quote = match[1];
-    let raw = "";
-    let closed = false;
-    let end = message.length;
-    for (let index = match.index + match[0].length; index < message.length; index += 1) {
-      const char = message[index];
-      if (char === "\\" && quote === "\"" && message[index + 1] === "\\") {
-        // A JSON double-quoted value escapes a backslash as `\\`, so a value
-        // ending in a backslash carries an escaped pair just before the
-        // closing quote; the pair belongs to the value, not to its end.
-        raw += char + (message[index + 1] ?? "");
-        index += 1;
-        continue;
-      }
-      if (char === "\\" && message[index + 1] === quote) {
-        raw += char + quote;
-        index += 1;
-        continue;
-      }
-      if (char === quote) {
-        closed = true;
-        end = index;
-        break;
-      }
-      raw += char;
-    }
-    if (!closed || (end + 1 !== message.length && !/\s/.test(message[end + 1]))) continue;
-    if (decodedQuotedText(raw, quote) === value) return raw;
-  }
-  return undefined;
-}
-
-/**
- * The value a quoted reference carries, decoded the way the message's writer
- * encoded it. A message that carries JSON (the store's `JSON.stringify`)
- * quotes its values with a double quote and escapes `\"`, `\\`, `\/`,
- * `\b`, `\f`, `\n`, `\r`, `\t` and `\uXXXX`; other escapes are left as
- * written. A single-quoted or backtick-quoted reference carries its text as
- * written, escaped quotes included.
- */
-function decodedQuotedText(raw: string, quote: string): string {
-  if (quote !== "\"") return raw;
-  let decoded = "";
-  let index = 0;
-  while (index < raw.length) {
-    const char = raw[index];
-    if (char !== "\\") {
-      decoded += char;
-      index += 1;
-      continue;
-    }
-    const next = raw[index + 1];
-    const simple = JSON_ESCAPES[next];
-    if (simple !== undefined) {
-      decoded += simple;
-      index += 2;
-      continue;
-    }
-    if (next === "u" && /^[0-9a-fA-F]{4}$/.test(raw.slice(index + 2, index + 6))) {
-      decoded += String.fromCharCode(Number.parseInt(raw.slice(index + 2, index + 6), 16));
-      index += 6;
-      continue;
-    }
-    decoded += char + (next ?? "");
-    index += next === undefined ? 1 : 2;
-  }
-  return decoded;
-}
-
-/** The JSON escapes a double-quoted reference may carry, decoded. */
-const JSON_ESCAPES: Readonly<Record<string, string>> = Object.freeze({
-  '"': '"',
-  "\\": "\\",
-  "/": "/",
-  b: "\b",
-  f: "\f",
-  n: "\n",
-  r: "\r",
-  t: "\t",
-});
 
 /**
  * Render a form that posts to a fixed internal destination. The action is an
@@ -1480,6 +1115,8 @@ export function renderForm(options: {
    * keeps the `Save` default or the caller's own `submitLabel`.
    */
   readonly presentation?: FormPresentation;
+  /** The structured refusal the errors come from, when the caller knows it. */
+  readonly diagnostic?: ValidationDiagnostic;
   /**
    * An optional prefix for every control's id, so several forms can share
    * one page without repeating a control id. Absent, ids keep the plain
@@ -1491,10 +1128,10 @@ export function renderForm(options: {
   const values = options.values ?? {};
   const errors = options.errors ?? [];
   const presentation = options.presentation;
-  const shown = displayMessages(options.fields, presentation !== undefined);
+  const shown = displayMessages(options.fields, presentation !== undefined, options.diagnostic);
   const parts: string[] = [];
   if (options.summary !== undefined) {
-    parts.push(renderFormSummary(options.summary, errors, options.fields, presentation));
+    parts.push(renderFormSummary(options.summary, errors, options.fields, presentation, options.diagnostic, values));
   }
   const enctype = options.enctype === undefined ? "" : ` enctype="${escapeHtml(options.enctype)}"`;
   // The refused full engagement edit form is the one record correction that

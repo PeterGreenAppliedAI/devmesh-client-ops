@@ -30,7 +30,7 @@ import { isEffectivelyArchived } from "./archive.ts";
 import { archiveNotice } from "./archive-pages.ts";
 import {
   escapeHtml,
-  fieldErrorsFor,
+  fieldErrorsForDiagnostic,
   FormError,
   renderForm,
   renderPage,
@@ -41,7 +41,7 @@ import {
   type Page,
 } from "./html.ts";
 import { engagementImportHref, meetingImportHref, projectImportHref } from "./meeting-pages.ts";
-import { MissingRecordError, ValidationError } from "./model.ts";
+import { MissingRecordError, ValidationError, type ValidationDiagnostic } from "./model.ts";
 import type { Client, Engagement, Meeting, Project, Snapshot, Store } from "./store.ts";
 import { transcriptService as buildTranscriptService, type TranscriptConflict, type TranscriptImportResult, type TranscriptStore } from "./transcript-store.ts";
 import { submitTranscript } from "./transcript-import.ts";
@@ -669,11 +669,12 @@ function formFailure(
   for (const field of fields) {
     if (!field.hidden && Object.hasOwn(values, field.name)) filled[field.name] = values[field.name];
   }
-  const errors = fieldErrorsFor(error.message, filled, fields).map((fieldError) =>
-    withDisplayText(fieldError, filled, scope),
+  const diagnostic = error instanceof ValidationError ? error.diagnostic : undefined;
+  const errors = fieldErrorsForDiagnostic(diagnostic, error.message, filled, fields).map((fieldError) =>
+    withDisplayText(fieldError, filled, scope, diagnostic),
   );
   const shownNotice = notice === "" ? importGuidance() : `${notice}\n${importGuidance()}`;
-  return new FormError(error.message, filled, errors, fields, action)
+  return new FormError(error.message, filled, errors, fields, action, diagnostic)
     .withNotice(shownNotice)
     .withEnctype(MULTIPART_FORM_ENCTYPE)
     .withPresentation(presentation);
@@ -690,20 +691,64 @@ function withDisplayText(
   error: FieldError,
   values: Readonly<Record<string, string>>,
   scope: ImportScope,
+  diagnostic?: ValidationDiagnostic,
 ): FieldError {
-  if (error.field === "title" && error.message === "transcript target.create.title must be a nonblank string") {
-    return { ...error, display: "Title is required" };
-  }
-  if (error.field === "projectId" && scope.kind !== "meeting") {
-    const supplied = values.projectId ?? "";
-    const refused =
-      `Submitted projectId ${JSON.stringify(supplied)} ` +
-      `is not a project of engagement ${JSON.stringify(scope.engagement.id)}`;
-    if (supplied !== "" && error.message === refused) {
-      return { ...error, display: "Choose a project in this engagement" };
+  if (diagnostic === undefined) return error;
+  if (diagnostic.kind === "record_field") {
+    if (diagnostic.field !== error.field) return error;
+    switch (diagnostic.reason) {
+      case "required":
+        return { ...error, display: `${fieldLabelFor(error.field, scope)} is required` };
+      case "invalid_date":
+        return { ...error, display: `Enter a valid date for ${fieldLabelFor(error.field, scope).toLowerCase()}` };
+      case "invalid_choice":
+      case "invalid_field":
+      case "invalid_project_id":
+      case "invalid_rate_precision":
+      case "negative_rate":
+      case "blank_confirmed_description":
+      case "multiline_description":
+        return error;
     }
   }
-  return error;
+  if (diagnostic.kind !== "transcript_field") return error;
+  if (diagnostic.field !== undefined && diagnostic.field !== error.field) return error;
+  switch (diagnostic.reason) {
+    case "project_outside_engagement": {
+      if (error.field !== "projectId" || scope.kind === "meeting") return error;
+      const supplied = values.projectId ?? "";
+      if (diagnostic.projectId !== supplied || diagnostic.engagementId !== scope.engagement.id) return error;
+      return { ...error, display: "Choose a project in this engagement" };
+    }
+    case "omitted_create_controls": {
+      const labels = ["title", "date"].map((name) => fieldLabelFor(name, scope));
+      return { ...error, display: `creating a meeting needs a ${labels.join(" and a ")}` };
+    }
+    case "source_exclusivity": {
+      const [pasteLabel, fileLabel] = [
+        fieldLabelFor(PASTE_CONTROL, scope),
+        fieldLabelFor(FILE_CONTROL, scope),
+      ];
+      return {
+        ...error,
+        display:
+          `Submit exactly one transcript: a nonempty ${pasteLabel} or a selected ${fileLabel}, ` +
+          "never both and never neither",
+      };
+    }
+    case "blank_date":
+      return { ...error, display: `${fieldLabelFor(error.field ?? "date", scope)} is required` };
+    case "conflicting_assertion":
+    case "input_refused":
+      return error;
+  }
+}
+
+/** The visible control label the transcript form shows for a control name. */
+function fieldLabelFor(name: string, scope: ImportScope): string {
+  const fields = scope.kind === "meeting" ? SOURCE_FIELDS : [...CREATE_FIELDS, ...SOURCE_FIELDS];
+  const field = fields.find((candidate) => candidate.name === name);
+  return field === undefined ? name : field.label;
 }
 
 /**
