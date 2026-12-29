@@ -725,7 +725,7 @@ describe("passage bookmark recovery: D4", () => {
       assert.ok(stoppedPages.length >= 1, "the stopped reader pages are walked");
       const resolved = await get(server.origin, `${P}/resolve/${encodeURIComponent(continuation.anchor)}`);
       assert.equal(resolved.status, 303, "the continuation identity resolves while the timer is stopped");
-      assert.ok(resolved.headers.location!.startsWith(`${P}#`), "the resolved bookmark names the base page's row");
+      assert.ok(String(resolved.headers.location).startsWith(`${P}#`), "the resolved bookmark names the base page's row");
 
       await browserFixture.withPage({ origin: server.origin, path: "/" }, VIEWPORT, async (page) => {
         const requests = watchRequests(page);
