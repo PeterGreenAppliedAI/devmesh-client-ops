@@ -474,6 +474,7 @@ describe("D4 prefix-less preview corrections", () => {
     reword(captured, "Choose something.");
     assert.notEqual(captured.error.diagnostic, undefined, "the replay keeps its structured diagnostic");
     let replaying = true;
+    let replayed = false;
     const { base } = await started(
       (real) =>
         wrapping(real, {
@@ -481,10 +482,15 @@ describe("D4 prefix-less preview corrections", () => {
             const snapshot = realSnapshot();
             if (!replaying) return snapshot;
             replaying = false;
-            // The one-shot getter throws the reworded real refusal into the
-            // route validator once; every later snapshot is the untouched one.
+            // The one-shot getter hands the reworded real refusal to the route
+            // exactly where the validator reads the workspace prefix, so the
+            // response is built from the reworded sentence and its diagnostic
+            // rather than from the validator's original wording. The submitted
+            // suffix is accepted first, which is why the prefix read is the
+            // boundary the refusal enters through.
             return Object.defineProperty({ ...snapshot }, "settings", {
               get: () => {
+                replayed = true;
                 throw captured.error;
               },
               enumerable: true,
@@ -498,8 +504,9 @@ describe("D4 prefix-less preview corrections", () => {
     const reply = await send(base, {
       method: "POST",
       path: "/time/invoice-memo/preview",
-      form: { suffix: "", from: "2026-12-14", to: "2026-12-16" },
+      form: { suffix: "12", from: "2026-12-14", to: "2026-12-16" },
     });
+    assert.equal(replayed, true, "the reworded refusal reached the route validator");
     assert.equal(reply.status, 400, `the prefix-less preview is refused (${reply.body.slice(0, 300)})`);
     const page = new Page(reply.body);
     const prerequisite = page.withAttr("data-invoice-prefix-missing");
