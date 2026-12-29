@@ -289,6 +289,38 @@ interface DerivedCorrection extends FieldError {
   readonly identity: string;
 }
 
+/** The placement control one diagnostic names, when it names one. */
+function placementFieldOf(diagnostic: ValidationDiagnostic | undefined): string | undefined {
+  if (diagnostic === undefined) return undefined;
+  if (diagnostic.kind === "missing_record") {
+    if (diagnostic.family === "client") return "clientId";
+    if (diagnostic.family === "engagement") return "engagementId";
+    if (diagnostic.family === "project") return "projectId";
+    return undefined;
+  }
+  if (diagnostic.kind === "placement") {
+    const selector = diagnostic.selector;
+    return selector === "clientId" || selector === "engagementId" || selector === "projectId"
+      ? selector
+      : undefined;
+  }
+  return undefined;
+}
+
+/** The missing-record identity of one submitted selector's own value. */
+function missingIdentityFor(field: string, values: SavedValues): string | undefined {
+  const family =
+    field === "clientId"
+      ? "client"
+      : field === "engagementId"
+        ? "engagement"
+        : field === "projectId"
+          ? "project"
+          : undefined;
+  const submitted = values[field] ?? "";
+  return family === undefined || submitted === "" ? undefined : `missing:${family}:${submitted}`;
+}
+
 /** The structured identity of one placement refusal, shared by parser and store diagnostics. */
 function placementIdentity(diagnostic: ValidationDiagnostic | undefined): string | undefined {
   if (diagnostic === undefined) return undefined;
@@ -1902,35 +1934,63 @@ export function renderManualEditor(input: EditorInput): string {
   // independently discovered placement correction follows them.
   const rawSummary = input.summary ?? "";
   const rawIdentity = placementIdentity(input.diagnostic);
-  const matched = rawIdentity === undefined
+  // A structured refusal only names a derived correction when its control
+  // association agrees: the diagnostic's own control must be the correction's
+  // control, so a summary error on one control is never reconciled with the
+  // reason derived for another.
+  const matchedIdentity = rawIdentity === undefined
     ? undefined
-    : derived.find((candidate) => candidate.identity === rawIdentity);
-  let consumed = matched;
+    : derived.find(
+        (candidate) =>
+          candidate.identity === rawIdentity && candidate.field === placementFieldOf(input.diagnostic),
+      );
+  let summaryConsumed = false;
   const mergedErrors: FieldError[] = [];
   for (const fieldError of errors) {
-    const target = fieldError.message === rawSummary
-      ? consumed ?? derived.find((candidate) => candidate.field === fieldError.field && candidate.message === fieldError.message)
-      : derived.find((candidate) => candidate.field === fieldError.field && candidate.message === fieldError.message);
+    const summaryError = rawSummary !== "" && fieldError.message === rawSummary;
+    const target = summaryError
+      ? (matchedIdentity !== undefined && matchedIdentity.field === fieldError.field ? matchedIdentity : undefined) ??
+        derived.find(
+          (candidate) =>
+            candidate.field === fieldError.field &&
+            candidate.identity === missingIdentityFor(fieldError.field, values),
+        ) ??
+        derived.find((candidate) => candidate.field === fieldError.field && candidate.message === fieldError.message)
+      : derived.find(
+          (candidate) =>
+            candidate.field === fieldError.field &&
+            candidate.identity === rawIdentity &&
+            candidate.message === fieldError.message,
+        ) ??
+        derived.find((candidate) => candidate.field === fieldError.field && candidate.message === fieldError.message);
     if (target === undefined) {
       mergedErrors.push(fieldError);
       continue;
     }
-    if (target === consumed) consumed = target;
+    if (summaryError && target === matchedIdentity) summaryConsumed = true;
     mergedErrors.push({ ...fieldError, display: target.display ?? target.message });
   }
-  if (rawSummary !== "" && consumed !== undefined && !mergedErrors.some((error) => error.message === rawSummary)) {
-    const value = values[consumed.field];
+  // A summary the listed errors never carried still names its own derived
+  // correction, attached to the control the diagnostic actually names.
+  if (
+    rawSummary !== "" &&
+    matchedIdentity !== undefined &&
+    !summaryConsumed &&
+    !mergedErrors.some((error) => error.message === rawSummary)
+  ) {
+    const value = values[matchedIdentity.field];
     mergedErrors.push({
-      field: consumed.field,
+      field: matchedIdentity.field,
       message: rawSummary,
       ...(value === undefined ? {} : { value }),
-      display: consumed.display ?? consumed.message,
+      display: matchedIdentity.display ?? matchedIdentity.message,
     });
+    summaryConsumed = true;
   }
   for (const candidate of derived) {
-    // The derived reason consumed by the structured refusal is represented by
-    // that reconciled error alone; every independent correction follows.
-    if (candidate === consumed) continue;
+    // The derived reason consumed by a reconciled refusal is represented by
+    // that error alone; every independent correction follows.
+    if (candidate === matchedIdentity && summaryConsumed) continue;
     const display = candidate.display ?? candidate.message;
     const existing = mergedErrors.findIndex(
       (error) => error.field === candidate.field && (error.display ?? error.message) === display,

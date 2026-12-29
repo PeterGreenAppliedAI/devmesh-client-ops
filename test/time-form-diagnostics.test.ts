@@ -167,16 +167,66 @@ describe("placement reconciliation", () => {
       assert.ok(visibleText(page.having("role", "alert")[0]).includes("Launch is unavailable. Choose another project or select Unassigned."));
     } finally { await app.close(); }
   });
-  it("keeps the disappeared-engagement association beside the original missing diagnostic", async () => {
+  it("D2: reconciles the Support/Launch retry with 30 minutes through a reworded refused placement and saves Unassigned", async () => {
+    const workspace = await openReviewWorkspace();
+    let origin = "";
+    let close = async (): Promise<void> => undefined;
+    try {
+      const store = workspace.store;
+      await seedPlacement(store);
+      const reworded = new Proxy(store, {
+        get(target, property, receiver) {
+          if (property === "createTimeEntry") {
+            return async (input: Parameters<Store["createTimeEntry"]>[0]) => {
+              try {
+                return await target.createTimeEntry(input);
+              } catch (error) {
+                if (error instanceof Error) error.message = "Please revise.";
+                throw error;
+              }
+            };
+          }
+          const value = Reflect.get(target, property, receiver) as unknown;
+          return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+        },
+      });
+      const routes: Routes = registerRoutes(reworded, { now: reviewNow });
+      const started: StartedServer = await startServer({ store: reworded, port: 0, routes, now: reviewNow });
+      origin = started.origin;
+      close = async (): Promise<void> => { await started.close(); };
+      const conflict = "Launch belongs to Build, not Support. Choose another project or select Unassigned.";
+      const refused = await send(origin, { method: "POST", path: "/new/time-entry", form: { clientId: "client-1", engagementId: "engagement-2", projectId: "project-1", date: "2026-12-18", minutes: "30", kind: "prep", description: "Planning", action: "confirm" } });
+      assert.equal(refused.status, 400);
+      const alert = alertOf(refused.body);
+      assert.equal(alert.replace(/\s+/gu, " ").trim(), conflict, "the alert states only the named conflict");
+      const form = readForm(refused.body);
+      assert.deepEqual(form.inlineErrors("projectId"), [conflict], "Project carries only the named conflict");
+      assert.equal(alert.includes("Please revise."), false, "the reworded store sentence is not shown");
+      const unassigned = { ...form.values, projectId: "", action: "confirm" };
+      const saved = await send(origin, { method: "POST", path: "/new/time-entry", form: unassigned });
+      assert.equal(saved.status, 303);
+      assert.equal(saved.headers.location, "/time");
+      const entries = workspace.store.snapshot().timeEntries ?? [];
+      assert.equal(entries.length, 1);
+      assert.equal(entries[0]!.minutes, 30);
+      assert.equal(entries[0]!.state, "confirmed");
+      assert.equal(entries[0]!.engagementId, "engagement-2");
+      assert.equal(entries[0]!.projectId, undefined);
+    } finally {
+      await close();
+      await workspace.close();
+    }
+  });
+  it("reconciles a disappeared engagement independently and keeps the missing-project correction on Project", async () => {
     const app = await openReviewServer();
     try {
       await seedPlacement(app.store);
       const reversed = new Proxy(app.store, {
         get(target, property, receiver) {
           if (property === "createTimeEntry") {
-            return async (input: any) => {
+            return async (input: Parameters<Store["createTimeEntry"]>[0]) => {
               await target.setArchived("engagement", input.engagementId, true);
-              try { return await target.createTimeEntry(input); } catch (error) { throw error; }
+              return target.createTimeEntry(input);
             };
           }
           const value = Reflect.get(target, property, receiver) as unknown;
@@ -185,11 +235,18 @@ describe("placement reconciliation", () => {
       });
       const started = await openReviewServerWithStore(reversed);
       try {
-        const refused = await send(started.origin, { method: "POST", path: "/new/time-entry", form: { clientId: "client-1", engagementId: "engagement-2", projectId: "", date: "2026-12-18", minutes: "30", kind: "prep", description: "Planning", action: "confirm" } });
+        const refused = await send(started.origin, { method: "POST", path: "/new/time-entry", form: { clientId: "client-1", engagementId: "engagement-1", projectId: "project-1", date: "2026-12-18", minutes: "30", kind: "prep", description: "Planning", action: "confirm" } });
         assert.equal(refused.status, 400);
         const form = readForm(refused.body);
-        assert.equal(controlOf(form, "engagementId").value, "");
+        assert.equal(controlOf(form, "engagementId").value, "", "the archived engagement displays the empty choice");
+        assert.equal(controlOf(form, "projectId").value, "project-1", "the selected project stays selected");
         assert.equal(controlOf(form, "description").value, "Planning");
+        const alert = alertOf(refused.body);
+        assert.ok(alert.includes("Build is unavailable. Choose another engagement."), "the disappeared engagement is explained independently");
+        assert.ok(alert.includes("Launch is unavailable. Choose another project or select Unassigned."), "the missing project correction is retained on Project");
+        assert.deepEqual(form.inlineErrors("engagementId"), ["Build is unavailable. Choose another engagement."]);
+        assert.deepEqual(form.inlineErrors("projectId"), ["Launch is unavailable. Choose another project or select Unassigned."]);
+        assert.equal((app.store.snapshot().timeEntries ?? []).length, 0);
       } finally { await started.close(); }
     } finally { await app.close(); }
   });
