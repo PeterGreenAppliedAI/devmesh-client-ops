@@ -477,7 +477,6 @@ export async function patchTaskOperation(
   readonly changes: Readonly<Record<string, { readonly old: string | null; readonly new: string | null }>>;
 }> {
   const taskId = optionalString(args, "taskId") ?? "";
-  visibleTask(store.snapshot(), taskId);
   const edit: TaskEdit = {};
   const title = optionalString(args, "title");
   if (title !== undefined) edit.title = title;
@@ -491,9 +490,6 @@ export async function patchTaskOperation(
   if (status !== undefined) edit.status = status as TaskStatus;
   const priority = optionalString(args, "priority");
   if (priority !== undefined) edit.priority = priority as TaskPriority;
-  // The project selection is resolved again inside the queue, so the project's
-  // visibility is judged against the snapshot the edit is about to replace.
-  projectSelection(store.snapshot(), args, edit);
   if (Object.keys(edit).length === 0 && !hasArgument(args, "projectId")) {
     throw new ValidationError("Supply at least one field to change.");
   }
@@ -505,10 +501,6 @@ export async function patchTaskOperation(
       const current = visibleTask(snapshot, taskId);
       original = current;
       engagementId = current.engagementId;
-      // Re-resolve the project selection from the queued snapshot so a project
-      // hidden since the request is refused before the link is applied.
-      delete edit.projectId;
-      delete edit.clearProject;
       selected = projectSelection(snapshot, args, edit);
     });
     const before = original;
@@ -587,7 +579,6 @@ export async function patchWorkItemOperation(
   readonly changes: Readonly<Record<string, { readonly old: string | null; readonly new: string | null }>>;
 }> {
   const itemId = optionalString(args, "itemId") ?? "";
-  visibleItem(store.snapshot(), itemId);
   const edit: WorkItemEdit = {};
   const title = optionalString(args, "title");
   if (title !== undefined) edit.title = title;
@@ -600,7 +591,6 @@ export async function patchWorkItemOperation(
   if (!EDIT_ITEM_ARGUMENTS.some((key) => hasArgument(args, key))) {
     throw new ValidationError("Supply at least one field to change.");
   }
-  projectSelection(store.snapshot(), args, edit);
   let original: WorkItem | undefined;
   let engagementId = "";
   let selected: string | undefined;
@@ -609,8 +599,6 @@ export async function patchWorkItemOperation(
       const current = visibleItem(snapshot, itemId);
       original = current;
       engagementId = current.engagementId;
-      delete edit.projectId;
-      delete edit.clearProject;
       selected = projectSelection(snapshot, args, edit);
     });
     const before = original;
@@ -660,7 +648,6 @@ export async function patchMeetingOperation(
   readonly changes: Readonly<Record<string, { readonly old: string | null; readonly new: string | null }>>;
 }> {
   const meetingId = optionalString(args, "meetingId") ?? "";
-  visibleMeeting(store.snapshot(), meetingId);
   const edit: MeetingEdit = {};
   const title = optionalString(args, "title");
   if (title !== undefined) edit.title = title;
@@ -671,7 +658,6 @@ export async function patchMeetingOperation(
   if (!EDIT_MEETING_ARGUMENTS.some((key) => hasArgument(args, key))) {
     throw new ValidationError("Supply at least one field to change.");
   }
-  projectSelection(store.snapshot(), args, edit);
   let original: Meeting | undefined;
   let engagementId = "";
   let selected: string | undefined;
@@ -680,8 +666,6 @@ export async function patchMeetingOperation(
       const current = visibleMeeting(snapshot, meetingId);
       original = current;
       engagementId = current.engagementId;
-      delete edit.projectId;
-      delete edit.clearProject;
       selected = projectSelection(snapshot, args, edit);
     });
     const before = original;
@@ -798,7 +782,6 @@ export async function setClientRateOperation(
 }> {
   const clientId = optionalString(args, "clientId") ?? "";
   const hourlyRate = rateEditArgument(args);
-  visibleClient(store.snapshot(), clientId);
   let original: Client | undefined;
   try {
     const saved = await store.updateClient(clientId, { hourlyRate }, (snapshot) => {
@@ -831,7 +814,6 @@ export async function setEngagementRateOperation(
 }> {
   const engagementId = optionalString(args, "engagementId") ?? "";
   const hourlyRate = rateEditArgument(args);
-  visibleEngagement(store.snapshot(), engagementId);
   let original: Engagement | undefined;
   try {
     const saved = await store.updateEngagement(engagementId, { hourlyRate }, (snapshot) => {
