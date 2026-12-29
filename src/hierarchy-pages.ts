@@ -11,7 +11,7 @@ import {
   dataAttr,
   escapeHtml,
   renderField,
-  fieldErrorsFor,
+  fieldErrorsForDiagnostic,
   FormError,
   redirect,
   renderForm,
@@ -33,7 +33,18 @@ import {
 } from "./html.ts";
 import { requireEntryRate, type RateLimits } from "./time-limits.ts";
 import { isEffectivelyArchived } from "./archive.ts";
-import { ENGAGEMENT_STATUSES, MissingRecordError, ROUNDING_RULES, ValidationError, type RoundingRule } from "./model.ts";
+import {
+  choiceDiagnostic,
+  ENGAGEMENT_STATUSES,
+  MissingRecordError,
+  recordFieldDiagnostic,
+  ROUNDING_RULES,
+  ValidationError,
+  type RecordFieldContext,
+  type RecordFamily,
+  type RoundingRule,
+  type ValidationDiagnostic,
+} from "./model.ts";
 import { statusBadge } from "./ui-values.ts";
 import { HISTORY_STYLE } from "./history-controls.ts";
 import { scopedHistory, type ScopedHistory } from "./scoped-history.ts";
@@ -260,19 +271,24 @@ function slotFor(routes: HierarchyRoutes, pattern: HierarchyPath): HierarchyPath
 function findRecord<T extends { readonly id: string }>(
   items: readonly T[],
   rawId: string,
-  kind: string,
+  kind: RecordFamily,
 ): T {
   let id: string;
   try {
     id = decodeURIComponent(rawId);
   } catch {
     // A malformed escape names no record: it is a missing record, not a
-    // malformed request.
+    // malformed request, and without a decoded id there is no exact identity
+    // for a structured diagnostic.
     throw new MissingRecordError(`No ${kind} with id ${JSON.stringify(rawId)}`);
   }
   const found = items.find((item) => item.id === id);
   if (found === undefined) {
-    throw new MissingRecordError(`No ${kind} with id ${JSON.stringify(id)}`);
+    throw new MissingRecordError(`No ${kind} with id ${JSON.stringify(id)}`, undefined, {
+      kind: "missing_record",
+      family: kind,
+      id,
+    });
   }
   return found;
 }
@@ -2070,8 +2086,10 @@ function formFailure(
       filled[field.name] = base[field.name];
     }
   }
-  const errors = rateErrorFields(error, filled, fields) ?? fieldErrorsFor(error.message, filled, fields);
-  return new FormError(error.message, filled, errors, fields, action)
+  const errors =
+    rateErrorFields(error, filled, fields) ??
+    fieldErrorsForDiagnostic(error.diagnostic, error.message, filled, fields);
+  return new FormError(error.message, filled, errors, fields, action, error.diagnostic)
     .withNotice(notice)
     .withPresentation(presentation);
 }
@@ -2166,10 +2184,12 @@ function pickFields(
 function hourlyRateInput(
   values: Readonly<Record<string, string>>,
   mode: "create" | "edit",
+  family: "client" | "engagement",
   previous?: number | null,
   settings?: RateLimits,
 ): { readonly hourlyRate?: number | null } {
   const input: { hourlyRate?: number | null } = {};
+  const context: RecordFieldContext = { family, field: "hourlyRate" };
   if (!Object.hasOwn(values, "hourlyRate")) return input;
   const raw = (values["hourlyRate"] ?? "").trim();
   if (raw === "") {
@@ -2185,16 +2205,20 @@ function hourlyRateInput(
     input.hourlyRate = previous;
     return input;
   }
-  if (!/^[0-9]+(\.[0-9]{1,2})?$/.test(raw)) throw new ValidationError(message);
+  if (!/^[0-9]+(\.[0-9]{1,2})?$/.test(raw)) {
+    throw new ValidationError(message, recordFieldDiagnostic(context, "invalid_field"));
+  }
   const rate = Number(raw);
   // A syntactically valid decimal that converts to a nonfinite number is
   // excessive, not malformed: the shared rule supplies its own range refusal so
   // this page keeps no range constant of its own.
   if (!Number.isFinite(rate)) {
     requireEntryRate(EXCESSIVE_RATE, settings ?? {});
-    throw new ValidationError(message);
+    throw new ValidationError(message, recordFieldDiagnostic(context, "invalid_field"));
   }
-  if (rate < 0) throw new ValidationError(message);
+  if (rate < 0) {
+    throw new ValidationError(message, recordFieldDiagnostic(context, "negative_rate"));
+  }
   input.hourlyRate = rate;
   return input;
 }
@@ -2206,12 +2230,15 @@ function engagementTermsInput(
   settings?: RateLimits,
 ): { readonly hourlyRate?: number | null; readonly roundingRule?: RoundingRule } {
   const input: { hourlyRate?: number | null; roundingRule?: RoundingRule } = {
-    ...hourlyRateInput(values, mode, previous, settings),
+    ...hourlyRateInput(values, mode, "engagement", previous, settings),
   };
   if (Object.hasOwn(values, "roundingRule")) {
     const rule = values["roundingRule"] ?? "";
     if (!(ROUNDING_RULES as readonly string[]).includes(rule)) {
-      throw new ValidationError(`roundingRule must be one of ${ROUNDING_RULES.join(", ")}`);
+      throw new ValidationError(
+        `roundingRule must be one of ${ROUNDING_RULES.join(", ")}`,
+        choiceDiagnostic({ family: "engagement", field: "roundingRule" }, ROUNDING_RULES),
+      );
     }
     input.roundingRule = rule as RoundingRule;
   }
@@ -2236,7 +2263,7 @@ interface EditTarget<T> {
 function editTarget<T extends { readonly id: string }>(
   items: readonly T[],
   request: HierarchyRequest,
-  kind: string,
+  kind: RecordFamily,
 ): EditTarget<T> {
   let id: string;
   try {
@@ -2273,7 +2300,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
     try {
       const client = await store.createClient({
         ...pickFields(values, CLIENT_TEXT_FIELDS),
-        ...hourlyRateInput(values, "create", undefined, rateSettings(snapshot())),
+        ...hourlyRateInput(values, "create", "client", undefined, rateSettings(snapshot())),
       } as ClientCreate);
       return redirect(`/clients/${encodeURIComponent(client.id)}`);
     } catch (error) {
@@ -2306,7 +2333,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
       if (refusal !== null) throw refusal;
       const edit = {
         ...pickFields(values, CLIENT_TEXT_FIELDS),
-        ...hourlyRateInput(values, "edit", client.hourlyRate, rateSettings(snapshot())),
+        ...hourlyRateInput(values, "edit", "client", client.hourlyRate, rateSettings(snapshot())),
       } as ClientEdit;
       await store.updateClient(client.id, edit);
       return redirect(`/clients/${encodeURIComponent(client.id)}`);

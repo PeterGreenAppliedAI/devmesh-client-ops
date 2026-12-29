@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 import { TIMER_BAR_SCRIPT } from "./timer-bar.ts";
 import { TIME_EDITOR_SCRIPT } from "./time-editor-script.ts";
 import { PASSAGE_BOOKMARK_SCRIPT } from "./passage-bookmark-script.ts";
+import type { ValidationDiagnostic } from "./model.ts";
 
 const HTML_ESCAPES: Record<string, string> = {
   "&": "&amp;",
@@ -499,6 +500,13 @@ export class FormError extends Error {
    * default.
    */
   enctype: string;
+  /**
+   * The structured refusal this correction came from, when the route knows it.
+   * The stored `fieldErrors` and their raw messages are untouched; the display
+   * wording for the alert and the inline corrections is derived from this
+   * diagnostic when the form is rendered.
+   */
+  readonly diagnostic?: ValidationDiagnostic;
 
   constructor(
     message: string,
@@ -506,6 +514,7 @@ export class FormError extends Error {
     fieldErrors: readonly FieldError[] = [],
     fields: readonly FieldSpec[] = [],
     action = "/",
+    diagnostic?: ValidationDiagnostic,
   ) {
     super(message);
     this.name = "FormError";
@@ -515,6 +524,7 @@ export class FormError extends Error {
     this.action = action;
     this.notice = "";
     this.enctype = "";
+    this.diagnostic = diagnostic;
   }
   /**
    * Attach the escaped notice to show above the corrected form and return the
@@ -555,11 +565,20 @@ export function renderFormError(
   layout?: LayoutContext,
 ): Page {
   const heading = error.presentation?.engagement?.heading ?? title;
+  // The stored field errors keep their raw messages and any explicit display
+  // wording; the diagnostic's instruction is added to rendering copies so a
+  // direct caller comparing the originals still sees the same objects.
+  const errors = withDiagnosticDisplay(
+    error.diagnostic,
+    error.fieldErrors,
+    error.fields,
+    error.presentation !== undefined,
+  );
   const body = renderForm({
     action: error.action,
     fields: error.fields,
     values: error.values,
-    errors: error.fieldErrors,
+    errors,
     summary: error.message,
     // A record form keeps its own primary wording and grouping; a form without
     // that metadata keeps the `Try again` default it has always had.
@@ -1144,6 +1163,86 @@ export function fieldErrorsFor(
   if (field === undefined) return [];
   if (!quotesSubmittedValue(message, selected.value)) return [];
   return [fieldErrorFor(field.name, message, values, fields)];
+}
+
+/**
+ * The structured counterpart of `fieldErrorsFor`: the visible control a
+ * structured record-field refusal names, by its exact field identity, with the
+ * submitted value the form holds. A refusal about an absent, hidden or unknown
+ * control reports nothing and stays in the summary alone; a missing-record
+ * diagnostic or an untagged refusal reports nothing either.
+ */
+export function fieldErrorsForDiagnostic(
+  diagnostic: ValidationDiagnostic | undefined,
+  message: string,
+  values: Readonly<Record<string, string>>,
+  fields: readonly FieldSpec[],
+): readonly FieldError[] {
+  if (diagnostic === undefined || diagnostic.kind !== "record_field") return [];
+  const field = fields.find(
+    (candidate) => candidate.name === diagnostic.field && candidate.hidden !== true,
+  );
+  if (field === undefined) return [];
+  return [fieldErrorFor(field.name, message, values, fields)];
+}
+
+/**
+ * The user's own instruction for a structured record-field refusal, derived
+ * from the diagnostic and the form's own control: required text names the
+ * control's label, an unoffered choice compares the diagnostic's ordered
+ * vocabulary with the ordered options the select offers, and a date reason
+ * applies only to a date control on a form carrying record presentation
+ * metadata. Everything else returns undefined and the shared wording fallback
+ * handles the raw message.
+ */
+function diagnosticReason(
+  diagnostic: ValidationDiagnostic | undefined,
+  field: FieldSpec,
+  recordForm: boolean,
+): string | undefined {
+  if (diagnostic === undefined || diagnostic.kind !== "record_field") return undefined;
+  if (diagnostic.field !== field.name) return undefined;
+  switch (diagnostic.reason) {
+    case "required":
+      return `${field.label} is required`;
+    case "invalid_choice": {
+      if (field.type !== "select") return undefined;
+      const offered = (field.options ?? []).map((option) => option.value);
+      if (offered.length === 0 || offered.length !== diagnostic.allowed.length) return undefined;
+      if (!diagnostic.allowed.every((value, index) => value === offered[index])) return undefined;
+      return `Choose a valid ${lowerLabel(field)}`;
+    }
+    case "invalid_date":
+      if (!recordForm || field.type !== "date") return undefined;
+      return `Enter a valid date for ${lowerLabel(field)}`;
+    case "invalid_field":
+    case "invalid_project_id":
+    case "invalid_rate_precision":
+    case "negative_rate":
+      return undefined;
+  }
+}
+
+/**
+ * Rendering copies of the form's field errors: an error whose control has a
+ * structured instruction keeps any explicit `display` it was given, and
+ * otherwise takes the diagnostic-derived wording when one applies. The stored
+ * errors the caller passed are never modified.
+ */
+function withDiagnosticDisplay(
+  diagnostic: ValidationDiagnostic | undefined,
+  errors: readonly FieldError[],
+  fields: readonly FieldSpec[],
+  recordForm: boolean,
+): readonly FieldError[] {
+  return errors.map((error) => {
+    if (error.display !== undefined) return { ...error };
+    const field = fields.find(
+      (candidate) => candidate.name === error.field && candidate.hidden !== true,
+    );
+    const display = field === undefined ? undefined : diagnosticReason(diagnostic, field, recordForm);
+    return display === undefined ? { ...error } : { ...error, display };
+  });
 }
 
 /** One field problem for a visible control, with the value the form holds. */
