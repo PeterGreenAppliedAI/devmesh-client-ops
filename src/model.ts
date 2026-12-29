@@ -60,7 +60,14 @@ export interface Project {
 }
 
 /** The record family a structured diagnostic names. */
-export type RecordFamily = "client" | "engagement" | "project" | "task" | "work item" | "meeting";
+export type RecordFamily =
+  | "client"
+  | "engagement"
+  | "project"
+  | "task"
+  | "work item"
+  | "meeting"
+  | "time entry";
 
 /** The reasons a record field refusal carries as structured information. */
 export type RecordFieldReason =
@@ -96,8 +103,45 @@ export interface MissingRecordDiagnostic {
   readonly id: string;
 }
 
+/** The placement control a placement refusal names. */
+export type PlacementSelector = "clientId" | "engagementId" | "projectId";
+
+/** The reasons one placement resolver or parent check reports. */
+export type PlacementReason =
+  | "missing_placement"
+  | "blank_selector"
+  | "zero_eligible_engagements"
+  | "ambiguous_client"
+  | "conflicting_parents"
+  | "blank_link"
+  | "blank_work_link"
+  | "link_mismatch";
+
+/**
+ * A placement resolution refusal: its reason, the selector it concerns, the
+ * record family, the exact supplied identifier, the ambiguous client and the
+ * conflicting link identities the refusal compared.
+ */
+export interface PlacementDiagnostic {
+  readonly kind: "placement";
+  readonly reason: PlacementReason;
+  /** The submitted control the refusal concerns, when one is named. */
+  readonly selector?: PlacementSelector | string;
+  /** The record family the refusal names, when one is named. */
+  readonly family?: RecordFamily;
+  /** The exact supplied identifier the refusal compared. */
+  readonly id?: string;
+  /** The client whose engagements made the choice ambiguous. */
+  readonly clientId?: string;
+  /** Every link identity the refusal compared: supplied ones then the stored one. */
+  readonly links?: readonly string[];
+}
+
 /** Structured validation information carried beside the readable message. */
-export type ValidationDiagnostic = RecordFieldDiagnostic | MissingRecordDiagnostic;
+export type ValidationDiagnostic =
+  | RecordFieldDiagnostic
+  | MissingRecordDiagnostic
+  | PlacementDiagnostic;
 
 /** The record family and exact field key a validator is reporting on. */
 export interface RecordFieldContext {

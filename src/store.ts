@@ -32,6 +32,8 @@ import {
   requireRateCents,
   requireRoundingRule,
   ValidationError,
+  type PlacementSelector,
+  type RecordFamily,
   type Client,
   type Engagement,
   type EngagementStatus,
@@ -1704,6 +1706,15 @@ function requireWorkParents(
   if (parent.clientId !== client) {
     throw new ValidationError(
       `engagementId ${JSON.stringify(engagement)} does not belong to clientId ${JSON.stringify(client)}`,
+      {
+        kind: "placement",
+        reason: "link_mismatch",
+        selector: "engagementId",
+        family: "engagement",
+        id: engagement,
+        clientId: client,
+        links: [engagement, parent.clientId, client],
+      },
     );
   }
   if (projectId === undefined) return;
@@ -1712,6 +1723,14 @@ function requireWorkParents(
   if (found.engagementId !== engagement) {
     throw new ValidationError(
       `projectId ${JSON.stringify(project)} does not belong to engagementId ${JSON.stringify(engagement)}`,
+      {
+        kind: "placement",
+        reason: "link_mismatch",
+        selector: "projectId",
+        family: "project",
+        id: project,
+        links: [project, found.engagementId, engagement],
+      },
     );
   }
 }
@@ -1821,11 +1840,26 @@ function findRecord<T extends { id: string }>(
   if (!found) {
     const message = `No ${kind} with id ${JSON.stringify(id)}`;
     if (kind === "time entry") {
-      throw new MissingRecordError(message, { kind: "time entry", id });
+      throw new MissingRecordError(
+        message,
+        { kind: "time entry", id },
+        { kind: "missing_record", family: "time entry", id },
+      );
     }
-    throw new MissingRecordError(message);
+    throw new MissingRecordError(message, undefined, {
+      kind: "missing_record",
+      family: recordFamilyOf(kind),
+      id,
+    });
   }
   return found;
+}
+
+/** The model's record family for one store kind argument. */
+function recordFamilyOf(kind: string): RecordFamily {
+  if (kind === "item" || kind === "work item") return "work item";
+  if (kind === "client" || kind === "engagement" || kind === "project" || kind === "task" || kind === "meeting") return kind;
+  return "time entry";
 }
 
 /** Copy the fields the caller supplied; omitted fields are absent. */
@@ -1840,7 +1874,13 @@ function supplied<T extends object>(input: T, keys: readonly (keyof T)[]): Parti
 /** Validate a supplied parent link value before checking that it exists. */
 function requireParentId(value: unknown, field: string, kind: string): string {
   if (typeof value !== "string" || value.trim() === "") {
-    throw new ValidationError(`${field} must be a nonblank ${kind} id`);
+    throw new ValidationError(`${field} must be a nonblank ${kind} id`, {
+      kind: "placement",
+      reason: "blank_link",
+      selector: field as PlacementSelector,
+      family: recordFamilyOf(kind),
+      id: typeof value === "string" ? value : undefined,
+    });
   }
   return value;
 }

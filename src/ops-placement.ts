@@ -13,7 +13,7 @@
  * chain and the record fields stays inside the store's write queue.
  */
 import { isEffectivelyArchived } from "./archive.ts";
-import { MissingRecordError, ValidationError } from "./model.ts";
+import { MissingRecordError, ValidationError, type RecordFamily } from "./model.ts";
 import type { Snapshot } from "./store.ts";
 
 /** The hierarchy portion of a snapshot the resolver reads. */
@@ -41,8 +41,18 @@ export interface Placement {
 function requireSuppliedId(argument: string, value: string | undefined): void {
   if (value === undefined) return;
   if (value.trim() === "") {
-    throw new ValidationError(`Argument ${argument} must not be blank.`);
+    throw new ValidationError(`Argument ${argument} must not be blank.`, {
+      kind: "placement",
+      reason: "blank_selector",
+      selector: argument,
+      id: value,
+    });
   }
+}
+
+/** A missing or effectively hidden placement target: family plus exact id. */
+function missingTarget(family: RecordFamily, id: string, message: string): MissingRecordError {
+  return new MissingRecordError(message, undefined, { kind: "missing_record", family, id });
 }
 
 /**
@@ -79,7 +89,10 @@ export function resolvePlacement(
     return resolveEngagement(snapshot, suppliedEngagementId, suppliedClientId);
   }
   if (suppliedClientId === undefined) {
-    throw new ValidationError("Choose a client, engagement or project.");
+    throw new ValidationError("Choose a client, engagement or project.", {
+      kind: "placement",
+      reason: "missing_placement",
+    });
   }
   return resolveClient(snapshot, suppliedClientId);
 }
@@ -92,24 +105,39 @@ function resolveProject(
   suppliedEngagementId: string | undefined,
 ): Placement {
   const project = snapshot.projects.find((item) => item.id === projectId);
+  const projectMessage = `Unknown project ${projectId}.`;
   if (project === undefined || isEffectivelyArchived(snapshot, project)) {
-    throw new MissingRecordError(`Unknown project ${projectId}.`);
+    throw missingTarget("project", projectId, projectMessage);
   }
   const engagement = snapshot.engagements.find(
     (item) => item.id === project.engagementId,
   );
   if (engagement === undefined) {
-    throw new MissingRecordError(`Unknown project ${projectId}.`);
+    throw missingTarget("project", projectId, projectMessage);
   }
   const client = snapshot.clients.find((item) => item.id === engagement.clientId);
   if (client === undefined) {
-    throw new MissingRecordError(`Unknown project ${projectId}.`);
+    throw missingTarget("project", projectId, projectMessage);
   }
   if (suppliedEngagementId !== undefined && suppliedEngagementId !== engagement.id) {
-    throw new ValidationError("The supplied parent IDs do not match.");
+    throw new ValidationError("The supplied parent IDs do not match.", {
+      kind: "placement",
+      reason: "conflicting_parents",
+      selector: "projectId",
+      family: "project",
+      id: projectId,
+      links: [suppliedEngagementId, engagement.id],
+    });
   }
   if (suppliedClientId !== undefined && suppliedClientId !== client.id) {
-    throw new ValidationError("The supplied parent IDs do not match.");
+    throw new ValidationError("The supplied parent IDs do not match.", {
+      kind: "placement",
+      reason: "conflicting_parents",
+      selector: "projectId",
+      family: "project",
+      id: projectId,
+      links: [suppliedClientId, client.id],
+    });
   }
   return { clientId: client.id, engagementId: engagement.id, projectId: project.id };
 }
@@ -121,15 +149,23 @@ function resolveEngagement(
   suppliedClientId: string | undefined,
 ): Placement {
   const engagement = snapshot.engagements.find((item) => item.id === engagementId);
+  const engagementMessage = `Unknown engagement ${engagementId}.`;
   if (engagement === undefined || isEffectivelyArchived(snapshot, engagement)) {
-    throw new MissingRecordError(`Unknown engagement ${engagementId}.`);
+    throw missingTarget("engagement", engagementId, engagementMessage);
   }
   const client = snapshot.clients.find((item) => item.id === engagement.clientId);
   if (client === undefined) {
-    throw new MissingRecordError(`Unknown engagement ${engagementId}.`);
+    throw missingTarget("engagement", engagementId, engagementMessage);
   }
   if (suppliedClientId !== undefined && suppliedClientId !== client.id) {
-    throw new ValidationError("The supplied parent IDs do not match.");
+    throw new ValidationError("The supplied parent IDs do not match.", {
+      kind: "placement",
+      reason: "conflicting_parents",
+      selector: "engagementId",
+      family: "engagement",
+      id: engagementId,
+      links: [suppliedClientId, client.id],
+    });
   }
   return { clientId: client.id, engagementId: engagement.id };
 }
@@ -141,7 +177,7 @@ function resolveEngagement(
 function resolveClient(snapshot: PlacementHierarchy, clientId: string): Placement {
   const client = snapshot.clients.find((item) => item.id === clientId);
   if (client === undefined || isEffectivelyArchived(snapshot, client)) {
-    throw new MissingRecordError(`Unknown client ${clientId}.`);
+    throw missingTarget("client", clientId, `Unknown client ${clientId}.`);
   }
   // Choices keep stored order and every matching visible engagement, whatever
   // its status, and are never sorted, deduplicated, capped or truncated.
@@ -149,7 +185,14 @@ function resolveClient(snapshot: PlacementHierarchy, clientId: string): Placemen
     (item) => item.clientId === client.id && !isEffectivelyArchived(snapshot, item),
   );
   if (choices.length === 0) {
-    throw new ValidationError("Add an engagement before adding work.");
+    throw new ValidationError("Add an engagement before adding work.", {
+      kind: "placement",
+      reason: "zero_eligible_engagements",
+      selector: "engagementId",
+      family: "engagement",
+      id: clientId,
+      clientId: client.id,
+    });
   }
   if (choices.length === 1) {
     return { clientId: client.id, engagementId: choices[0].id };
@@ -157,5 +200,14 @@ function resolveClient(snapshot: PlacementHierarchy, clientId: string): Placemen
   const listed = choices.map((item) => `${item.name} (${item.id})`).join(", ");
   throw new ValidationError(
     `Choose an engagement for ${client.name} (${client.id}) from ${listed}.`,
+    {
+      kind: "placement",
+      reason: "ambiguous_client",
+      selector: "engagementId",
+      family: "engagement",
+      id: clientId,
+      clientId: client.id,
+      links: choices.map((item) => item.id),
+    },
   );
 }
