@@ -1284,7 +1284,8 @@ export class DuePage {
   /** The page's rolling calendar panel, read from its own marked elements. */
   get calendar(): DueCalendar {
     const root = this.page.withAttr("data-due-calendar")[0];
-    const rangeElement = this.page.descendants(root).find((element) => attrOf(element, "data-calendar-range") !== undefined);
+    const titleElement = this.page.first(root, "data-calendar-title");
+    const rangeElement = this.page.first(root, "data-calendar-range");
     const tiles = this.page.within(root, "data-calendar-day").map((tile) => {
       const time = this.page.descendants(tile).find((element) => element.tag === "time");
       const wordsElement = this.page.descendants(time).find((element) => element.tag === "span");
@@ -1304,7 +1305,7 @@ export class DuePage {
       };
     });
     return {
-      heading: visibleText(root === undefined ? undefined : this.page.descendants(root).find((element) => attrOf(element, "data-calendar-title") !== undefined)),
+      heading: visibleText(titleElement),
       range: visibleText(rangeElement),
       rangeDays: this.page
         .descendants(rangeElement)
