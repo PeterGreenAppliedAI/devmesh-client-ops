@@ -69,9 +69,13 @@ export class ValidationError extends Error {
 
 /** Error raised when a referenced record does not exist. */
 export class MissingRecordError extends Error {
-  constructor(message: string) {
+  /** Structured identity of a missing time entry, when the thrower knows it. */
+  readonly record?: { readonly kind: "time entry"; readonly id: string };
+
+  constructor(message: string, record?: { readonly kind: "time entry"; readonly id: string }) {
     super(message);
     this.name = "MissingRecordError";
+    this.record = record;
   }
 }
 

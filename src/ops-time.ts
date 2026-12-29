@@ -53,22 +53,27 @@ function timeEntryRecordIn(
 }
 
 /**
- * One store refusal's API wording for the invoice mutations: a `MissingRecordError`
- * raised by the store's own visibility check names the raw record, so it is
- * rewritten to the same readable `Unknown time entry <id>.` reason the update
- * operation gives, which the API maps to `404`. Every `ValidationError` reason
- * — a draft in the batch, a conflicting invoice number, a missing prefix — is
- * already readable and is passed through unchanged.
+ * One store refusal's API wording for the invoice mutations. A
+ * `MissingRecordError` carrying structured time-entry identity is rewritten to
+ * the same readable `Unknown time entry <id>.` reason the update operation
+ * gives, which the API maps to `404`; the identity, never the exception prose,
+ * supplies the id. A missing-record refusal without valid time-entry metadata
+ * becomes the fresh generic `MissingRecordError("Not found.")`, so the API's
+ * placement-message recognizer cannot forward misleading prose. Every
+ * `ValidationError` reason — a draft in the batch, a conflicting invoice
+ * number, a missing prefix — and every other failure is passed through
+ * unchanged.
  */
 function invoiceFailure(error: unknown): unknown {
   if (!(error instanceof MissingRecordError)) return error;
-  const prefix = "No time entry with id ";
-  if (!error.message.startsWith(prefix)) return error;
-  try {
-    return new MissingRecordError(`Unknown time entry ${JSON.parse(error.message.slice(prefix.length)) as string}.`);
-  } catch {
-    return error;
+  const record = error.record as unknown;
+  if (typeof record === "object" && record !== null) {
+    const { kind, id } = record as { readonly kind?: unknown; readonly id?: unknown };
+    if (kind === "time entry" && typeof id === "string" && id.trim() !== "") {
+      return new MissingRecordError(`Unknown time entry ${id}.`);
+    }
   }
+  return new MissingRecordError("Not found.");
 }
 
 /**

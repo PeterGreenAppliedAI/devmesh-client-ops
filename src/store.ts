@@ -1818,7 +1818,13 @@ function findRecord<T extends { id: string }>(
   kind: string,
 ): T {
   const found = items.find((item) => item.id === id);
-  if (!found) throw new MissingRecordError(`No ${kind} with id ${JSON.stringify(id)}`);
+  if (!found) {
+    const message = `No ${kind} with id ${JSON.stringify(id)}`;
+    if (kind === "time entry") {
+      throw new MissingRecordError(message, { kind: "time entry", id });
+    }
+    throw new MissingRecordError(message);
+  }
   return found;
 }
 
@@ -3616,7 +3622,10 @@ class StoreImpl implements Store {
   private visibleTimeEntry(draft: State, id: string): TimeEntry {
     const current = findRecord(draft.timeEntries, id, "time entry");
     if (isEffectivelyArchived(draft, current)) {
-      throw new MissingRecordError(`No time entry with id ${JSON.stringify(id)}`);
+      throw new MissingRecordError(`No time entry with id ${JSON.stringify(id)}`, {
+        kind: "time entry",
+        id,
+      });
     }
     return current;
   }
