@@ -503,7 +503,7 @@ interface Reply {
   readonly body: string;
 }
 
-/** A real store whose caught updateClient errors get their message rewritten. */
+/** A real store whose caught updateClient/updateEngagement errors get their message rewritten. */
 function patchedStore(
   store: Store,
   rewrite: (error: Error) => Error,
@@ -512,7 +512,7 @@ function patchedStore(
   return new Proxy(store, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
-      if (prop === "updateClient" && typeof value === "function") {
+      if ((prop === "updateClient" || prop === "updateEngagement") && typeof value === "function") {
         return async (...args: unknown[]): Promise<unknown> => {
           if (alwaysThrow) throw rewrite(new Error("unused"));
           try {
