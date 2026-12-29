@@ -926,7 +926,7 @@ function pageByteLength(title: string, body: string, layout?: LayoutContext): nu
  * One planned passages document: the pages the reader actually serves, in
  * order, and the total number of displayed rows across them.
  */
-interface PassagesPlan {
+export interface PassagesPlan {
   readonly pages: readonly (readonly PassageRow[])[];
   readonly totalRows: number;
   /** True when the whole source fit the single, unlinked page. */
