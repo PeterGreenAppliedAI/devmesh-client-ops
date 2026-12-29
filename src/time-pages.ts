@@ -23,7 +23,10 @@ import {
   type Redirect,
 } from "./html.ts";
 import { currentInstant, layoutContextFor, layoutContextForFormError } from "./layout.ts";
-import { MissingRecordError } from "./model.ts";
+import {
+  MissingRecordError,
+  type ValidationDiagnostic,
+} from "./model.ts";
 import { INVOICE_REVIEW_CHANGED } from "./invoice-memo.ts";
 import { isEffectivelyArchived } from "./archive.ts";
 import {
@@ -440,16 +443,38 @@ function entryInstruction(raw: string, values: Readonly<Record<string, string>>)
   return undefined;
 }
 
+/** The submitted control each eligible missing-record family names. */
+const PLACEMENT_SELECTOR_BY_FAMILY: Readonly<Record<string, string>> = Object.freeze({
+  client: "clientId",
+  engagement: "engagementId",
+  project: "projectId",
+});
+
+/**
+ * The submitted control one placement diagnostic names: the resolver's or
+ * parent check's own selector, or the control a missing record's family
+ * implies. Untagged and unrelated diagnostics name none.
+ */
+function placementSelectorOf(diagnostic: ValidationDiagnostic | undefined): string | undefined {
+  if (diagnostic === undefined) return undefined;
+  if (diagnostic.kind === "placement") return diagnostic.selector;
+  if (diagnostic.kind === "missing_record") return PLACEMENT_SELECTOR_BY_FAMILY[diagnostic.family];
+  return undefined;
+}
+
 /**
  * True when one Start timer refusal is a placement diagnostic the store's
  * placement resolver or parent check produced, so it may be presented as a
- * named instruction. Kind and session parsing refusals fail this test and
- * keep their own wording and field associations.
+ * named instruction. Kind and session parsing refusals carry no such
+ * diagnostic and keep their own wording and field associations.
  */
-function isStartPlacementRefusal(raw: string): boolean {
-  return /^(?:The supplied parent IDs do not match\.|Unknown (?:client|engagement|project) |No (?:client|engagement|project) with id |Project .+ does not belong to Engagement |projectId .+ does not belong to engagementId |engagementId .+ does not belong to clientId |Choose a client, engagement or project\.|Choose an engagement for .+\.|Choose a client\.|Add an engagement before adding work\.)/u.test(
-    raw,
-  );
+function isStartPlacementDiagnostic(diagnostic: ValidationDiagnostic | undefined): boolean {
+  if (diagnostic === undefined) return false;
+  if (diagnostic.kind === "missing_record") return PLACEMENT_SELECTOR_BY_FAMILY[diagnostic.family] !== undefined;
+  if (diagnostic.kind === "placement") {
+    return diagnostic.reason !== "blank_link" && diagnostic.reason !== "blank_selector";
+  }
+  return false;
 }
 
 /** Readable placement instruction for one submitted timer-start placement. */
@@ -457,6 +482,7 @@ function timerPlacementInstruction(
   snapshot: Snapshot,
   values: Readonly<Record<string, string>>,
   raw: string,
+  selector: string | undefined,
 ): { readonly field: string; readonly summary: string; readonly errors: readonly FieldError[] } | undefined {
   const options = placementOptions(snapshot);
   const clientId = values.clientId ?? "";
@@ -467,61 +493,117 @@ function timerPlacementInstruction(
     value === undefined
       ? { field, message: rawRefusal === "" ? display : rawRefusal, display }
       : { field, message: rawRefusal === "" ? display : rawRefusal, value, display };
+  if (selector === "projectId" && projectId !== "") {
+    const found = projectPlacementInstruction(options, snapshot, values, projectId, fieldError, rawRefusal);
+    if (found !== undefined) return found;
+  }
+  if (selector === "engagementId" && engagementId !== "") {
+    const found = engagementPlacementInstruction(options, snapshot, values, engagementId, fieldError, rawRefusal);
+    if (found !== undefined) return found;
+  }
+  if (selector === "clientId" && clientId !== "") {
+    const found = clientPlacementInstruction(options, snapshot, clientId, fieldError, rawRefusal);
+    if (found !== undefined) return found;
+  }
   if (projectId !== "") {
-    const visibleProject = options.projects.find((project) => project.id === projectId);
-    const stored = snapshot.projects.find((project) => project.id === projectId);
-    if (visibleProject === undefined) {
-      const instruction = stored === undefined
-        ? "Choose an available project."
-        : `${stored.name} is unavailable. Choose another project or select Engagement only.`;
-      return { field: "projectId", summary: instruction, errors: [fieldError("projectId", projectId, instruction)] };
-    }
-    const owner = options.engagements.find((engagement) => engagement.id === visibleProject.engagementId);
-    const chosen = options.engagements.find((engagement) => engagement.id === engagementId);
-    if (owner !== undefined && chosen !== undefined && owner.id !== chosen.id) {
-      const instruction = `${visibleProject.label} belongs to ${owner.label}, not ${chosen.label}. Choose another project or select Engagement only.`;
-      return { field: "projectId", summary: instruction, errors: [fieldError("projectId", projectId, instruction)] };
-    }
-    if (owner !== undefined && clientId !== "" && owner.clientId !== clientId) {
-      const owningClient = options.clients.find((client) => client.id === owner.clientId);
-      const selectedClient = options.clients.find((client) => client.id === clientId);
-      if (owningClient !== undefined && selectedClient !== undefined) {
-        const instruction = `${visibleProject.label} belongs to ${owningClient.label}, not ${selectedClient.label}. Choose another project or select Engagement only.`;
-        return { field: "projectId", summary: instruction, errors: [fieldError("projectId", projectId, instruction)] };
-      }
-    }
-    return undefined;
+    const found = projectPlacementInstruction(options, snapshot, values, projectId, fieldError, rawRefusal);
+    if (found !== undefined) return found;
   }
   if (engagementId !== "") {
-    const visibleEngagement = options.engagements.find((engagement) => engagement.id === engagementId);
-    if (visibleEngagement === undefined) {
-      const stored = snapshot.engagements.find((engagement) => engagement.id === engagementId);
-      const instruction = stored === undefined
-        ? "Choose an available engagement."
-        : `${stored.name} is unavailable. Choose another engagement.`;
-      return { field: "engagementId", summary: instruction, errors: [fieldError("engagementId", engagementId, instruction)] };
-    }
-    if (clientId !== "" && visibleEngagement.clientId !== clientId) {
-      const owningClient = options.clients.find((client) => client.id === visibleEngagement.clientId);
-      const selectedClient = options.clients.find((client) => client.id === clientId);
-      if (owningClient !== undefined && selectedClient !== undefined) {
-        const instruction = `${visibleEngagement.label} belongs to ${owningClient.label}, not ${selectedClient.label}. Choose an engagement for ${selectedClient.label}.`;
-        return { field: "engagementId", summary: instruction, errors: [fieldError("engagementId", engagementId, instruction)] };
-      }
-    }
-    return undefined;
+    const found = engagementPlacementInstruction(options, snapshot, values, engagementId, fieldError, rawRefusal);
+    if (found !== undefined) return found;
   }
   if (clientId !== "") {
-    const visibleClient = options.clients.find((client) => client.id === clientId);
-    if (visibleClient === undefined) {
-      const stored = snapshot.clients.find((client) => client.id === clientId);
-      const instruction = stored === undefined
-        ? "Choose an available client."
-        : `${stored.name} is unavailable. Choose another client.`;
-      return { field: "clientId", summary: instruction, errors: [fieldError("clientId", clientId, instruction)] };
+    const found = clientPlacementInstruction(options, snapshot, clientId, fieldError, rawRefusal);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+type PlacementOptionsOf = ReturnType<typeof placementOptions>;
+type PlacementFieldError = (field: string, value: string, display: string) => FieldError;
+type PlacementInstruction = { readonly field: string; readonly summary: string; readonly errors: readonly FieldError[] };
+
+/** The unavailable or incompatible project instruction for one submitted project. */
+function projectPlacementInstruction(
+  options: PlacementOptionsOf,
+  snapshot: Snapshot,
+  values: Readonly<Record<string, string>>,
+  projectId: string,
+  fieldError: PlacementFieldError,
+  rawRefusal: string,
+): PlacementInstruction | undefined {
+  const clientId = values.clientId ?? "";
+  const engagementId = values.engagementId ?? "";
+  const visibleProject = options.projects.find((project) => project.id === projectId);
+  const stored = snapshot.projects.find((project) => project.id === projectId);
+  if (visibleProject === undefined) {
+    const instruction = stored === undefined
+      ? "Choose an available project."
+      : `${stored.name} is unavailable. Choose another project or select Engagement only.`;
+    return { field: "projectId", summary: instruction, errors: [fieldError("projectId", projectId, instruction)] };
+  }
+  const owner = options.engagements.find((engagement) => engagement.id === visibleProject.engagementId);
+  const chosen = options.engagements.find((engagement) => engagement.id === engagementId);
+  if (owner !== undefined && chosen !== undefined && owner.id !== chosen.id) {
+    const instruction = `${visibleProject.label} belongs to ${owner.label}, not ${chosen.label}. Choose another project or select Engagement only.`;
+    return { field: "projectId", summary: instruction, errors: [fieldError("projectId", projectId, instruction)] };
+  }
+  if (owner !== undefined && clientId !== "" && owner.clientId !== clientId) {
+    const owningClient = options.clients.find((client) => client.id === owner.clientId);
+    const selectedClient = options.clients.find((client) => client.id === clientId);
+    if (owningClient !== undefined && selectedClient !== undefined) {
+      const instruction = `${visibleProject.label} belongs to ${owningClient.label}, not ${selectedClient.label}. Choose another project or select Engagement only.`;
+      return { field: "projectId", summary: instruction, errors: [fieldError("projectId", projectId, instruction)] };
     }
   }
   return undefined;
+}
+
+/** The unavailable or incompatible engagement instruction for one submitted engagement. */
+function engagementPlacementInstruction(
+  options: PlacementOptionsOf,
+  snapshot: Snapshot,
+  values: Readonly<Record<string, string>>,
+  engagementId: string,
+  fieldError: PlacementFieldError,
+  rawRefusal: string,
+): PlacementInstruction | undefined {
+  const clientId = values.clientId ?? "";
+  const visibleEngagement = options.engagements.find((engagement) => engagement.id === engagementId);
+  if (visibleEngagement === undefined) {
+    const stored = snapshot.engagements.find((engagement) => engagement.id === engagementId);
+    const instruction = stored === undefined
+      ? "Choose an available engagement."
+      : `${stored.name} is unavailable. Choose another engagement.`;
+    return { field: "engagementId", summary: instruction, errors: [fieldError("engagementId", engagementId, instruction)] };
+  }
+  if (clientId !== "" && visibleEngagement.clientId !== clientId) {
+    const owningClient = options.clients.find((client) => client.id === visibleEngagement.clientId);
+    const selectedClient = options.clients.find((client) => client.id === clientId);
+    if (owningClient !== undefined && selectedClient !== undefined) {
+      const instruction = `${visibleEngagement.label} belongs to ${owningClient.label}, not ${selectedClient.label}. Choose an engagement for ${selectedClient.label}.`;
+      return { field: "engagementId", summary: instruction, errors: [fieldError("engagementId", engagementId, instruction)] };
+    }
+  }
+  return undefined;
+}
+
+/** The unavailable client instruction for one submitted client. */
+function clientPlacementInstruction(
+  options: PlacementOptionsOf,
+  snapshot: Snapshot,
+  clientId: string,
+  fieldError: PlacementFieldError,
+  _rawRefusal: string,
+): PlacementInstruction | undefined {
+  const visibleClient = options.clients.find((client) => client.id === clientId);
+  if (visibleClient !== undefined) return undefined;
+  const stored = snapshot.clients.find((client) => client.id === clientId);
+  const instruction = stored === undefined
+    ? "Choose an available client."
+    : `${stored.name} is unavailable. Choose another client.`;
+  return { field: "clientId", summary: instruction, errors: [fieldError("clientId", clientId, instruction)] };
 }
 
 /**
@@ -548,12 +630,22 @@ function timerCorrectionDisplay(
     const clientId = values.clientId ?? "";
     const engagementId = values.engagementId ?? "";
     const projectId = values.projectId ?? "";
-    const ambiguous = /^Choose an engagement for .+ from .+\.$/u;
-    if (ambiguous.test(raw) && clientId !== "" && engagementId === "" && projectId === "") {
-      const client = options.clients.find((candidate) => candidate.id === clientId);
+    const diagnostic = error.diagnostic;
+    // The resolver's ambiguous-client refusal names its client structurally, and
+    // the instruction is built from the current visible placement labels of the
+    // client-only submission: the readable choices in stored order.
+    if (
+      diagnostic !== undefined &&
+      diagnostic.kind === "placement" &&
+      diagnostic.reason === "ambiguous_client" &&
+      clientId !== "" &&
+      engagementId === "" &&
+      projectId === ""
+    ) {
+      const client = options.clients.find((candidate) => candidate.id === diagnostic.clientId);
       if (client !== undefined) {
         const labels = options.engagements
-          .filter((engagement) => engagement.clientId === clientId)
+          .filter((engagement) => engagement.clientId === client.id)
           .map((engagement) => engagement.label);
         if (labels.length > 0) {
           const instruction = `Choose an engagement for ${client.label}. The choices are ${readableChoices(labels)}.`;
@@ -564,13 +656,19 @@ function timerCorrectionDisplay(
         }
       }
     }
-    // Only a recognised placement refusal is replaced by its snapshot-derived
-    // instruction. An unrelated parsing refusal (a malformed Kind, for example)
-    // keeps its own message and field association even when the submitted
-    // placement would also be refused, and any independent field error is
-    // preserved beside the placement explanation.
-    if (isStartPlacementRefusal(raw)) {
-      const placement = timerPlacementInstruction(snapshot, values, raw);
+    // Only a recognised placement diagnostic is replaced by its
+    // snapshot-derived instruction. An unrelated parsing refusal (a malformed
+    // Kind, for example) carries no placement diagnostic and keeps its own
+    // message and field association even when the submitted placement would
+    // also be refused, and any independent field error is preserved beside the
+    // placement explanation.
+    if (isStartPlacementDiagnostic(diagnostic)) {
+      const placement = timerPlacementInstruction(
+        snapshot,
+        values,
+        raw,
+        placementSelectorOf(diagnostic),
+      );
       if (placement !== undefined) {
         const others = error.fieldErrors.filter(
           (fieldError) => fieldError.field !== placement.field && fieldError.message !== raw,

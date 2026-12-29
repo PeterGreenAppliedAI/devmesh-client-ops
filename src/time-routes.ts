@@ -326,22 +326,36 @@ function correctable(
       limitFieldErrors(error, values, fields, context) ?? fieldErrorsFor(error.message, values, fields),
       fields,
       target,
+      error.diagnostic,
     );
   }
   return null;
 }
 
-/** True when a store refusal names one of the submitted placement selectors. */
+/** The submitted control each eligible missing-record family names. */
+const MISSING_RECORD_SELECTORS: Readonly<Record<string, string>> = Object.freeze({
+  client: "clientId",
+  engagement: "engagementId",
+  project: "projectId",
+});
+
+/**
+ * True when a tagged store refusal names exactly one of the submitted
+ * placement selectors: the diagnostic's family picks the control, and the
+ * exact nonempty submitted string must equal the diagnostic's identifier.
+ * Untagged and unrelated missing-record refusals name no selector, so they
+ * stay with the shell.
+ */
 function namesSubmittedSelector(
   error: MissingRecordError,
   values: Readonly<Record<string, string>>,
 ): boolean {
-  for (const name of ["clientId", "engagementId", "projectId"]) {
-    const value = values[name];
-    if (value === undefined || value === "") continue;
-    if (error.message.includes(value)) return true;
-  }
-  return false;
+  const diagnostic = error.diagnostic;
+  if (diagnostic === undefined || diagnostic.kind !== "missing_record") return false;
+  const selector = MISSING_RECORD_SELECTORS[diagnostic.family];
+  if (selector === undefined) return false;
+  const submitted = values[selector];
+  return submitted !== undefined && submitted !== "" && submitted === diagnostic.id;
 }
 
 /** A correctable placement failure: the store's own message over the selectors. */
@@ -351,7 +365,7 @@ function placementRefusal(
   fields: readonly FieldSpec[],
   error: MissingRecordError,
 ): FormError {
-  return new FormError(error.message, values, [], fields, target);
+  return new FormError(error.message, values, [], fields, target, error.diagnostic);
 }
 
 /** The FormError of one refused submission: the original action, values and controls. */
@@ -480,7 +494,7 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
       const offered = choices[field.name];
       return offered === undefined ? { ...field } : { ...field, options: offered };
     });
-    return new FormError(error.message, error.values, error.fieldErrors, fields, error.action);
+    return new FormError(error.message, error.values, error.fieldErrors, fields, error.action, error.diagnostic);
   };
 
   const routes = {
@@ -526,6 +540,7 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
                     [{ field: "engagementId", message: engagementMessage }],
                     NEW_ENTRY_FIELDS,
                     "/new/time-entry",
+                    error.diagnostic,
                   ),
                 );
               }
