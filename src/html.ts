@@ -1219,6 +1219,8 @@ function diagnosticReason(
     case "invalid_project_id":
     case "invalid_rate_precision":
     case "negative_rate":
+    case "blank_confirmed_description":
+    case "multiline_description":
       return undefined;
   }
 }
