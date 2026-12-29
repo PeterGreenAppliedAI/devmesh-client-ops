@@ -341,20 +341,41 @@ function openTaskArguments(args: Record<string, unknown>): OpenTaskQuery {
   return filters;
 }
 
-/** Validate the decoded UTF-8 body and return the operation it names. */
-function readEnvelope(bytes: Uint8Array): { readonly operation: string; readonly args: Record<string, unknown> } | OpsReply {
+/**
+ * The outcome of one synchronous body preparation: either the parsed unknown
+ * JSON value, or the distinct `400` reply for invalid UTF-8 or invalid JSON.
+ * A discriminated union so an arbitrary parsed value can never be mistaken for
+ * an error reply.
+ */
+export type PreparedOperationBody =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly reply: OpsReply };
+
+/**
+ * Prepare one operation body once, synchronously: fatal UTF-8 decoding followed
+ * by JSON parsing. A decode failure answers the fixed UTF-8 `400` reply and a
+ * parse failure the fixed JSON `400` reply; every other check belongs to the
+ * envelope reader. No state is retained: the parsed value belongs to its one
+ * caller.
+ */
+export function prepareOperationBody(bytes: Uint8Array): PreparedOperationBody {
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
-    return errorReply(400, "The request body is not valid UTF-8.");
+    return { ok: false, reply: errorReply(400, "The request body is not valid UTF-8.") };
   }
-  let envelope: unknown;
+  let value: unknown;
   try {
-    envelope = JSON.parse(text);
+    value = JSON.parse(text);
   } catch {
-    return errorReply(400, "The request body is not valid JSON.");
+    return { ok: false, reply: errorReply(400, "The request body is not valid JSON.") };
   }
+  return { ok: true, value };
+}
+
+/** Validate the already-prepared body value and return the operation it names. */
+function readEnvelope(envelope: unknown): { readonly operation: string; readonly args: Record<string, unknown> } | OpsReply {
   if (!isPlainObject(envelope)) {
     return errorReply(400, "The request body must be a JSON object.");
   }
@@ -442,7 +463,19 @@ function readEnvelope(bytes: Uint8Array): { readonly operation: string; readonly
  * caller reading a field directly narrows by the absence of `then` first.
  */
 export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array): OpsOperationResult {
-  const envelope = readEnvelope(bytes);
+  const prepared = prepareOperationBody(bytes);
+  if (!prepared.ok) return prepared.reply;
+  return runPreparedOperation(store, clock, prepared.value);
+}
+
+/**
+ * Run one operation from its already-prepared body value: validate the envelope
+ * shape, find the declared operation, validate its arguments and dispatch it.
+ * The preparation step has already run once for this value, so no second decode
+ * or parse happens here. Synchronous throughout, like `runOperation`.
+ */
+export function runPreparedOperation(store: Store, clock: () => Date, value: unknown): OpsOperationResult {
+  const envelope = readEnvelope(value);
   if ("status" in envelope) return envelope;
   const declared = findOperation(envelope.operation);
   if (declared === undefined) return errorReply(400, OPS_UNKNOWN_OPERATION);
