@@ -43,6 +43,8 @@ import {
   setEngagementRateOperation,
   attachTranscriptOperation,
   addTaskNoteOperation,
+  TASK_STATUS_CHOICE,
+  taskValidationMessage,
 } from "./ops-writes.ts";
 import {
   buildInvoiceMemoOperation,
@@ -106,21 +108,20 @@ function placementMissingMessage(error: MissingRecordError): string | undefined 
 
 /**
  * The store's validators' own reasons, mapped to the wording the same record
- * forms show a person. The two status operations' enum reasons and the two
- * hierarchy status validators' enum reasons share one choice prompt; the three
- * hierarchy name validators share one required-name prompt. Every other
- * validation reason is passed through unchanged.
+ * forms show a person. The task title, status and due-date reasons come from the
+ * shared task translation that the task edit refusal uses too; the two other
+ * status operations' enum reasons and the hierarchy status validators' enum
+ * reasons share one choice prompt; the three hierarchy name validators share
+ * one required-name prompt. Every other validation reason passes through
+ * unchanged.
  */
-const TASK_STATUS_REASON = "task.status must be one of open, in_progress, waiting, done";
 const ITEM_STATE_REASON = "work item.state must be one of open, closed";
 const STATUS_VOCABULARY_SUFFIX = "must be one of planned, active, on_hold, completed";
 const HIERARCHY_STATUS_REASONS: readonly string[] = [
   `engagement.status ${STATUS_VOCABULARY_SUFFIX}`,
   `project.status ${STATUS_VOCABULARY_SUFFIX}`,
 ];
-const TASK_STATUS_CHOICE = "Choose a valid status";
 const ITEM_STATE_CHOICE = "Choose a valid state";
-const HIERARCHY_STATUS_CHOICE = "Choose a valid status";
 const HIERARCHY_NAME_REQUIRED = "Name is required";
 const HIERARCHY_NAME_REASONS: readonly string[] = [
   "client.name must be nonblank",
@@ -130,9 +131,10 @@ const HIERARCHY_NAME_REASONS: readonly string[] = [
 
 /** One validation failure's API wording: the form's choice prompt or the reason as is. */
 function validationReason(message: string): string {
-  if (message === TASK_STATUS_REASON) return TASK_STATUS_CHOICE;
+  const task = taskValidationMessage(message);
+  if (task !== undefined) return task;
   if (message === ITEM_STATE_REASON) return ITEM_STATE_CHOICE;
-  if (HIERARCHY_STATUS_REASONS.includes(message)) return HIERARCHY_STATUS_CHOICE;
+  if (HIERARCHY_STATUS_REASONS.includes(message)) return TASK_STATUS_CHOICE;
   if (HIERARCHY_NAME_REASONS.includes(message)) return HIERARCHY_NAME_REQUIRED;
   return message;
 }
@@ -264,7 +266,8 @@ function arrayArgumentReason(key: string, declared: OpsArrayProperty, value: unk
   return null;
 }
 
-function validateArguments(schema: OpsOperation["inputSchema"], value: Record<string, unknown>): string | null {
+function validateArguments(operation: OpsOperation, value: Record<string, unknown>): string | null {
+  const schema = operation.inputSchema;
   const properties = schema.properties;
   for (const key of ownKeys(value)) {
     if (!Object.prototype.hasOwnProperty.call(properties, key)) {
@@ -283,6 +286,9 @@ function validateArguments(schema: OpsOperation["inputSchema"], value: Record<st
     if (typeof supplied !== "string") continue;
     if (declared.choices !== undefined) {
       if (!declared.choices.includes(supplied)) {
+        // A task create's status is the one schema-level task translation: the
+        // closed catalogue choice set is refused in the task form's own words.
+        if (operation.name === "create_task" && key === "status") return TASK_STATUS_CHOICE;
         return `Argument ${key} must be one of ${declared.choices.join(", ")}.`;
       }
       continue;
@@ -479,7 +485,7 @@ export function runPreparedOperation(store: Store, clock: () => Date, value: unk
   if ("status" in envelope) return envelope;
   const declared = findOperation(envelope.operation);
   if (declared === undefined) return errorReply(400, OPS_UNKNOWN_OPERATION);
-  const invalid = validateArguments(declared.inputSchema, envelope.args);
+  const invalid = validateArguments(declared, envelope.args);
   if (invalid !== null) return errorReply(400, invalid);
   const args = envelope.args;
   try {
