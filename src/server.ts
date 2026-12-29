@@ -44,6 +44,7 @@ import {
 } from "./layout.ts";
 import { MissingRecordError, ValidationError, type Store } from "./store.ts";
 import { runOperation, type OpsReply } from "./ops-api.ts";
+import { PassagePageMissingError } from "./transcript-source-pages.ts";
 import {
   decodeMultipart,
   FILE_CONTROL,
@@ -745,6 +746,29 @@ export function allowedOrigins(port: number): ReadonlyArray<{ origin: string; au
     const url = new URL(`http://${host}:${port}`);
     return { origin: url.origin, authority: url.host.toLowerCase() };
   });
+}
+
+/**
+ * True when an Accept header explicitly names the HTML media type with a
+ * positive quality. A wildcard-only request, a zero-quality HTML range or an
+ * absent header does not explicitly accept HTML, so the recoverable reader 404
+ * is only selected when the browser asked for it.
+ */
+function acceptsExplicitHtml(accept: string | undefined): boolean {
+  if (accept === undefined) return false;
+  for (const raw of accept.split(",")) {
+    const parts = raw.split(";").map((part) => part.trim());
+    if (parts[0]?.toLowerCase() !== "text/html") continue;
+    let acceptable = true;
+    for (const parameter of parts.slice(1)) {
+      const [key, value] = parameter.split("=").map((piece) => piece.trim());
+      if (key !== undefined && key.toLowerCase() === "q") {
+        acceptable = value !== undefined && /^(?:0*(?:\.\d+)?|1(?:\.0*)?)$/.test(value) && Number(value) > 0;
+      }
+    }
+    if (acceptable) return true;
+  }
+  return false;
 }
 
 /** True when a header was supplied once; Node folds duplicates into a joined string. */
@@ -1531,6 +1555,24 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
         // layout failure propagates and becomes the generic 500.
         const page = renderFormErrorWithLayout(error, path, options.store);
         sendPage(res, status, page);
+        return;
+      }
+      if (
+        error instanceof PassagePageMissingError &&
+        isGet &&
+        acceptsExplicitHtml(singleHeader(req, "accept"))
+      ) {
+        // A reader page that has vanished because the live layout moved its
+        // rows is answered as a small recovery document when the browser
+        // explicitly asked for HTML, so a saved fragment still reaches its
+        // quotation through the trusted bookmark script; every other request
+        // keeps the plain-text 404 below.
+        const page = renderPage("Not found.", "", {
+          clients: [],
+          ancestry: [],
+          passageBookmark: true,
+        });
+        sendPage(res, 404, { ...page, headers: { ...page.headers, "X-Content-Type-Options": "nosniff" } });
         return;
       }
       const result = errorResponse(error);

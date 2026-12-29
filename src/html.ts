@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 
 import { TIMER_BAR_SCRIPT } from "./timer-bar.ts";
 import { TIME_EDITOR_SCRIPT } from "./time-editor-script.ts";
+import { PASSAGE_BOOKMARK_SCRIPT } from "./passage-bookmark-script.ts";
 
 const HTML_ESCAPES: Record<string, string> = {
   "&": "&amp;",
@@ -234,7 +235,7 @@ export const PAGE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
  * elapsed-time and idle-prompt script; a later fixed editor script joins this
  * closed vocabulary without opening a caller-supplied path.
  */
-export type TrustedScriptName = "timerBar" | "timeEditor";
+export type TrustedScriptName = "timerBar" | "timeEditor" | "passageBookmark";
 
 /** The exact bytes of one trusted static script, read only through this switch. */
 function trustedScriptSource(name: TrustedScriptName): string {
@@ -243,6 +244,8 @@ function trustedScriptSource(name: TrustedScriptName): string {
       return TIMER_BAR_SCRIPT;
     case "timeEditor":
       return TIME_EDITOR_SCRIPT;
+    case "passageBookmark":
+      return PASSAGE_BOOKMARK_SCRIPT;
     default: {
       const unknown: never = name;
       throw new Error(`Unknown trusted script: ${String(unknown)}`);
@@ -290,6 +293,7 @@ export function layoutScripts(context: LayoutContext): readonly TrustedScriptNam
   const scripts: TrustedScriptName[] = [];
   if (context.timer !== undefined) scripts.push("timerBar");
   if (context.editor === true) scripts.push("timeEditor");
+  if (context.passageBookmark === true) scripts.push("passageBookmark");
   return scripts;
 }
 

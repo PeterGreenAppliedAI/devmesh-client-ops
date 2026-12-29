@@ -15,12 +15,14 @@
  * never by mocking a module or changing the environment.
  */
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { escapeHtml, renderPage } from "../src/html.ts";
+import { escapeHtml, PAGE_HEADERS, renderPage } from "../src/html.ts";
+import { PASSAGE_BOOKMARK_SCRIPT } from "../src/passage-bookmark-script.ts";
 import { registerRoutes } from "../src/index.ts";
 import { matchMeetingPath, meetingRoutes, routeForMeetingPattern } from "../src/meeting-pages.ts";
 import { startServer } from "../src/server.ts";
@@ -889,7 +891,13 @@ describe("transcript source views: escaped text and quotes", () => {
       for (const passage of source.passages) {
         assert.ok(passages.body.includes(escapeHtml(passage.text)), passage.text);
       }
-      assert.equal(passages.headers["content-security-policy"], page.headers["Content-Security-Policy"]);
+      assert.equal(page.headers["Content-Security-Policy"], PAGE_HEADERS["Content-Security-Policy"], "a bare renderPage helper keeps the script-free base policy");
+      const passageExpression = `'sha256-${createHash("sha256").update(Buffer.from(PASSAGE_BOOKMARK_SCRIPT, "utf8")).digest("base64")}'`;
+      assert.equal(
+        passages.headers["content-security-policy"],
+        `${PAGE_HEADERS["Content-Security-Policy"]}; script-src ${passageExpression}`,
+        "the served passage policy authorizes exactly the bookmark script's own hash",
+      );
       assert.equal(passages.headers["x-content-type-options"], "nosniff");
       assert.equal(passages.headers["cache-control"], "no-store");
     } finally {

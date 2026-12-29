@@ -787,7 +787,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       }
       const first = await send(server.origin, { path: base });
       assert.equal(first.status, 200);
-      assertHtmlResponse(first, "the first passage page");
+      assertHtmlResponse(first, "the first passage page", ["passageBookmark"]);
       assertPrimary(first.body, "/meetings", "the first passage page");
       // The source route's own segments carry encoded ids, so the meeting id has
       // to be decoded from the path for the shortcut to be current at all.
@@ -796,7 +796,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       assert.ok(laterHref !== undefined, "the first page links a later page");
       const later = await send(server.origin, { path: unescapeHtml(laterHref) });
       assert.equal(later.status, 200);
-      assertHtmlResponse(later, "a later passage page");
+      assertHtmlResponse(later, "a later passage page", ["passageBookmark"]);
       assertPrimary(later.body, "/meetings", "a later passage page");
       assertShortcuts(later.body, s.clients.map((c) => c.id), s.clients[1].id, "a later passage page");
     } finally {
