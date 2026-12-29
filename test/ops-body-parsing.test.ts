@@ -293,3 +293,51 @@ describe("operations: a custom byte-only operations slot", () => {
     }
   });
 });
+
+describe("operations: replacing run removes eligibility for prepared dispatch", () => {
+  it("keeps the byte contract for a spread-based override that refuses the oversized attachment and stores nothing", async () => {
+    const seen: Uint8Array[] = [];
+    const f = await startFixture((routes) => {
+      const builtIn = routes.ops?.post;
+      assert.ok(builtIn !== undefined, "the built-in operations slot is registered");
+      // A spread override copies every own property the built-in slot carries,
+      // its private symbols included, and replaces only `run`. Prepared
+      // dispatch is associated with the built-in run function itself, so this
+      // replacement removes eligibility and the slot keeps the byte contract.
+      const override: OpsOperationRoute = {
+        ...builtIn,
+        run(bytes) {
+          seen.push(Buffer.from(bytes));
+          return { status: 413, body: JSON.stringify({ error: "Refused by the custom run." }) };
+        },
+      };
+      return { ...routes, ops: { post: override } };
+    });
+    try {
+      await seedMeeting(f.store);
+      const serialized =
+        "{\n" +
+        '  "arguments": {\n' +
+        '    "meetingId": "meeting-1",\n' +
+        `    "text": ${JSON.stringify(ATTACH_TEXT)}\n` +
+        "  },\n" +
+        '  "operation": "attach_transcript"\n' +
+        "}";
+      const oversized = Buffer.from(serialized, "utf8");
+      assert.ok(oversized.byteLength > DEFAULT_MAX_BODY_BYTES, "the body is above the ordinary limit");
+
+      const reply = await postOps(f, oversized);
+      assert.equal(reply.status, 413);
+      assert.equal(reply.headers["content-type"], "application/json; charset=utf-8");
+      assert.equal(reply.body, '{"error":"Refused by the custom run."}');
+      assert.equal(seen.length, 1, "the replaced run receives the request once");
+      assert.ok(Buffer.from(seen[0]).equals(oversized), "the replaced run receives the original bytes");
+
+      const snapshot = f.store.snapshot();
+      assert.equal((snapshot.transcripts ?? []).length, 0, "no transcript is stored");
+      assert.ok(snapshot.meetings.some((entry) => entry.id === "meeting-1"));
+    } finally {
+      await f.close();
+    }
+  });
+});

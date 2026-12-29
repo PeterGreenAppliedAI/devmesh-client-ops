@@ -412,13 +412,26 @@ export interface OpsOperationRoute {
 const ROUTE_PREPARED_OPERATION = Symbol("routePreparedOperation");
 
 /**
+ * The private symbol that pairs the built-in operations slot's prepared-body
+ * handler with the built-in `run` function itself. The shell hands the parsed
+ * value to the prepared handler only while the route's `run` is still this
+ * exact function, so any replacement of `run` — a spread override included,
+ * which copies this enumerable property — removes eligibility for prepared
+ * dispatch and keeps the public byte-only contract.
+ */
+const ROUTE_OPS_RUN_FUNCTION = Symbol("routeOpsRunFunction");
+
+/**
  * The internal operations-slot subtype carrying the optional prepared-value
- * handler on the private symbol. Only the built-in slot `appRoutes` registers
- * supplies it; a custom slot with no such property keeps the ordinary byte
- * path. The handler is bound to the same store and clock as `run`.
+ * handler on the private symbol, paired with the built-in `run` function the
+ * handler was built beside. Only the built-in slot `appRoutes` registers
+ * supplies them; a custom slot with no such property, or one whose `run` has
+ * been replaced, keeps the ordinary byte path. The handler is bound to the same
+ * store and clock as `run`.
  */
 interface PreparedOpsOperationRoute extends OpsOperationRoute {
   readonly [ROUTE_PREPARED_OPERATION]?: (value: unknown) => OpsOperationResult;
+  readonly [ROUTE_OPS_RUN_FUNCTION]?: OpsOperationRoute["run"];
 }
 
 export interface ServerOptions {
@@ -1473,7 +1486,14 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
           }
           prepared = { value: qualified.value };
         }
-        const preparedHandler = (opsRoute as PreparedOpsOperationRoute)[ROUTE_PREPARED_OPERATION];
+        // Prepared dispatch is associated with the built-in run function
+        // itself: the slot supplies that function on its private symbol beside
+        // the prepared handler, so a route whose `run` has been replaced keeps
+        // the byte-based contract and receives the original bytes.
+        const internalOps = opsRoute as PreparedOpsOperationRoute;
+        const builtInRun = internalOps[ROUTE_OPS_RUN_FUNCTION];
+        const preparedHandler =
+          builtInRun !== undefined && opsRoute.run === builtInRun ? internalOps[ROUTE_PREPARED_OPERATION] : undefined;
         const reply = await (
           prepared !== undefined && preparedHandler !== undefined
             ? preparedHandler(prepared.value)
@@ -1905,14 +1925,14 @@ export function appRoutes(
     },
   };
 
+  const opsRun: OpsOperationRoute["run"] = (bytes) => runOperation(store, clock, bytes);
   const ops: PreparedOpsOperationRoute = {
     method: "POST",
-    run(bytes) {
-      return runOperation(store, clock, bytes);
-    },
+    run: opsRun,
     [ROUTE_PREPARED_OPERATION](value) {
       return runPreparedOperation(store, clock, value);
     },
+    [ROUTE_OPS_RUN_FUNCTION]: opsRun,
   };
 
   const table: ClockedRoutes = {
