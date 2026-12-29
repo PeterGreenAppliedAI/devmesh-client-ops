@@ -9,7 +9,9 @@
  * getters and the returned identities compared by reference.
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import ts from "typescript";
 import { selectDueTasks } from "../src/dashboard.ts";
 import { taskInScope, type BoardScope } from "../src/kanban.ts";
 import type { Client, Engagement, Project, Task } from "../src/model.ts";
@@ -88,6 +90,26 @@ function ids(details: readonly OpsTaskDetail[]): readonly string[] {
   return details.map((detail) => detail.id);
 }
 
+/** The shared projections module, parsed so its structure can be checked. */
+function recordsSource(): ts.SourceFile {
+  const url = new URL("../src/ops-records.ts", import.meta.url);
+  return ts.createSourceFile(url.pathname, readFileSync(url, "utf8"), ts.ScriptTarget.Latest, true);
+}
+
+/** The single body of the named function in the shared projections module. */
+function declarationBody(name: string): ts.Block {
+  const bodies: ts.Block[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === name && node.body !== undefined) {
+      bodies.push(node.body);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(recordsSource());
+  assert.equal(bodies.length, 1, `${name} is declared once in src/ops-records.ts`);
+  return bodies[0];
+}
+
 /** The D1 hierarchy: North / Build / Launch. */
 const D1 = {
   clients: [client("client-1", "North")],
@@ -139,6 +161,29 @@ describe("operations: one shared hierarchy identity projection", () => {
       id: " client-1",
       name: "  North & Co  ",
     }, "the stored spelling is copied exactly");
+  });
+
+  it("D1: clientIdentity delegates to the shared projector instead of rebuilding an identity", () => {
+    const body = declarationBody("clientIdentity");
+    assert.equal(body.statements.length, 1, "the projection is one delegation, not a local builder");
+    const statement = body.statements[0];
+    assert.ok(ts.isReturnStatement(statement), "the shared projector's result is returned");
+    const returned = ts.isReturnStatement(statement) ? statement.expression : undefined;
+    assert.ok(returned !== undefined, "the delegation returns a value");
+    const expression = returned as ts.Expression;
+    assert.ok(ts.isCallExpression(expression), "the identity comes from a call");
+    const call = expression as ts.CallExpression;
+    assert.equal(call.expression.getText(), "hierarchyIdentity", "the shared hierarchy projector builds the identity");
+    assert.equal(call.arguments.length, 1, "the stored client is the only argument");
+    assert.equal(call.arguments[0].getText(), "client", "the stored client is handed over unchanged");
+
+    const literals: ts.ObjectLiteralExpression[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isObjectLiteralExpression(node)) literals.push(node);
+      ts.forEachChild(node, visit);
+    };
+    visit(body);
+    assert.deepEqual(literals.length, 0, "no independent identity object is rebuilt inside clientIdentity");
   });
 
   it("D1: client, nested project and linked task scopes agree at all three levels", () => {
