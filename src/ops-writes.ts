@@ -63,16 +63,7 @@ import {
   type OpsTaskDetail,
   type OpsWorkItemDetail,
 } from "./ops-records.ts";
-
-/** True when the validated arguments supplied `key` at all, blank values included. */
-function hasArgument(args: Record<string, unknown>, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(args, key);
-}
-
-/** A supplied string argument, or undefined when the key was omitted. */
-function optionalString(args: Record<string, unknown>, key: string): string | undefined {
-  return hasArgument(args, key) ? (args[key] as string) : undefined;
-}
+import { hasArgument, optionalString } from "./ops-arguments.ts";
 
 /**
  * The placement fields the caller actually supplied. A field that was omitted

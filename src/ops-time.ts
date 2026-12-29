@@ -32,16 +32,7 @@ import {
   type TimerKind,
 } from "./timer.ts";
 import type { Store, TimerStart, TimerStop } from "./store.ts";
-
-/** True when the validated arguments supplied `key` at all, blank values included. */
-function hasArgument(args: Record<string, unknown>, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(args, key);
-}
-
-/** A supplied string argument, or undefined when the key was omitted. */
-function optionalString(args: Record<string, unknown>, key: string): string | undefined {
-  return hasArgument(args, key) ? (args[key] as string) : undefined;
-}
+import { hasArgument, optionalString } from "./ops-arguments.ts";
 
 /** The committed record with its shared named scope, resolved from one snapshot. */
 function timeEntryRecord(store: Store, entry: TimeEntryView): TimeEntryRecord {
