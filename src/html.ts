@@ -1215,7 +1215,10 @@ function diagnosticReason(
     case "invalid_date":
       if (!recordForm || field.type !== "date") return undefined;
       return `Enter a valid date for ${lowerLabel(field)}`;
-    default:
+    case "invalid_field":
+    case "invalid_project_id":
+    case "invalid_rate_precision":
+    case "negative_rate":
       return undefined;
   }
 }
