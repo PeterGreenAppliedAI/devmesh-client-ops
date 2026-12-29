@@ -17,7 +17,7 @@
  */
 import { isEffectivelyArchived } from "./archive.ts";
 import { actionLink, dataAttr, escapeHtml, link, renderFormSummary, richLink, type FieldError } from "./html.ts";
-import { type RoundingRule } from "./model.ts";
+import { type RoundingRule, type ValidationDiagnostic } from "./model.ts";
 import { resolvePlacement } from "./ops-placement.ts";
 import type { Snapshot } from "./store.ts";
 import { formatTimeHours, timeAmount } from "./time-math.ts";
@@ -102,6 +102,13 @@ export interface EditorInput {
   readonly errors?: readonly FieldError[];
   /** The form summary message shown above the controls when refused. */
   readonly summary?: string;
+  /**
+   * The structured refusal the route caught for this correction, when it
+   * carries one. A tagged placement failure is reconciled with the
+   * snapshot-derived correction of the same diagnostic identity and control,
+   * never by comparing its sentence.
+   */
+  readonly diagnostic?: ValidationDiagnostic;
   /** A unique instance prefix keeping ids, labels and popover targets distinct. */
   readonly prefix: string;
   /** True when a stopped-timer draft carries the authoritative over-12 flag. */
@@ -277,6 +284,26 @@ interface UnavailableChoices {
   readonly conflict?: PlacementConflict;
 }
 
+/** One snapshot-derived placement correction with the identity of the refusal it explains. */
+interface DerivedCorrection extends FieldError {
+  readonly identity: string;
+}
+
+/** The structured identity of one placement refusal, shared by parser and store diagnostics. */
+function placementIdentity(diagnostic: ValidationDiagnostic | undefined): string | undefined {
+  if (diagnostic === undefined) return undefined;
+  if (diagnostic.kind === "missing_record") return `missing:${diagnostic.family}:${diagnostic.id}`;
+  if (diagnostic.kind === "placement") {
+    const selector = diagnostic.selector ?? "";
+    if (diagnostic.reason === "conflicting_parents" || diagnostic.reason === "link_mismatch") {
+      return `conflict:${selector}:${diagnostic.id ?? ""}`;
+    }
+    if (diagnostic.reason === "missing_placement") return "missing_placement";
+    return `blank:${selector}`;
+  }
+  return undefined;
+}
+
 /** The reason and remedy an incompatible visible project reports, verbatim. */
 function incompatibleProjectMessage(
   project: { readonly label: string },
@@ -289,19 +316,6 @@ function incompatibleProjectMessage(
 /** The reason and remedy an unavailable submitted project reports, verbatim. */
 function unavailableProjectMessage(unavailable: UnavailableChoice): string {
   return `${unavailable.name} is unavailable. Choose another project or select Unassigned.`;
-}
-
-/**
- * True when one refusal is a raw placement diagnostic the store or validator
- * produced: an unknown or missing hierarchy record, a parent-chain mismatch, a
- * project that belongs to another engagement, or a blank placement id. Only
- * these refusals are reconciled with the snapshot-derived placement reasons;
- * every unrelated field refusal keeps its own message and association.
- */
-function isPlacementRefusal(message: string): boolean {
-  return /^(?:The supplied parent IDs do not match\.|Unknown (?:client|engagement|project)\b|No (?:client|engagement|project) with id |Project .+ does not belong to Engagement |projectId .+ does not belong to engagementId |engagementId .+ does not belong to clientId |(?:clientId|engagementId|projectId) must be a nonblank |Choose a client, engagement or project\.|Choose an engagement for this client\.|Choose a client\.|Add an engagement before adding work\.)/u.test(
-    message,
-  );
 }
 
 /** The reason and remedy an unavailable submitted engagement reports, verbatim. */
@@ -1801,7 +1815,7 @@ export function renderManualEditor(input: EditorInput): string {
       : undefined;
   // The snapshot-derived placement reasons this refused form must show, in the
   // order the person meets them, each attached to its own control.
-  const derived: FieldError[] = [];
+  const derived: DerivedCorrection[] = [];
   if (!fresh) {
     if (clientId === "") {
       const storedClient = requestedClient === "" ? undefined : input.snapshot.clients.find((client) => client.id === requestedClient);
@@ -1810,9 +1824,14 @@ export function renderManualEditor(input: EditorInput): string {
           field: "clientId",
           message: unavailableClientMessage(storedClient.name),
           display: unavailableClientMessage(storedClient.name),
+          identity: `missing:client:${requestedClient}`,
         });
       } else if (requestedEngagement !== "" || requestedProject !== "") {
-        derived.push({ field: "clientId", message: "Choose a client." });
+        derived.push({
+          field: "clientId",
+          message: "Choose a client.",
+          identity: "blank:clientId",
+        });
       }
     } else if (engagementId === "") {
       const storedEngagement = requestedEngagement === "" || engagementOption !== undefined
@@ -1823,24 +1842,39 @@ export function renderManualEditor(input: EditorInput): string {
           field: "engagementId",
           message: unavailableEngagementMessage(storedEngagement),
           display: unavailableEngagementMessage(storedEngagement),
+          identity: `missing:engagement:${requestedEngagement}`,
         });
       } else if (engagementOption !== undefined) {
         const owner = options.clients.find((client) => client.id === engagementOption.clientId);
         const selectedClient = options.clients.find((client) => client.id === clientId);
         if (owner !== undefined && selectedClient !== undefined) {
           const foreign = foreignEngagementMessage(engagementOption, owner, selectedClient);
-          derived.push({ field: "engagementId", message: foreign, display: foreign });
+          derived.push({
+            field: "engagementId",
+            message: foreign,
+            display: foreign,
+            identity: `conflict:engagementId:${engagementOption.id}`,
+          });
         } else {
-          derived.push({ field: "engagementId", message: "Choose an engagement for this client." });
+          derived.push({
+            field: "engagementId",
+            message: "Choose an engagement for this client.",
+            identity: "blank:engagementId",
+          });
         }
       } else if (requestedEngagement !== "" && input.snapshot.engagements.every((engagement) => engagement.id !== requestedEngagement)) {
         derived.push({
           field: "engagementId",
           message: "Choose an available engagement.",
           display: "Choose an available engagement.",
+          identity: `missing:engagement:${requestedEngagement}`,
         });
       } else {
-        derived.push({ field: "engagementId", message: "Choose an engagement for this client." });
+        derived.push({
+          field: "engagementId",
+          message: "Choose an engagement for this client.",
+          identity: "blank:engagementId",
+        });
       }
     }
     if (unavailableProject !== undefined) {
@@ -1848,77 +1882,60 @@ export function renderManualEditor(input: EditorInput): string {
         field: "projectId",
         message: unavailableProjectMessage(unavailableProject),
         display: unavailableProjectMessage(unavailableProject),
+        identity: `missing:project:${requestedProject}`,
       });
     }
     if (placementConflict !== undefined) {
-      derived.push({ field: "projectId", message: placementConflict.message, display: placementConflict.message });
+      derived.push({
+        field: "projectId",
+        message: placementConflict.message,
+        display: placementConflict.message,
+        identity: `conflict:projectId:${placementConflict.projectId}`,
+      });
     }
   }
-  // Reconcile every raw placement refusal with the snapshot-derived reason for
-  // the control it concerns. A raw diagnostic is recognised by its own wording
-  // — never by the submitted values alone — so an unrelated field refusal
-  // (an invalid Kind, an invalid Minutes value) keeps its message, display and
-  // association. The raw refusal stays the FieldError's `message` identity and
-  // the readable reason becomes its `display`, so `renderFormSummary` suppresses
-  // the raw sentence and the person reads the named explanation once.
+  // Reconcile the structured placement failure the route caught with the
+  // snapshot-derived correction of the same diagnostic identity and control.
+  // The raw refusal stays the FieldError's `message` identity and the readable
+  // reason becomes its `display`, so the alert states the reason once. Every
+  // unrelated parser error keeps its own message and association, and every
+  // independently discovered placement correction follows them.
   const rawSummary = input.summary ?? "";
-  const derivedFor = (field: string): FieldError | undefined =>
-    derived.find((candidate) => candidate.field === field);
-  const preferredField = /project/u.test(rawSummary)
-    ? "projectId"
-    : /engagement/u.test(rawSummary)
-      ? "engagementId"
-      : /client/u.test(rawSummary)
-        ? "clientId"
-        : undefined;
-  const summaryTarget =
-    isPlacementRefusal(rawSummary)
-      ? (preferredField === undefined ? undefined : derivedFor(preferredField)) ??
-        derivedFor("projectId") ??
-        derivedFor("engagementId") ??
-        derivedFor("clientId")
-      : undefined;
+  const rawIdentity = placementIdentity(input.diagnostic);
+  const matched = rawIdentity === undefined
+    ? undefined
+    : derived.find((candidate) => candidate.identity === rawIdentity);
+  let consumed = matched;
   const mergedErrors: FieldError[] = [];
   for (const fieldError of errors) {
-    const target =
-      summaryTarget !== undefined && fieldError.message === rawSummary
-        ? summaryTarget
-        : isPlacementRefusal(fieldError.message)
-          ? derivedFor(fieldError.field)
-          : undefined;
+    const target = fieldError.message === rawSummary
+      ? consumed ?? derived.find((candidate) => candidate.field === fieldError.field && candidate.message === fieldError.message)
+      : derived.find((candidate) => candidate.field === fieldError.field && candidate.message === fieldError.message);
     if (target === undefined) {
       mergedErrors.push(fieldError);
       continue;
     }
-    mergedErrors.push({
-      ...fieldError,
-      display: target.display ?? target.message,
-    });
+    if (target === consumed) consumed = target;
+    mergedErrors.push({ ...fieldError, display: target.display ?? target.message });
   }
-  if (summaryTarget !== undefined && !mergedErrors.some((error) => error.message === rawSummary)) {
-    const value = values[summaryTarget.field];
+  if (rawSummary !== "" && consumed !== undefined && !mergedErrors.some((error) => error.message === rawSummary)) {
+    const value = values[consumed.field];
     mergedErrors.push({
-      field: summaryTarget.field,
+      field: consumed.field,
       message: rawSummary,
       ...(value === undefined ? {} : { value }),
-      display: summaryTarget.display ?? summaryTarget.message,
+      display: consumed.display ?? consumed.message,
     });
   }
   for (const candidate of derived) {
-    // The derived reason consumed by the raw summary is represented by that
-    // reconciled error alone; every independently discovered problem follows.
-    if (candidate === summaryTarget) continue;
-    const generic = "Choose an engagement for this client.";
+    // The derived reason consumed by the structured refusal is represented by
+    // that reconciled error alone; every independent correction follows.
+    if (candidate === consumed) continue;
+    const display = candidate.display ?? candidate.message;
     const existing = mergedErrors.findIndex(
-      (error) =>
-        error.field === candidate.field &&
-        ((error.display ?? error.message) === (candidate.display ?? candidate.message) ||
-          (candidate.field === "engagementId" && error.message === generic && candidate.message !== generic)),
+      (error) => error.field === candidate.field && (error.display ?? error.message) === display,
     );
-    if (existing >= 0) {
-      mergedErrors[existing] = { ...mergedErrors[existing]!, ...candidate };
-      continue;
-    }
+    if (existing >= 0) continue;
     mergedErrors.push(candidate);
   }
   const prepared: EditorInput = { ...input, errors: mergedErrors };

@@ -247,6 +247,32 @@ const TIME_PAGE = "/time";
 const INVOICE_PAGE = "/time/invoice-memo";
 
 /**
+ * The control association of a tagged placement refusal: the visible selector
+ * the diagnostic names, carrying the submitted value, or nothing at all when
+ * the diagnostic names no visible control (a summary-only refusal). A tagged
+ * placement failure is never attributed to an unrelated field by scanning its
+ * sentence.
+ */
+function placementFieldErrors(
+  error: ValidationError,
+  values: Readonly<Record<string, string>>,
+  fields: readonly FieldSpec[],
+): readonly FieldError[] | undefined {
+  const diagnostic = error.diagnostic;
+  if (diagnostic === undefined || diagnostic.kind !== "placement") return undefined;
+  const selector = diagnostic.selector;
+  if (selector === undefined) return [];
+  const field = fields.find((candidate) => candidate.name === selector && candidate.hidden !== true);
+  if (field === undefined) return [];
+  const value = values[field.name];
+  return [
+    value === undefined
+      ? { field: field.name, message: error.message }
+      : { field: field.name, message: error.message, value },
+  ];
+}
+
+/**
  * The field association of one shared limit refusal. A `ValidationError`
  * carrying `field === 'minutes'` or `'rate'` is attached to the visible
  * control of that name, keeping the store's shared message and the submitted
@@ -323,7 +349,7 @@ function correctable(
     return new FormError(
       error.message,
       values,
-      limitFieldErrors(error, values, fields, context) ?? fieldErrorsFor(error.message, values, fields),
+      limitFieldErrors(error, values, fields, context) ?? placementFieldErrors(error, values, fields) ?? fieldErrorsFor(error.message, values, fields),
       fields,
       target,
       error.diagnostic,

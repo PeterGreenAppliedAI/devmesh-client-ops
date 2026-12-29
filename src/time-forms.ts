@@ -18,11 +18,11 @@
  * controls and their field associations.
  */
 import {
-  fieldErrorsFor,
   FormError,
   type FieldError,
   type FieldSpec,
 } from "./html.ts";
+import type { ValidationDiagnostic } from "./model.ts";
 import type { InvoicePreview, InvoiceStampReview } from "./invoice-memo.ts";
 import type { RoundingRule } from "./model.ts";
 import { MAX_HOURLY_RATE } from "./time-limits.ts";
@@ -135,17 +135,9 @@ function refusal(
   fields: readonly FieldSpec[],
   message: string,
   errors: readonly FieldError[] = [],
+  diagnostic?: ValidationDiagnostic,
 ): FormError {
-  return new FormError(message, values, errors, fields, targetOf(action));
-}
-
-/** The field problems of a refusal message, associated with visible controls. */
-function errorsFor(
-  message: string,
-  values: FormValues,
-  fields: readonly FieldSpec[],
-): readonly FieldError[] {
-  return fieldErrorsFor(message, values, fields);
+  return new FormError(message, values, errors, fields, targetOf(action), diagnostic);
 }
 
 /** True when the submitted form supplied `name` as its own property. */
@@ -194,10 +186,11 @@ function text(form: Record<string, string>, name: string): string | undefined {
  * fraction, whitespace or exponent. The whole string must match before the
  * conversion, so a partially numeric control is refused rather than truncated.
  */
-function positiveInteger(raw: string, label: string, action: TimeAction, values: FormValues, fields: readonly FieldSpec[]): number {
+function positiveInteger(raw: string, key: string, label: string, action: TimeAction, values: FormValues, fields: readonly FieldSpec[]): number {
+  const message = `${label} must be a whole number of at least 1.`;
+  const errors: readonly FieldError[] = [{ field: key, message, value: raw }];
   if (!/^[1-9][0-9]*$/.test(raw)) {
-    const message = `${label} must be a whole number of at least 1.`;
-    throw refusal(action, values, fields, message, errorsFor(message, values, fields));
+    throw refusal(action, values, fields, message, errors);
   }
   const value = Number(raw);
   if (!Number.isSafeInteger(value) || value < 1) {
@@ -206,7 +199,7 @@ function positiveInteger(raw: string, label: string, action: TimeAction, values:
     // guaranteed excessive, shape-valid representative so the queued range
     // check supplies its own refusal while the submitted string stays intact.
     if (action === "new-entry" && value >= 1) return Number.MAX_SAFE_INTEGER;
-    throw refusal(action, values, fields, `${label} must be a whole number of at least 1.`);
+    throw refusal(action, values, fields, message, errors);
   }
   return value;
 }
@@ -214,12 +207,13 @@ function positiveInteger(raw: string, label: string, action: TimeAction, values:
 /** A finite decimal value of at least 1, written as complete digits and maybe a fraction. */
 function targetHours(raw: string, action: TimeAction, values: FormValues, fields: readonly FieldSpec[]): number {
   const message = "weekly_target_hours must be a number of at least 1.";
+  const errors: readonly FieldError[] = [{ field: "weekly_target_hours", message, value: raw }];
   if (!/^[0-9]+(\.[0-9]+)?$/.test(raw)) {
-    throw refusal(action, values, fields, message, errorsFor(message, values, fields));
+    throw refusal(action, values, fields, message, errors);
   }
   const value = Number(raw);
   if (!Number.isFinite(value) || value < 1) {
-    throw refusal(action, values, fields, message, errorsFor(message, values, fields));
+    throw refusal(action, values, fields, message, errors);
   }
   return value;
 }
@@ -227,8 +221,9 @@ function targetHours(raw: string, action: TimeAction, values: FormValues, fields
 /** A nonnegative dollar rate with at most two decimal places, or null when blank. */
 function rateValue(raw: string, action: TimeAction, values: FormValues, fields: readonly FieldSpec[]): number | null {
   const message = "rate must be a nonnegative dollar amount with at most two decimal places.";
+  const errors: readonly FieldError[] = [{ field: "rate", message, value: raw }];
   if (!/^[0-9]+(\.[0-9]{1,2})?$/.test(raw)) {
-    throw refusal(action, values, fields, message, errorsFor(message, values, fields));
+    throw refusal(action, values, fields, message, errors);
   }
   const value = Number(raw);
   if (!Number.isFinite(value) || value < 0) {
@@ -236,7 +231,7 @@ function rateValue(raw: string, action: TimeAction, values: FormValues, fields: 
     // excessive new input: a finite excessive representative reaches the
     // shared rate limits, which refuse it in their own words.
     if (action === "new-entry" && value > 0) return Number.MAX_VALUE;
-    throw refusal(action, values, fields, message, errorsFor(message, values, fields));
+    throw refusal(action, values, fields, message, errors);
   }
   return value;
 }
@@ -245,6 +240,7 @@ function rateValue(raw: string, action: TimeAction, values: FormValues, fields: 
 function enumValue<T extends string>(
   raw: string,
   allowed: readonly T[],
+  key: string,
   label: string,
   action: TimeAction,
   values: FormValues,
@@ -252,7 +248,7 @@ function enumValue<T extends string>(
 ): T {
   if (!(allowed as readonly string[]).includes(raw)) {
     const message = `${label} must be one of ${allowed.join(", ")}.`;
-    throw refusal(action, values, fields, message, errorsFor(message, values, fields));
+    throw refusal(action, values, fields, message, [{ field: key, message, value: raw }]);
   }
   return raw as T;
 }
@@ -433,14 +429,7 @@ export function readSettingsForm(form: FormValues): SettingsForm {
   }
   const idle = text(values, "idle_prompt_minutes");
   if (idle !== undefined) {
-    try {
-      edit.idle_prompt_minutes = positiveInteger(idle, "idle_prompt_minutes", "settings", values, fields);
-    } catch (error) {
-      if (error instanceof FormError) {
-        throw refusal("settings", values, fields, error.message, errorsFor(error.message, values, fields));
-      }
-      throw error;
-    }
+    edit.idle_prompt_minutes = positiveInteger(idle, "idle_prompt_minutes", "idle_prompt_minutes", "settings", values, fields);
   }
   const prefix = text(values, "invoice_prefix");
   if (prefix !== undefined) edit.invoice_prefix = prefix;
@@ -533,12 +522,12 @@ export function readNewEntryForm(
   const minutesText = text(values, "minutes") ?? "";
   const kindText = text(values, "kind") ?? "";
   const description = text(values, "description") ?? "";
-  const minutes = positiveInteger(minutesText, "minutes", action, values, fields);
-  const kind = enumValue<TimeEntryKind>(kindText, TIME_ENTRY_KINDS, "kind", action, values, fields);
+  const minutes = positiveInteger(minutesText, "minutes", "minutes", action, values, fields);
+  const kind = enumValue<TimeEntryKind>(kindText, TIME_ENTRY_KINDS, "kind", "kind", action, values, fields);
   const typeText = text(values, "type");
   const type = typeText === undefined || typeText === ""
     ? undefined
-    : enumValue<TimeEntryType>(typeText, TIME_ENTRY_TYPES, "type", action, values, fields);
+    : enumValue<TimeEntryType>(typeText, TIME_ENTRY_TYPES, "type", "type", action, values, fields);
   const rateText = text(values, "rate");
   const rate = rateText === undefined || rateText === "" || rateText === null
     ? undefined
@@ -547,20 +536,43 @@ export function readNewEntryForm(
   const engagementId = text(values, "engagementId") ?? "";
   const projectId = text(values, "projectId") ?? "";
   if (clientId === "" && engagementId === "" && projectId === "") {
-    throw refusal(action, values, fields, "Choose a client, engagement or project.");
+    const message = "Choose a client, engagement or project.";
+    throw refusal(action, values, fields, message, [], { kind: "placement", reason: "missing_placement" });
   }
   if (engagementId === "") {
     const message = "Choose an engagement for this client.";
-    throw refusal(action, values, fields, message, [{ field: "engagementId", message }]);
+    throw refusal(action, values, fields, message, [{ field: "engagementId", message }], {
+      kind: "placement",
+      reason: "blank_selector",
+      selector: "engagementId",
+    });
   }
   if (clientId === "") {
     const message = "Choose a client.";
-    throw refusal(action, values, fields, message, [{ field: "clientId", message }]);
+    throw refusal(action, values, fields, message, [{ field: "clientId", message }], {
+      kind: "placement",
+      reason: "blank_selector",
+      selector: "clientId",
+    });
   }
   const engagement = placement.engagements.find((candidate) => candidate.id === engagementId);
-  if (engagement === undefined || engagement.clientId !== clientId) {
+  if (engagement === undefined) {
     const message = "Choose an engagement for this client.";
-    throw refusal(action, values, fields, message, [{ field: "engagementId", message }]);
+    throw refusal(action, values, fields, message, [{ field: "engagementId", message }], {
+      kind: "missing_record",
+      family: "engagement",
+      id: engagementId,
+    });
+  }
+  if (engagement.clientId !== clientId) {
+    const message = "Choose an engagement for this client.";
+    throw refusal(action, values, fields, message, [{ field: "engagementId", message }], {
+      kind: "placement",
+      reason: "conflicting_parents",
+      selector: "engagementId",
+      id: engagementId,
+      links: [clientId, engagement.clientId],
+    });
   }
   const state: TimeEntryState = submit === "confirm" ? "confirmed" : "draft";
   const input: TimeEntryCreate = {
@@ -623,6 +635,7 @@ export function readTimerStartForm(form: FormValues): TimerStartForm {
     (input as { kind?: TimeEntryKind }).kind = enumValue<TimeEntryKind>(
       kindText,
       TIME_ENTRY_KINDS,
+      "kind",
       "Kind",
       action,
       values,
@@ -722,6 +735,7 @@ export function readEntryEditForm(
         error.fieldErrors,
         error.fields,
         `/time/${encodeURIComponent(entry.id)}`,
+        error.diagnostic,
       );
     }
     throw error;
@@ -827,11 +841,11 @@ function parseEntryEditForm(
   const endedAt = submittedEnd === undefined || unchanged ? undefined : submittedEnd.instant;
   const kindText = text(values, "kind");
   if (kindText !== undefined) {
-    edit.kind = enumValue<TimeEntryKind>(kindText, TIME_ENTRY_KINDS, "kind", action, values, fields);
+    edit.kind = enumValue<TimeEntryKind>(kindText, TIME_ENTRY_KINDS, "kind", "kind", action, values, fields);
   }
   const typeText = text(values, "type");
   if (typeText !== undefined) {
-    edit.type = enumValue<TimeEntryType>(typeText, TIME_ENTRY_TYPES, "type", action, values, fields);
+    edit.type = enumValue<TimeEntryType>(typeText, TIME_ENTRY_TYPES, "type", "type", action, values, fields);
   }
   const description = text(values, "description");
   if (description !== undefined) edit.description = description;
@@ -861,7 +875,7 @@ function parseEntryEditForm(
   }
   const stateText = text(values, "state");
   if (stateText !== undefined && stateText !== "") {
-    edit.state = enumValue<TimeEntryState>(stateText, TIME_ENTRY_STATES, "state", action, values, fields);
+    edit.state = enumValue<TimeEntryState>(stateText, TIME_ENTRY_STATES, "state", "state", action, values, fields);
   }
   // The submit action decides the entry's state after any supplied state has
   // been validated; any other action leaves that validated or omitted state
@@ -882,7 +896,7 @@ function parseEntryEditForm(
     const confirmingDraft =
       entry.state === "draft" && edit.state === "confirmed" && editorSubmission;
     if (minutesText !== undefined && (minutesText !== "" || confirmingDraft)) {
-      edit.minutes = positiveInteger(minutesText, "minutes", action, values, fields);
+      edit.minutes = positiveInteger(minutesText, "minutes", "minutes", action, values, fields);
     }
   }
   if (Object.keys(edit).length === 0 && endedAt === undefined) {
@@ -923,17 +937,17 @@ function readEndControl(
   if (timeText === "" && dateText === "") return undefined;
   if (timeText === "") {
     const message = "endTime is needed as well as endDate.";
-    throw refusal(action, values, fields, message, errorsFor(message, values, fields));
+    throw refusal(action, values, fields, message, [{ field: "endTime", message, value: timeText }]);
   }
   const day = dateText !== "" ? dateText : sessionStart === null ? "" : localDayOf(sessionStart);
   if (day === "") {
     const message = "Choose the day the timer ended.";
-    throw refusal(action, values, fields, message, errorsFor(message, values, fields));
+    throw refusal(action, values, fields, message, [{ field: "endDate", message, value: dateText }]);
   }
   const instant = localEndInstant(day, timeText);
   if (instant === null) {
     const message = "endTime must be a real HH:mm time on a real endDate.";
-    throw refusal(action, values, fields, message, errorsFor(message, values, fields));
+    throw refusal(action, values, fields, message, [{ field: "endTime", message, value: timeText }]);
   }
   return { day, time: timeText, instant };
 }

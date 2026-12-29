@@ -703,7 +703,10 @@ function timerCorrectionDisplay(
     }
   }
   if (pattern === "/new/time-entry" || pattern === "/time/time-N") {
-    const instruction = entryInstruction(raw, values);
+    // A tagged placement refusal is reconciled by its structured identity in
+    // the editor, never by comparing its sentence with the parser patterns.
+    const tagged = error.diagnostic !== undefined && error.diagnostic.kind !== "record_field";
+    const instruction = tagged ? undefined : entryInstruction(raw, values);
     if (instruction !== undefined) {
       const others = error.fieldErrors.filter(
         (fieldError) => fieldError.field !== instruction.field && fieldError.message !== raw,
@@ -1088,6 +1091,7 @@ export function timeFormErrorPage(
       values: error.values,
       errors: display.errors,
       summary: display.summary,
+      ...(error.diagnostic === undefined ? {} : { diagnostic: error.diagnostic }),
     });
     return renderPage("Log time", body, { ...layout, renderHeading: manualHeading, editor: true });
   }
