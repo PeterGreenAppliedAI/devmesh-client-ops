@@ -160,7 +160,7 @@ async function forward(
   args: unknown,
   pending: Set<AbortController>,
 ): Promise<ToolOutcome> {
-  const { origin } = endpoint(port);
+  const { url, origin } = endpoint(port);
   const controller = new AbortController();
   pending.add(controller);
   const timer = setTimeout(() => controller.abort(), FORWARD_TIMEOUT_MS);
@@ -168,13 +168,7 @@ async function forward(
   let text = "";
   try {
     const reply = await new Promise<{ readonly status: number; readonly text: string }>((resolve, reject) => {
-      const request = httpRequest({
-        hostname: "127.0.0.1",
-        port,
-        path: "/api/ops",
-        method: "POST",
-        headers: { ...FORWARDING, origin },
-      });
+      const request = httpRequest(url, { method: "POST", headers: { ...FORWARDING, origin } });
       const cancel = () => {
         const error = new Error("The client-ops request was aborted.");
         error.name = "AbortError";
