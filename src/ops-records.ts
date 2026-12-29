@@ -125,7 +125,7 @@ export interface OpsMeetingDetail {
 
 /** The identity of a stored client: its own id and name, nothing else. */
 export function clientIdentity(client: Pick<Client, "id" | "name">): OpsIdentity {
-  return { id: client.id, name: client.name };
+  return hierarchyIdentity(client);
 }
 
 /** The identity of a named hierarchy record: its own stored id and name. */

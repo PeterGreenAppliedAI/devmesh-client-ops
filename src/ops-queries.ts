@@ -136,10 +136,32 @@ function restricts(value: string | undefined): value is string {
  */
 function hierarchyScopes(filters: TaskQueryFilters): readonly BoardScope[] {
   const scopes: BoardScope[] = [];
-  if (restricts(filters.clientId)) scopes.push({ kind: "client", id: filters.clientId });
-  if (restricts(filters.engagementId)) scopes.push({ kind: "engagement", id: filters.engagementId });
-  if (restricts(filters.projectId)) scopes.push({ kind: "project", id: filters.projectId });
+  const clientId = filters.clientId;
+  if (restricts(clientId)) scopes.push({ kind: "client", id: clientId });
+  const engagementId = filters.engagementId;
+  if (restricts(engagementId)) scopes.push({ kind: "engagement", id: engagementId });
+  const projectId = filters.projectId;
+  if (restricts(projectId)) scopes.push({ kind: "project", id: projectId });
   return scopes;
+}
+
+/**
+ * The engagement and project restrictions handed on to the shared scope
+ * helpers: the owner and client dimensions stay `selectDueTasks`' own, so they
+ * are never re-read while a due group is narrowed.
+ */
+interface HierarchyScopeFilters {
+  readonly engagementId?: string;
+  readonly projectId?: string;
+}
+
+/**
+ * Copy the engagement and project restrictions once into an explicit object so
+ * the original filter object never reaches the narrowing helpers and its owner
+ * and client getters are read only by selection.
+ */
+function hierarchyNarrowing(filters: HierarchyScopeFilters): HierarchyScopeFilters {
+  return { engagementId: filters.engagementId, projectId: filters.projectId };
 }
 
 /**
@@ -185,9 +207,11 @@ export interface DueTaskResult {
  * `today` is the reference day the caller derived once from its clock. The
  * overdue and due-soon membership, calendar arithmetic, unfinished-status
  * selection, archive exclusions, exact owner and client matching and ordering
- * are `selectDueTasks`' own; each returned group is then narrowed by the
- * supplied engagement and project scope ids through the same shared filter
- * helper, kept in selection order and projected through `taskDetail`.
+ * are `selectDueTasks`' own: the owner and client filters are handed to it
+ * once, with empty strings for omission, and never reach the narrowing step.
+ * Each returned group is then narrowed by the supplied engagement and project
+ * scope ids through the same shared filter helper, kept in selection order and
+ * projected through `taskDetail`.
  */
 export function listDueTasks(
   snapshot: Snapshot,
@@ -198,10 +222,11 @@ export function listDueTasks(
     owner: filters.owner ?? "",
     clientId: filters.clientId ?? "",
   });
-  const scopes = hierarchyScopes(filters);
+  const narrowing = hierarchyNarrowing(filters);
+  const scopes = hierarchyScopes(narrowing);
   const narrow = (tasks: readonly Task[]): readonly OpsTaskDetail[] =>
     tasks
-      .filter((task) => taskMatchesFilters(task, filters, scopes))
+      .filter((task) => taskMatchesFilters(task, narrowing, scopes))
       .map((task) => taskDetail(snapshot, task));
   return {
     today,
