@@ -458,9 +458,39 @@ describe("D2 reworded period refusal through the route", () => {
 });
 
 describe("D4 prefix-less preview corrections", () => {
-  it("states the setup once, disables Update preview and shows no alert", async () => {
-    const { base } = await started(
+  it("replays a reworded blank-suffix refusal and still states the setup once with no alert", async () => {
+    const probe = await started(
       (real) => wrapping(real),
+      async (real) => {
+        await real.updateTimeSettings({ invoice_prefix: "" });
+      },
+    );
+    const captured = refuse(() =>
+      validateInvoicePeriod(probe.store.snapshot(), { suffix: "", from: "2026-12-14", to: "2026-12-16" }),
+    );
+    assert.match(captured.message, /invoice suffix must be nonblank/);
+    // Rewrite only the sentence the real validator raised; the suffix field
+    // identity it carries stays beside the reworded message.
+    reword(captured, "Choose something.");
+    assert.notEqual(captured.error.diagnostic, undefined, "the replay keeps its structured diagnostic");
+    let replaying = true;
+    const { base } = await started(
+      (real) =>
+        wrapping(real, {
+          snapshot: (realSnapshot) => () => {
+            const snapshot = realSnapshot();
+            if (!replaying) return snapshot;
+            replaying = false;
+            // The one-shot getter throws the reworded real refusal into the
+            // route validator once; every later snapshot is the untouched one.
+            return Object.defineProperty({ ...snapshot }, "settings", {
+              get: () => {
+                throw captured.error;
+              },
+              enumerable: true,
+            }) as typeof snapshot;
+          },
+        }),
       async (real) => {
         await real.updateTimeSettings({ invoice_prefix: "" });
       },
