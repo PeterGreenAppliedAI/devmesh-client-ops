@@ -1571,6 +1571,47 @@ function savedScopeLine(input: EditorInput): string {
   );
 }
 
+/**
+ * The server's offset intervals for one correction window: ordered, contiguous
+ * `[fromEpochMs, untilEpochMs, offsetMinutes]` triples over the half-open
+ * range `fromEpochMs <= instant < untilEpochMs`, with `offsetMinutes` in the
+ * sign convention of `Date.getTimezoneOffset()` (UTC minus local minutes, so
+ * local components become UTC by adding that count of minutes). The window is
+ * padded by one local calendar day on each side of the correction range, so a
+ * repeated local minute can be resolved before the session bounds apply. Each
+ * offset change is located to the millisecond by hourly probes and a binary
+ * search inside the changed hour: a fixed offset, the browser's calendar or a
+ * hard-coded zone cannot replace the server's own rules.
+ */
+function offsetIntervals(startEpochMs: number, limitEpochMs: number): readonly (readonly [number, number, number])[] {
+  const startDay = new Date(startEpochMs);
+  const limitDay = new Date(limitEpochMs);
+  const windowStart = new Date(startDay.getFullYear(), startDay.getMonth(), startDay.getDate() - 1, 0, 0, 0, 0).getTime();
+  const windowEnd = new Date(limitDay.getFullYear(), limitDay.getMonth(), limitDay.getDate() + 2, 0, 0, 0, 0).getTime();
+  const hourMs = 3_600_000;
+  const offsetAt = (epochMs: number): number => new Date(epochMs).getTimezoneOffset();
+  const intervals: [number, number, number][] = [];
+  let from = windowStart;
+  let offset = offsetAt(from);
+  for (let probe = from + hourMs; probe <= windowEnd; probe += hourMs) {
+    const next = offsetAt(probe);
+    if (next === offset) continue;
+    // The transition lies in the probed hour: narrow it to the exact millisecond.
+    let low = probe - hourMs;
+    let high = probe;
+    while (high - low > 1) {
+      const mid = low + Math.floor((high - low) / 2);
+      if (offsetAt(mid) === offset) low = mid;
+      else high = mid;
+    }
+    intervals.push([from, high, offset]);
+    from = high;
+    offset = offsetAt(from);
+  }
+  intervals.push([from, windowEnd, offset]);
+  return intervals;
+}
+
 /** A readable local time for correction guidance, such as `9:00 AM`. */
 function formatTimeLabel(hhmm: string): string {
   const match = /^(\d{2}):(\d{2})$/.exec(hhmm);
@@ -1586,9 +1627,13 @@ function formatTimeLabel(hhmm: string): string {
  * read-only and an editable end (`endDate` and `endTime`) initialized from the
  * saved end with `localDayOf` and `localTimeOf`, bounded between the start and
  * the earlier of the saved end and the reference instant, with correction
- * guidance and the exact over-twelve-hour warning. Pause-aware recalculation
- * and final bounds stay with `correctTimerEntryEnd` on the server: the browser
- * only previews an uninterrupted estimate.
+ * guidance and the exact over-twelve-hour warning. The element also carries
+ * the exact start and limit instants as epoch milliseconds and the server's
+ * compact offset intervals for the correction window, so the fixed editor
+ * script resolves a displayed local minute against the server's own calendar
+ * instead of the browser's. Pause-aware recalculation and final bounds stay
+ * with `correctTimerEntryEnd` on the server: the browser only previews an
+ * uninterrupted estimate.
  */
 export function renderTimerSessionControls(input: EditorInput, entry: TimeEntryView): string {
   const prefix = input.prefix;
@@ -1604,6 +1649,8 @@ export function renderTimerSessionControls(input: EditorInput, entry: TimeEntryV
   const savedEndDay = localDayOf(savedEnd);
   const savedEndTime = localTimeOf(savedEnd);
   const limitInstant = Date.parse(savedEnd) <= Date.parse(reference) ? savedEnd : reference;
+  const limitEpochMs = Date.parse(limitInstant);
+  const intervals = offsetIntervals(startInstant.getTime(), limitEpochMs);
   const limitDay = localDayOf(limitInstant);
   const limitTime = localTimeOf(limitInstant);
   const dateValue = valueOf(values, "endDate", savedEndDay);
@@ -1623,7 +1670,7 @@ export function renderTimerSessionControls(input: EditorInput, entry: TimeEntryV
   const note =
     `<p class="te-hint" data-correction-note hidden>Correcting the end time recalculates the minutes from an uninterrupted session; pauses still apply when the entry is saved.</p>`;
   return (
-    `<div class="te-session" data-timer-session${dataAttr("data-start-offset-ms", String(startOffsetMs))}${dataAttr("data-start-date", startDay)}${dataAttr("data-stored-end-date", savedEndDay)}${dataAttr("data-stored-end-time", savedEndTime)}${dataAttr("data-limit-date", limitDay)}${dataAttr("data-limit-time", limitTime)}>` +
+    `<div class="te-session" data-timer-session${dataAttr("data-start-offset-ms", String(startOffsetMs))}${dataAttr("data-start-ms", String(startInstant.getTime()))}${dataAttr("data-limit-ms", String(limitEpochMs))}${dataAttr("data-offset-intervals", JSON.stringify(intervals))}${dataAttr("data-start-date", startDay)}${dataAttr("data-stored-end-date", savedEndDay)}${dataAttr("data-stored-end-time", savedEndTime)}${dataAttr("data-limit-date", limitDay)}${dataAttr("data-limit-time", limitTime)}>` +
     `<div class="te-fields te-session-fields">` +
     labelled(prefix, "startTime", "Start time", startControl, errors) +
     labelled(prefix, "endTime", "End time", timeControl, errors) +
