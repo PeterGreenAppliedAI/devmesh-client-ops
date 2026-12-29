@@ -126,6 +126,14 @@ export interface LayoutContext {
    * selection.
    */
   readonly editor?: boolean;
+  /**
+   * An optional explicit opt-in for the fixed passage-bookmark recovery script:
+   * true when the page is one of the reader's transcript passages pages, whose
+   * rows are the fragment destinations a saved bookmark names. Absent or false
+   * leaves the page's script selection exactly as it was, so every other page
+   * keeps its existing trusted selection and script-free markup.
+   */
+  readonly passageBookmark?: boolean;
 }
 
 /**
@@ -566,8 +574,21 @@ export function layoutContextFor(
     ...(section === undefined ? {} : { section }),
     ...(detail ? { qualifyAncestry: true } : {}),
     ...(resolvedTimer === undefined ? {} : { timer: resolvedTimer }),
+    ...(readerPassagesView(pathname) ? { passageBookmark: true } : {}),
   };
   return context;
+}
+
+/**
+ * Whether an accepted path is one of the reader's passages views, including its
+ * numbered pages: the pre-import measurement shape matches the reader's own
+ * pattern with no stored source yet, so the same document is measured with the
+ * script it will carry. The resolver path is not a page and carries no rows to
+ * recover, so it is excluded here.
+ */
+function readerPassagesView(pathname: string): boolean {
+  const matched = matchTranscriptSourcePath(pathname);
+  return matched !== null && matched.view === "passages" && matched.resolveAnchor === undefined && matched.page !== undefined;
 }
 
 /** Whether the accepted path is one of the five record detail shapes. */
