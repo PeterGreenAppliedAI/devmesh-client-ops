@@ -38,7 +38,7 @@
 import { isEffectivelyArchived } from "./archive.ts";
 import {
   escapeHtml,
-  fieldErrorsFor,
+  fieldErrorsForDiagnostic,
   link,
   primaryAddLink,
   uiLink,
@@ -49,6 +49,7 @@ import {
   type Page,
   type Redirect,
 } from "./html.ts";
+import { choiceDiagnostic } from "./model.ts";
 import {
   assertTaskIdentity,
   requireBoardScope,
@@ -307,7 +308,13 @@ function findScopeName<T extends { readonly id: string; readonly name: string }>
   kind: string,
 ): string {
   const found = records.find((record) => record.id === id);
-  if (found === undefined) throw new MissingRecordError(`No ${kind} with id ${JSON.stringify(id)}`);
+  if (found === undefined) {
+    throw new MissingRecordError(
+      `No ${kind} with id ${JSON.stringify(id)}`,
+      undefined,
+      { kind: "missing_record", family: kind as "client" | "engagement" | "project", id },
+    );
+  }
   return found.name;
 }
 
@@ -967,7 +974,13 @@ function findScopeRecord<T extends { readonly id: string }>(
 function findTask(snapshot: Snapshot, rawId: string): Task {
   const id = decodeId(rawId, "task");
   const found = snapshot.tasks.find((task) => task.id === id);
-  if (found === undefined) throw new MissingRecordError(`No task with id ${JSON.stringify(id)}`);
+  if (found === undefined) {
+    throw new MissingRecordError(
+      `No task with id ${JSON.stringify(id)}`,
+      undefined,
+      { kind: "missing_record", family: "task", id },
+    );
+  }
   return found;
 }
 
@@ -987,7 +1000,11 @@ function boardScopeFromPath(snapshot: Snapshot, path: string): BoardScope {
   const records: readonly { readonly id: string }[] =
     kind === "clients" ? snapshot.clients : kind === "engagements" ? snapshot.engagements : snapshot.projects;
   if (!records.some((record) => record.id === id)) {
-    throw new MissingRecordError(`No ${kind.slice(0, -1)} with id ${JSON.stringify(id)}`);
+    throw new MissingRecordError(`No ${kind.slice(0, -1)} with id ${JSON.stringify(id)}`, undefined, {
+      kind: "missing_record",
+      family: kind.slice(0, -1) as "client" | "engagement" | "project",
+      id,
+    });
   }
   return { kind: kind.slice(0, -1) as "client" | "engagement" | "project", id };
 }
@@ -1050,12 +1067,17 @@ export function kanbanRoutes(store: Store): KanbanRoutes {
       const values = moveValues(submittedStatus, scope, expected);
       const fields = moveFields(scope, expected);
       const message = `task.status must be one of ${TASK_STATUS_VALUES.join(", ")}`;
+      const diagnostic = choiceDiagnostic(
+        { family: "task", field: "status" },
+        TASK_STATUS_VALUES,
+      );
       throw new FormError(
         message,
         values,
-        fieldErrorsFor(message, values, fields, { field: "status", value: submittedStatus }),
+        fieldErrorsForDiagnostic(diagnostic, message, values, fields),
         fields,
         taskMoveAction(task.id),
+        diagnostic,
       ).withPresentation({ submitLabel: "Move", submitVariant: "secondary" });
     }
     const status = requireBoardStatus(submittedStatus);
