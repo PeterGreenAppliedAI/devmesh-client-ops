@@ -23,7 +23,7 @@ import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { MissingRecordError } from "../src/model.ts";
-import { runOperation, type OpsReply } from "../src/ops-api.ts";
+import { runOperation, type OpsOperationResult, type OpsReply } from "../src/ops-api.ts";
 import type { Store } from "../src/store.ts";
 import { startHarness, type McpHarness } from "./mcp-harness.ts";
 import { readRecord } from "./record-page.ts";
@@ -34,8 +34,8 @@ import { readRecord } from "./record-page.ts";
  * mapped refusal once the write's queue has settled; the synchronous read
  * branches resolve immediately.
  */
-function settle(reply: OpsReply): Promise<OpsReply> {
-  return Promise.resolve(reply as OpsReply & PromiseLike<OpsReply>);
+function settle(reply: OpsOperationResult): Promise<OpsReply> {
+  return Promise.resolve(reply);
 }
 
 type Json = Record<string, unknown>;
@@ -591,8 +591,8 @@ describe("operations: create — refusals through POST /api/ops leave the worksp
         () => new Date(),
         Buffer.from(JSON.stringify({ operation: "create_task", arguments: { clientId: "client-1", title: "Task" } })),
       );
-      assert.throws(() => pending.status, "the status is guarded until the write settles");
-      assert.throws(() => pending.body, "the body is guarded until the write settles");
+      assert.throws(() => Reflect.get(pending, "status"), "the status is guarded until the write settles");
+      assert.throws(() => Reflect.get(pending, "body"), "the body is guarded until the write settles");
       const settled = await settle(pending);
       assert.equal(settled.status, 404);
       assert.deepEqual(JSON.parse(settled.body), { error: "Not found." });

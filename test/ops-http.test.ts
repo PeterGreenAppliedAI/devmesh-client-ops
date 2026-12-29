@@ -469,6 +469,7 @@ describe("POST /api/ops reply details and fallbacks", () => {
         throw new MissingRecordError("client-9 is missing at /tmp/secret");
       });
       const missing = runOperation(missingStore, () => new Date(), Buffer.from(LIST_CLIENTS));
+      assert.ok(!("then" in missing), "the dispatch is a plain synchronous reply");
       assert.equal(missing.status, 404);
       assert.deepEqual(JSON.parse(missing.body), { error: "Not found." });
       assert.equal(missing.body.includes("/tmp/secret"), false);
@@ -477,6 +478,7 @@ describe("POST /api/ops reply details and fallbacks", () => {
         throw new Error("boom at /tmp/workspace.json\n  at store.ts:1");
       });
       const failing = runOperation(failingStore, () => new Date(), Buffer.from(LIST_CLIENTS));
+      assert.ok(!("then" in failing), "the dispatch is a plain synchronous reply");
       assert.equal(failing.status, 500);
       assert.deepEqual(JSON.parse(failing.body), { error: "An unexpected error occurred." });
       assert.equal(failing.body.includes("workspace.json"), false);

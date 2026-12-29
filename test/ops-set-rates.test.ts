@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { runOperation, type OpsReply } from "../src/ops-api.ts";
+import { runOperation, type OpsOperationResult, type OpsReply } from "../src/ops-api.ts";
 import { findOperation } from "../src/ops-tools.ts";
 import { ValidationError } from "../src/model.ts";
 import {
@@ -62,8 +62,8 @@ function bytes(operation: string, args: Record<string, unknown>): Uint8Array {
   return new TextEncoder().encode(JSON.stringify({ operation, arguments: args }));
 }
 
-function settle(reply: OpsReply): Promise<OpsReply> {
-  return Promise.resolve(reply as OpsReply & PromiseLike<OpsReply>);
+function settle(reply: OpsOperationResult): Promise<OpsReply> {
+  return Promise.resolve(reply);
 }
 
 function singleText(result: unknown): string {
@@ -731,7 +731,7 @@ describe("operations: set_client_rate and set_engagement_rate discovery and D1â€
       assert.deepEqual(firstBody.result.changes, { hourlyRate: { old: null, new: 100 } });
 
       const pending = runOperation(started.store, () => new Date(2026, 11, 20, 12), bytes("set_client_rate", { clientId: "client-1", hourlyRate: 120 }));
-      assert.throws(() => pending.status, /has not settled yet/);
+      assert.throws(() => Reflect.get(pending, "status"), /has not settled yet/);
       const resolved = await settle(pending);
       assert.equal(resolved.status, 200);
       assert.equal((JSON.parse(resolved.body) as { result: { client: Json } }).result.client["hourlyRate"], 120);

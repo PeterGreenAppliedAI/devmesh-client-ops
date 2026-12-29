@@ -65,7 +65,7 @@ function bytes(operation: string, args: Record<string, unknown>): Uint8Array {
 }
 
 function settle(reply: ReturnType<typeof runOperation>): Promise<{ readonly status: number; readonly body: string }> {
-  return Promise.resolve(reply as unknown as PromiseLike<{ readonly status: number; readonly body: string }>);
+  return Promise.resolve(reply);
 }
 
 /** The one text block of an SDK tool result. */
@@ -871,8 +871,8 @@ describe("operations: patch_work_item and patch_meeting through POST /api/ops", 
         itemId: "item-1",
         state: "closed",
       }));
-      assert.throws(() => itemPending.status, "the status is guarded until the write settles");
-      assert.throws(() => itemPending.body, "the body is guarded until the write settles");
+      assert.throws(() => Reflect.get(itemPending, "status"), "the status is guarded until the write settles");
+      assert.throws(() => Reflect.get(itemPending, "body"), "the body is guarded until the write settles");
       const itemSettled = await settle(itemPending);
       assert.equal(itemSettled.status, 200);
       const itemPayload = obj(obj(JSON.parse(itemSettled.body))["result"]);
@@ -886,7 +886,7 @@ describe("operations: patch_work_item and patch_meeting through POST /api/ops", 
         meetingId: "meeting-1",
         date: "2027-02-01",
       }));
-      assert.throws(() => meetingPending.status, "the meeting status is guarded too");
+      assert.throws(() => Reflect.get(meetingPending, "status"), "the meeting status is guarded too");
       const meetingSettled = await settle(meetingPending);
       assert.equal(meetingSettled.status, 200);
       const meetingPayload = obj(obj(JSON.parse(meetingSettled.body))["result"]);

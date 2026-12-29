@@ -43,7 +43,7 @@ import {
   type LayoutContext,
 } from "./layout.ts";
 import { MissingRecordError, ValidationError, type Store } from "./store.ts";
-import { runOperation, type OpsReply } from "./ops-api.ts";
+import { runOperation, type OpsOperationResult } from "./ops-api.ts";
 import { PassagePageMissingError } from "./transcript-source-pages.ts";
 import {
   decodeMultipart,
@@ -403,7 +403,12 @@ interface ClockedRoutes extends Routes {
  */
 export interface OpsOperationRoute {
   readonly method: "POST";
-  run(bytes: Uint8Array): Promise<OpsReply> | OpsReply;
+  /**
+   * Run the operation named by these bytes. A read or a pre-dispatch refusal
+   * answers a plain `OpsReply`; a write answers an awaitable one, so the
+   * shell awaits the result before it writes status and body.
+   */
+  run(bytes: Uint8Array): OpsOperationResult;
 }
 
 export interface ServerOptions {

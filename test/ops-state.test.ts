@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { runOperation, type OpsReply } from "../src/ops-api.ts";
+import { runOperation, type OpsOperationResult, type OpsReply } from "../src/ops-api.ts";
 import type { Store } from "../src/store.ts";
 import { MissingRecordError } from "../src/model.ts";
 import { startHarness, type McpHarness } from "./mcp-harness.ts";
@@ -29,8 +29,8 @@ function obj(value: unknown): Json {
   return value as Json;
 }
 
-function settle(reply: OpsReply): Promise<OpsReply> {
-  return Promise.resolve(reply as OpsReply & PromiseLike<OpsReply>);
+function settle(reply: OpsOperationResult): Promise<OpsReply> {
+  return Promise.resolve(reply);
 }
 
 interface RawReply {
@@ -489,8 +489,8 @@ describe("operations: state refusals — extra fields, bad arguments and hidden 
         () => new Date(),
         Buffer.from(JSON.stringify({ operation: "set_task_status", arguments: { taskId: "task-1", status: "done" } })),
       );
-      assert.throws(() => pending.status, "the status is guarded until the write settles");
-      assert.throws(() => pending.body, "the body is guarded until the write settles");
+      assert.throws(() => Reflect.get(pending, "status"), "the status is guarded until the write settles");
+      assert.throws(() => Reflect.get(pending, "body"), "the body is guarded until the write settles");
       const settled = await settle(pending);
       assert.equal(settled.status, 404);
       assert.deepEqual(JSON.parse(settled.body), { error: "Not found." });

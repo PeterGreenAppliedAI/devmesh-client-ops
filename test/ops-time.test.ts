@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { runOperation, type OpsReply } from "../src/ops-api.ts";
+import { runOperation, type OpsOperationResult, type OpsReply } from "../src/ops-api.ts";
 import type { Store } from "../src/store.ts";
 import type { McpHarness } from "./mcp-harness.ts";
 import { startHarness } from "./mcp-harness.ts";
@@ -121,8 +121,8 @@ const SCOPE = {
   project: { id: "project-1", name: "Launch" },
 };
 
-function settled(reply: OpsReply): Promise<OpsReply> {
-  return Promise.resolve(reply as OpsReply & PromiseLike<OpsReply>);
+function settled(reply: OpsOperationResult): Promise<OpsReply> {
+  return Promise.resolve(reply);
 }
 
 describe("operations: time-entry discovery", () => {
@@ -456,7 +456,7 @@ describe("operations: time entries D2 — update and list through one MCP workfl
       assert.equal(http.status, 200);
       assert.deepEqual((JSON.parse(http.body) as { result: Json }).result, listed);
 
-      const direct: OpsReply = runOperation(
+      const direct = runOperation(
         started.store,
         () => new Date(2026, 11, 18, 12),
         new TextEncoder().encode(
@@ -466,7 +466,7 @@ describe("operations: time entries D2 — update and list through one MCP workfl
           }),
         ),
       );
-      assert.equal(typeof (direct as unknown as { then?: unknown }).then, "undefined", "a read is a plain synchronous reply");
+      assert.ok(!("then" in direct), "a read is a plain synchronous reply");
       assert.equal(direct.status, 200);
       assert.deepEqual((JSON.parse(direct.body) as { result: Json }).result, listed);
 
@@ -615,8 +615,8 @@ describe("operations: time entries — refusals, validation, missing and locked 
           }),
         ),
       );
-      assert.throws(() => pending.status, "the status is guarded until the write settles");
-      assert.throws(() => pending.body, "the body is guarded until the write settles");
+      assert.throws(() => Reflect.get(pending, "status"), "the status is guarded until the write settles");
+      assert.throws(() => Reflect.get(pending, "body"), "the body is guarded until the write settles");
       const outcome = await settled(pending);
       assert.equal(outcome.status, 500);
       assert.deepEqual(JSON.parse(outcome.body), { error: "An unexpected error occurred." });

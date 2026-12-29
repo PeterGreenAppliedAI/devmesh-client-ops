@@ -64,6 +64,14 @@ export interface OpsReply {
   readonly body: string;
 }
 
+/**
+ * What a dispatch returns: a read branch's plain synchronous reply, or an
+ * awaitable reply for a pending write whose status and body exist only once
+ * the queued mutation has settled. Callers await it or narrow it by the
+ * absence of `then` before reading either field.
+ */
+export type OpsOperationResult = OpsReply | PromiseLike<OpsReply>;
+
 /** The generic reason for an unexpected operation failure; no detail leaks. */
 const OPS_GENERIC_FAILURE = "An unexpected error occurred.";
 
@@ -180,9 +188,10 @@ async function settleWrite(work: Promise<unknown>): Promise<OpsReply> {
  * write's own promise and throws when a caller reads `status` or `body`
  * before it has settled. The server already awaits `run(bytes)`, so awaiting
  * this reply yields the committed `{ result }` or the mapped refusal, while
- * every synchronous read keeps its plain `OpsReply`.
+ * every synchronous read keeps its plain `OpsReply`. Its declared type is
+ * only the awaitable member, so every caller awaits or narrows before reading.
  */
-function pendingWriteReply(work: Promise<unknown>): OpsReply {
+function pendingWriteReply(work: Promise<unknown>): PromiseLike<OpsReply> {
   let settled: OpsReply | undefined;
   const settlement = settleWrite(work).then((value) => {
     settled = value;
@@ -428,9 +437,11 @@ function readEnvelope(bytes: Uint8Array): { readonly operation: string; readonly
  * or visibility check's unknown-target message or the generic `Not found.`,
  * and `500` with the fixed generic reason — while the failure still reaches
  * the JSON error mapping. Every other branch stays synchronous because its
- * caller reads the status and body directly.
+ * caller reads the status and body directly. The declared result is the
+ * shared union: a caller awaiting it gets the settled reply either way, and a
+ * caller reading a field directly narrows by the absence of `then` first.
  */
-export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array): OpsReply {
+export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array): OpsOperationResult {
   const envelope = readEnvelope(bytes);
   if ("status" in envelope) return envelope;
   const declared = findOperation(envelope.operation);
