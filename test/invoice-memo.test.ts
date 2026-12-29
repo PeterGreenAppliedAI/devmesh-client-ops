@@ -286,6 +286,23 @@ describe("invoice previews and memos", () => {
     );
   });
 
+  it("previews a 10-cent and a 20-cent invoice as exactly $0.30 in the memo and the numeric totals", () => {
+    const snapshot = snapshotWith([
+      stored({ id: "time-1", rate: 0.1 }),
+      stored({ id: "time-2", rate: 0.2 }),
+    ]);
+    const preview = selectInvoicePreview(snapshot, { suffix: "12", ...PERIOD });
+    assert.equal(preview.invoiceNumber, "DEMO-12");
+    assert.deepEqual(preview.timeEntryIds, ["time-1", "time-2"]);
+    assert.equal(preview.byClient.length, 1);
+    assert.equal(preview.byClient[0].amount, 0.3);
+    assert.equal(preview.totals.amount, 0.3);
+    assert.deepEqual(preview.memo.split("\n").slice(-2), [
+      "North: 2 hrs $0.30",
+      "Total: 2 hrs $0.30",
+    ]);
+  });
+
   it("refuses invalid dates, a missing prefix and every unpriced eligible entry by id", () => {
     const snapshot = d1Snapshot();
     assert.throws(

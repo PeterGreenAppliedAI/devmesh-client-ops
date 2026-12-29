@@ -325,6 +325,26 @@ describe("aggregation over rates and rounding", () => {
     assert.equal(result.totals.count, 4);
   });
 
+  it("adds a 10-cent and a 20-cent charge to exactly 0.3 dollars without floating-point drift", () => {
+    const snapshot = deepFreeze(
+      snapshotWith([
+        stored({ id: "time-1", rate: 0.1 }),
+        stored({ id: "time-2", rate: 0.2 }),
+      ]),
+    );
+    const result = selectUnbilledBillable(snapshot, { from: "2026-12-14", to: "2026-12-18" });
+    assert.deepEqual(
+      result.entries.map((entry) => entry.amount),
+      [0.1, 0.2],
+    );
+    assert.deepEqual(
+      result.byClient.map((group) => group.clientId),
+      ["client-1"],
+    );
+    assert.equal(result.byClient.length, 1);
+    assert.deepEqual([result.byClient[0].amount, result.totals.amount], [0.3, 0.3]);
+  });
+
   it("returns zero measures and no client groups for an empty ledger", () => {
     const empty = deepFreeze(snapshotWith([]));
     const result = listTimeEntries(empty);
