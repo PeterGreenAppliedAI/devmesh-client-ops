@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import type { Store } from "../src/store.ts";
 import { MissingRecordError } from "../src/model.ts";
-import { runOperation, type OpsReply } from "../src/ops-api.ts";
+import { runOperation, type OpsOperationResult, type OpsReply } from "../src/ops-api.ts";
 import { startHarness, type McpHarness } from "./mcp-harness.ts";
 import { ClientPage } from "./client-page.ts";
 import { readRecord } from "./record-page.ts";
@@ -35,8 +35,8 @@ function obj(value: unknown): Json {
 }
 
 /** Wait for one write operation's awaitable reply to settle. */
-function settle(reply: OpsReply): Promise<OpsReply> {
-  return Promise.resolve(reply as OpsReply & PromiseLike<OpsReply>);
+function settle(reply: OpsOperationResult): Promise<OpsReply> {
+  return Promise.resolve(reply);
 }
 
 /** The one text block of an SDK tool result. */
@@ -795,8 +795,8 @@ describe("operations: hierarchy refusals leave the workspace exactly as it was",
           JSON.stringify({ operation: "create_project", arguments: { engagementId: "engagement-1", name: "Launch" } }),
         ),
       );
-      assert.throws(() => pending.status, "the status is guarded until the write settles");
-      assert.throws(() => pending.body, "the body is guarded until the write settles");
+      assert.throws(() => Reflect.get(pending, "status"), "the status is guarded until the write settles");
+      assert.throws(() => Reflect.get(pending, "body"), "the body is guarded until the write settles");
       const settled = await settle(pending);
       assert.equal(settled.status, 404);
       assert.deepEqual(JSON.parse(settled.body), { error: "Not found." });

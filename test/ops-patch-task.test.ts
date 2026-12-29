@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { runOperation, type OpsReply } from "../src/ops-api.ts";
+import { runOperation, type OpsOperationResult, type OpsReply } from "../src/ops-api.ts";
 import { findOperation } from "../src/ops-tools.ts";
 import { patchTaskOperation } from "../src/ops-writes.ts";
 import type { Snapshot, Store } from "../src/store.ts";
@@ -62,8 +62,8 @@ function bytes(operation: string, args: Record<string, unknown>): Uint8Array {
   return new TextEncoder().encode(JSON.stringify({ operation, arguments: args }));
 }
 
-function settle(reply: OpsReply): Promise<OpsReply> {
-  return Promise.resolve(reply as OpsReply & PromiseLike<OpsReply>);
+function settle(reply: OpsOperationResult): Promise<OpsReply> {
+  return Promise.resolve(reply);
 }
 
 /** The one text block of an SDK tool result. */
@@ -751,8 +751,8 @@ describe("operations: patch_task through POST /api/ops", () => {
         taskId: "task-1",
         status: "done",
       }));
-      assert.throws(() => pending.status, "the status is guarded until the write settles");
-      assert.throws(() => pending.body, "the body is guarded until the write settles");
+      assert.throws(() => Reflect.get(pending, "status"), "the status is guarded until the write settles");
+      assert.throws(() => Reflect.get(pending, "body"), "the body is guarded until the write settles");
       const settled = await settle(pending);
       assert.equal(settled.status, 200);
       const payload = obj(obj(JSON.parse(settled.body))["result"]);

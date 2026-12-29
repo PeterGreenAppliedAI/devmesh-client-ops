@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { runOperation, type OpsReply } from "../src/ops-api.ts";
+import { runOperation, type OpsOperationResult, type OpsReply } from "../src/ops-api.ts";
 import { DEFAULT_MAX_BODY_BYTES } from "../src/server.ts";
 import { MissingRecordError } from "../src/model.ts";
 import type { Store } from "../src/store.ts";
@@ -28,8 +28,8 @@ function obj(value: unknown): Json {
   return value as Json;
 }
 
-function settle(reply: OpsReply): Promise<OpsReply> {
-  return Promise.resolve(reply as OpsReply & PromiseLike<OpsReply>);
+function settle(reply: OpsOperationResult): Promise<OpsReply> {
+  return Promise.resolve(reply);
 }
 
 function bytes(operation: string, args: Record<string, unknown>): Uint8Array {
@@ -482,7 +482,7 @@ describe("operations: task notes through runOperation directly", () => {
       const store = started.store;
 
       const read = runOperation(store, clock as unknown as () => Date, bytes("list_task_notes", { taskId: "task-1" }));
-      assert.equal(typeof (read as { then?: unknown }).then, "undefined", "the read reply is synchronous");
+      assert.ok(!("then" in read), "the read reply is synchronous");
       assert.equal(read.status, 200);
       assert.deepEqual(JSON.parse(read.body), {
         result: {
@@ -491,6 +491,7 @@ describe("operations: task notes through runOperation directly", () => {
         },
       });
       const missing = runOperation(store, clock as unknown as () => Date, bytes("list_task_notes", { taskId: "task-9" }));
+      assert.ok(!("then" in missing), "the refusal reply is synchronous");
       assert.equal(missing.status, 404);
       assert.deepEqual(JSON.parse(missing.body), { error: "Unknown task task-9." });
 
@@ -500,8 +501,8 @@ describe("operations: task notes through runOperation directly", () => {
         clock as unknown as () => Date,
         bytes("add_task_note", { taskId: "task-1", text: "Sent" }),
       );
-      assert.throws(() => pending.status, "the status is guarded until the write settles");
-      assert.throws(() => pending.body, "the body is guarded until the write settles");
+      assert.throws(() => Reflect.get(pending, "status"), "the status is guarded until the write settles");
+      assert.throws(() => Reflect.get(pending, "body"), "the body is guarded until the write settles");
       const settled = await settle(pending);
       assert.equal(settled.status, 200);
       assert.deepEqual(JSON.parse(settled.body), {
@@ -559,6 +560,7 @@ describe("operations: task notes through runOperation directly", () => {
         clock as unknown as () => Date,
         bytes("list_task_notes", { taskId: "task-1" }),
       );
+      assert.ok(!("then" in failedRead), "the failed read reply is synchronous");
       assert.equal(failedRead.status, 500);
       assert.deepEqual(JSON.parse(failedRead.body), { error: "An unexpected error occurred." });
     });

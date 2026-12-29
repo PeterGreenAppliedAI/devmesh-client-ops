@@ -66,6 +66,7 @@ function operate(store: Store, operation: string, args: Record<string, unknown>)
 /** The engagement detail from `get_engagement`, parsed from its JSON body. */
 function engagementOf(store: Store, id: string): Record<string, unknown> {
   const reply = operate(store, "get_engagement", { engagementId: id });
+  assert.ok(!("then" in reply), "get_engagement is a synchronous reply");
   assert.equal(reply.status, 200, reply.body);
   return (JSON.parse(reply.body) as { result: { engagement: Record<string, unknown> } }).result.engagement;
 }

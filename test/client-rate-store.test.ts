@@ -100,6 +100,7 @@ function operate(store: Store, operation: string, args: Record<string, unknown>)
 /** The client detail from `get_client`, parsed from its JSON body. */
 function clientOf(store: Store, id: string): Record<string, unknown> {
   const reply = operate(store, "get_client", { clientId: id });
+  assert.ok(!("then" in reply), "get_client is a synchronous reply");
   assert.equal(reply.status, 200, reply.body);
   return (
     JSON.parse(reply.body) as { result: { client: Record<string, unknown> } }

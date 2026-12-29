@@ -17,7 +17,7 @@ import { readFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { runOperation, type OpsReply } from "../src/ops-api.ts";
+import { runOperation } from "../src/ops-api.ts";
 import type { Store } from "../src/store.ts";
 import type { McpHarness } from "./mcp-harness.ts";
 import { startHarness } from "./mcp-harness.ts";
@@ -231,7 +231,7 @@ describe("operations: invoice D1 — memo preview leaves every entry unbilled", 
       assert.equal(http.status, 200);
       assert.deepEqual(JSON.parse(http.body), { result: { text: MEMO_12 } });
 
-      const direct: OpsReply = runOperation(
+      const direct = runOperation(
         started.store,
         () => new Date(2026, 11, 14, 12),
         new TextEncoder().encode(
@@ -241,7 +241,7 @@ describe("operations: invoice D1 — memo preview leaves every entry unbilled", 
           }),
         ),
       );
-      assert.equal(typeof (direct as unknown as { then?: unknown }).then, "undefined", "a read is a plain synchronous reply");
+      assert.ok(!("then" in direct), "a read is a plain synchronous reply");
       assert.equal(direct.status, 200);
       assert.deepEqual(JSON.parse(direct.body), { result: { text: MEMO_12 } });
 

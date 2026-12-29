@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { runOperation, type OpsReply } from "../src/ops-api.ts";
+import { runOperation, type OpsOperationResult, type OpsReply } from "../src/ops-api.ts";
 import type { Store } from "../src/store.ts";
 import type { McpHarness } from "./mcp-harness.ts";
 import { startHarness } from "./mcp-harness.ts";
@@ -77,12 +77,12 @@ function bytes(operation: string, args: Record<string, unknown>): Uint8Array {
   return new TextEncoder().encode(JSON.stringify({ operation, arguments: args }));
 }
 
-function dispatch(harness: McpHarness, clock: FixedClock, operation: string, args: Record<string, unknown> = {}): OpsReply {
+function dispatch(harness: McpHarness, clock: FixedClock, operation: string, args: Record<string, unknown> = {}): OpsOperationResult {
   return runOperation(harness.store, clock.now, bytes(operation, args));
 }
 
-async function settled(reply: OpsReply): Promise<OpsReply> {
-  return Promise.resolve(reply as OpsReply & PromiseLike<OpsReply>);
+async function settled(reply: OpsOperationResult): Promise<OpsReply> {
+  return Promise.resolve(reply);
 }
 
 async function callJson(harness: McpHarness, name: string, args: Record<string, unknown>): Promise<Json> {
@@ -118,7 +118,7 @@ async function write(
 
 function read(harness: McpHarness, clock: FixedClock, operation: string, args: Record<string, unknown> = {}): { readonly status: number; readonly result: Json; readonly body: string } {
   const reply = dispatch(harness, clock, operation, args);
-  assert.equal(typeof (reply as unknown as { then?: unknown }).then, "undefined", "a timer read is a plain synchronous reply");
+  assert.ok(!("then" in reply), "a timer read is a plain synchronous reply");
   const parsed = JSON.parse(reply.body) as Json;
   return {
     status: reply.status,
