@@ -168,9 +168,10 @@ function snapshot(store: Store, dir: string): string {
 }
 
 /** A borrowed-store proxy: binds every method to the underlying store and
- * intercepts the store queue's rejected promise, rewriting only the selected
- * ValidationError's message and rethrowing the same object. */
-function rewritingStore(store: Store, select: (error: ValidationError) => boolean): Store {
+ * intercepts the store queue's rejected promise, rewriting every ValidationError's
+ * message and rethrowing the same object, so no test depends on which diagnostic
+ * the store happened to raise. */
+function rewritingStore(store: Store): Store {
   return new Proxy(store, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
@@ -180,7 +181,7 @@ function rewritingStore(store: Store, select: (error: ValidationError) => boolea
           (value as (op: () => Promise<unknown>) => Promise<unknown>).call(target, operation).then(
             undefined,
             (error: unknown) => {
-              if (error instanceof ValidationError && select(error)) {
+              if (error instanceof ValidationError) {
                 Object.defineProperty(error, "message", { value: REWRITTEN, configurable: true });
               }
               throw error;
@@ -192,26 +193,13 @@ function rewritingStore(store: Store, select: (error: ValidationError) => boolea
   });
 }
 
-function isRecordField(family: string, field: string, reason?: string) {
-  return (error: ValidationError): boolean =>
-    error.diagnostic?.kind === "record_field" &&
-    error.diagnostic.family === family &&
-    error.diagnostic.field === field &&
-    (reason === undefined || error.diagnostic.reason === reason);
-}
-
-function isTranscriptField(reason: string) {
-  return (error: ValidationError): boolean =>
-    error.diagnostic?.kind === "transcript_field" && error.diagnostic.reason === reason;
-}
-
 describe("transcript submission diagnostics: D1 and blank date", () => {
   it("D1: a rewritten title refusal is shown as Title is required and keeps date and paste", async () => {
     const dir = tempDir();
     const base = await openStore(dir);
     const client = await base.createClient({ name: "Acme" });
     const engagement = await base.createEngagement({ clientId: client.id, name: "Engagement" });
-    const store = rewritingStore(base, isRecordField("meeting", "title"));
+    const store = rewritingStore(base);
     const server = await startServer({ store, port: 0, routes: registerRoutes(store) });
     try {
       const path = engagementImportHref(engagement.id);
@@ -242,7 +230,7 @@ describe("transcript submission diagnostics: D1 and blank date", () => {
     const base = await openStore(dir);
     const client = await base.createClient({ name: "Acme" });
     const engagement = await base.createEngagement({ clientId: client.id, name: "Engagement" });
-    const store = rewritingStore(base, isTranscriptField("blank_date"));
+    const store = rewritingStore(base);
     const server = await startServer({ store, port: 0, routes: registerRoutes(store) });
     try {
       const path = engagementImportHref(engagement.id);
@@ -283,7 +271,7 @@ describe("transcript submission diagnostics: D4", () => {
     const base = await openStore(dir);
     const client = await base.createClient({ name: "Acme" });
     const engagement = await base.createEngagement({ clientId: client.id, name: "Engagement" });
-    const store = rewritingStore(base, isRecordField("meeting", "date", "invalid_date"));
+    const store = rewritingStore(base);
     const server = await startServer({ store, port: 0, routes: registerRoutes(store) });
     try {
       const path = engagementImportHref(engagement.id);
@@ -337,7 +325,7 @@ describe("transcript submission diagnostics: D2 and omitted controls", () => {
     const engagement = await base.createEngagement({ clientId: client.id, name: "Engagement" });
     const second = await base.createEngagement({ clientId: client.id, name: "Second" });
     const foreign = await base.createProject({ engagementId: second.id, name: "Foreign" });
-    const store = rewritingStore(base, isTranscriptField("project_outside_engagement"));
+    const store = rewritingStore(base);
     const server = await startServer({ store, port: 0, routes: registerRoutes(store) });
     try {
       const path = engagementImportHref(engagement.id);
@@ -377,7 +365,7 @@ describe("transcript submission diagnostics: omitted controls and D3", () => {
     const base = await openStore(dir);
     const client = await base.createClient({ name: "Acme" });
     const engagement = await base.createEngagement({ clientId: client.id, name: "Engagement" });
-    const store = rewritingStore(base, isTranscriptField("omitted_create_controls"));
+    const store = rewritingStore(base);
     const server = await startServer({ store, port: 0, routes: registerRoutes(store) });
     try {
       const path = engagementImportHref(engagement.id);
@@ -427,7 +415,7 @@ describe("transcript submission diagnostics: omitted controls and D3", () => {
       date: "2026-01-10",
       notes: "",
     });
-    const store = rewritingStore(base, isTranscriptField("source_exclusivity"));
+    const store = rewritingStore(base);
     const server = await startServer({ store, port: 0, routes: registerRoutes(store) });
     try {
       const path = meetingImportHref(meeting.id);
