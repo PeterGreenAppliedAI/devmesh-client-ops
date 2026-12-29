@@ -461,8 +461,12 @@ describe("passage bookmark recovery: D1", () => {
       await startExampleTimer(server, example);
 
       // Fresh browser page starting on a normal 200 document, then opened on the
-      // captured saved URL; the trusted script recovers it automatically.
+      // captured saved URL; the trusted script recovers it automatically. The
+      // browser's own clock is pinned to the test's injected reference instant,
+      // so the bar's live elapsed reading is measured from that same instant
+      // rather than from real wall time.
       await browserFixture.withPage({ origin: server.origin, path: "/" }, VIEWPORT, async (page) => {
+        await page.clock.setFixedTime(server.clock.at());
         const requests = watchRequests(page);
         await page.goto(`${server.origin}${saved}`);
         await settledTarget(page, `${P}/page/2`, B, "D1 running recovery");

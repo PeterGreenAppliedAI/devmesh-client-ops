@@ -315,20 +315,35 @@ type PatchReportField = PatchScalarField | "finishedOn";
 /** The editable fields the change map compares, completion day included. */
 const PATCH_REPORT_FIELDS: readonly PatchReportField[] = [...PATCH_SCALAR_FIELDS, "finishedOn"];
 
-/** The store's own validated-text and date reasons a task edit can raise. */
-const PATCH_TITLE_REASON = "task.title must be nonblank";
-const PATCH_DUE_DATE_REASONS: readonly string[] = [
+/** The store's own validated-text and date reasons a task validation can raise. */
+const TASK_TITLE_REASON = "task.title must be nonblank";
+const TASK_DUE_DATE_REASONS: readonly string[] = [
   "task.dueDate must be a YYYY-MM-DD date",
   "task.dueDate must be a real calendar date",
 ];
-const PATCH_STATUS_REASON = `task.status must be one of ${TASK_STATUSES.join(", ")}`;
+const TASK_STATUS_REASON = `task.status must be one of ${TASK_STATUSES.join(", ")}`;
 const PATCH_PRIORITY_REASON = `task.priority must be one of ${TASK_PRIORITIES.join(", ")}`;
 
+/** The task form's wording for the task's closed status choice, shared with the JSON schema refusal. */
+export const TASK_STATUS_CHOICE = "Choose a valid status";
+
 /** The record form's wording for one task edit refusal. */
-const PATCH_TITLE_REQUIRED = "Title is required";
-const PATCH_DUE_DATE_INVALID = "Enter a valid date for due date";
-const PATCH_STATUS_CHOICE = "Choose a valid status";
+const TASK_TITLE_REQUIRED = "Title is required";
+const TASK_DUE_DATE_INVALID = "Enter a valid date for due date";
 const PATCH_PRIORITY_CHOICE = "Choose a valid priority";
+
+/**
+ * The task form's own wording for the store's task title, status and due-date
+ * reasons — the exact translations the operation error boundary and the patch
+ * edit refusal share. Any other reason is not a task translation and returns
+ * undefined so its caller keeps the original message.
+ */
+export function taskValidationMessage(message: string): string | undefined {
+  if (message === TASK_TITLE_REASON) return TASK_TITLE_REQUIRED;
+  if (TASK_DUE_DATE_REASONS.includes(message)) return TASK_DUE_DATE_INVALID;
+  if (message === TASK_STATUS_REASON) return TASK_STATUS_CHOICE;
+  return undefined;
+}
 
 /** The record form's wording for a project selection that is not a usable id. */
 const PATCH_PROJECT_REASON = "task.projectId must be a nonblank project id";
@@ -382,9 +397,8 @@ function projectSelection(
 function editRefusal(error: unknown): unknown {
   if (!(error instanceof ValidationError)) return error;
   const message = error.message;
-  if (message === PATCH_TITLE_REASON) return new ValidationError(PATCH_TITLE_REQUIRED);
-  if (PATCH_DUE_DATE_REASONS.includes(message)) return new ValidationError(PATCH_DUE_DATE_INVALID);
-  if (message === PATCH_STATUS_REASON) return new ValidationError(PATCH_STATUS_CHOICE);
+  const task = taskValidationMessage(message);
+  if (task !== undefined) return new ValidationError(task);
   if (message === PATCH_PRIORITY_REASON) return new ValidationError(PATCH_PRIORITY_CHOICE);
   if (message === PATCH_PROJECT_REASON) return new ValidationError(PATCH_PROJECT_NONBLANK);
   return error;

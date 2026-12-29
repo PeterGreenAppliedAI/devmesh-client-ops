@@ -26,6 +26,7 @@ import { MissingRecordError } from "../src/model.ts";
 import { runOperation, type OpsOperationResult, type OpsReply } from "../src/ops-api.ts";
 import type { Store } from "../src/store.ts";
 import { startHarness, type McpHarness } from "./mcp-harness.ts";
+import { readForm } from "./form-page.ts";
 import { readRecord } from "./record-page.ts";
 
 /**
@@ -72,6 +73,39 @@ function postJson(origin: string, payload: unknown): Promise<RawReply> {
         method: "POST",
         path: "/api/ops",
         headers: { host: url.host, origin, "content-type": "application/json" },
+        agent: false,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          const bytes = Buffer.concat(chunks);
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers as Record<string, string | string[] | undefined>,
+            body: bytes.toString("utf8"),
+          });
+        });
+        res.on("error", reject);
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+/** POST one URL-encoded form to a served path with a matching Origin. */
+function postForm(origin: string, path: string, form: Record<string, string>): Promise<RawReply> {
+  const url = new URL(origin);
+  const body = new URLSearchParams(form).toString();
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      {
+        hostname: url.hostname,
+        port: Number(url.port),
+        method: "POST",
+        path,
+        headers: { host: url.host, origin, "content-type": "application/x-www-form-urlencoded" },
         agent: false,
       },
       (res) => {
@@ -485,7 +519,7 @@ describe("operations: create — refusals through POST /api/ops leave the worksp
         arguments: { engagementId: "engagement-1", title: "Task", dueDate: "21/12/2026" },
       });
       assert.equal(badFormat.status, 400);
-      assert.deepEqual(JSON.parse(badFormat.body), { error: "task.dueDate must be a YYYY-MM-DD date" });
+      assert.deepEqual(JSON.parse(badFormat.body), { error: "Enter a valid date for due date" });
 
       const badKind = await postJson(started.origin, {
         operation: "create_work_item",
@@ -515,7 +549,44 @@ describe("operations: create — refusals through POST /api/ops leave the worksp
         arguments: { engagementId: "engagement-1", title: "   " },
       });
       assert.equal(blankTitle.status, 400);
-      assert.deepEqual(JSON.parse(blankTitle.body), { error: "task.title must be nonblank" });
+      assert.deepEqual(JSON.parse(blankTitle.body), { error: "Title is required" });
+
+      const activeStatus = await postJson(started.origin, {
+        operation: "create_task",
+        arguments: { engagementId: "engagement-1", title: "Plan", status: "active" },
+      });
+      assert.equal(activeStatus.status, 400);
+      assert.deepEqual(JSON.parse(activeStatus.body), { error: "Choose a valid status" });
+
+      const impossibleDate = await postJson(started.origin, {
+        operation: "create_task",
+        arguments: { engagementId: "engagement-1", title: "Plan", dueDate: "2026-02-30" },
+      });
+      assert.equal(impossibleDate.status, 400);
+      assert.deepEqual(JSON.parse(impossibleDate.body), { error: "Enter a valid date for due date" });
+
+      // The served engagement task form refuses the same three corrections with
+      // those same words beside the field each one names.
+      const formPath = "/engagements/engagement-1/tasks/new";
+      const servedForm = readForm(await getHtml(started.origin, formPath)).values;
+      const refusedTitle = await postForm(started.origin, formPath, { ...servedForm, title: "   " });
+      assert.equal(refusedTitle.status, 400);
+      assert.equal(readForm(refusedTitle.body).message("title"), "Title is required");
+      const refusedStatus = await postForm(started.origin, formPath, {
+        ...servedForm,
+        title: "Plan",
+        status: "active",
+      });
+      assert.equal(refusedStatus.status, 400);
+      assert.equal(readForm(refusedStatus.body).message("status"), "Choose a valid status");
+      const refusedDate = await postForm(started.origin, formPath, {
+        ...servedForm,
+        title: "Plan",
+        dueDate: "2026-02-30",
+      });
+      assert.equal(refusedDate.status, 400);
+      assert.equal(readForm(refusedDate.body).message("dueDate"), "Enter a valid date for due date");
+      assert.equal(started.store.snapshot().tasks.length, 0, "no form refusal saves a task");
 
       const noPlacement = await postJson(started.origin, {
         operation: "create_meeting",
@@ -622,6 +693,149 @@ describe("operations: create — refusals through POST /api/ops leave the worksp
       assert.equal(failed.status, 500);
       assert.deepEqual(JSON.parse(failed.body), { error: "An unexpected error occurred." });
       assert.equal(failed.body.includes("workspace.json"), false);
+    });
+  });
+});
+
+describe("operations: create D2 — the task form's correction flow keeps the submitted values", () => {
+  it("shows Title is required, then Enter a valid date for due date, then saves the corrected task", async () => {
+    await withHarness(async (started) => {
+      await northBuild(started);
+      await started.store.createProject({ engagementId: "engagement-1", name: "Launch" });
+      const formPath = "/engagements/engagement-1/tasks/new";
+      const served = readForm(await getHtml(started.origin, formPath)).values;
+      const before = JSON.stringify(started.store.snapshot());
+      const documentBefore = committed(started);
+
+      const blankTitle = await postForm(started.origin, formPath, {
+        ...served,
+        title: "   ",
+        projectId: "project-1",
+        dueDate: "2026-02-30",
+      });
+      assert.equal(blankTitle.status, 400, "a blank title is refused");
+      const titleRefusal = readForm(blankTitle.body);
+      assert.equal(titleRefusal.message("title"), "Title is required");
+      assert.equal(started.store.snapshot().tasks.length, 0, "the title refusal saves nothing");
+      assert.equal(JSON.stringify(started.store.snapshot()), before, "the title refusal leaves the snapshot unchanged");
+      assert.equal(committed(started), documentBefore, "the title refusal leaves the committed document unchanged");
+
+      const correctedTitle = await postForm(started.origin, formPath, {
+        ...titleRefusal.values,
+        title: "Plan",
+      });
+      assert.equal(correctedTitle.status, 400, "the impossible due date is refused");
+      const dateRefusal = readForm(correctedTitle.body);
+      assert.equal(dateRefusal.message("dueDate"), "Enter a valid date for due date");
+      assert.equal(dateRefusal.value("title"), "Plan", "the submitted title is retained");
+      assert.equal(dateRefusal.value("projectId"), "project-1", "the selected project is retained");
+      assert.equal(started.store.snapshot().tasks.length, 0, "the date refusal saves nothing");
+      assert.equal(JSON.stringify(started.store.snapshot()), before, "the date refusal leaves the snapshot unchanged");
+      assert.equal(committed(started), documentBefore, "the date refusal leaves the committed document unchanged");
+
+      const saved = await postForm(started.origin, formPath, {
+        ...dateRefusal.values,
+        dueDate: "2026-02-28",
+      });
+      assert.equal(saved.status, 303, "the corrected save redirects");
+      assert.equal(saved.headers.location, "/tasks/task-1", "the save redirects to the saved task");
+      const stored = started.store.snapshot().tasks.find((entry) => entry.id === "task-1");
+      assert.ok(stored !== undefined, "the corrected save stores task-1");
+      assert.equal(stored.title, "Plan");
+      assert.equal(stored.projectId, "project-1");
+      assert.equal(stored.dueDate, "2026-02-28");
+      const record = readRecord(await getHtml(started.origin, "/tasks/task-1"));
+      assert.equal(record.title(), "Plan");
+      assert.equal(record.fact("Project").text, "Launch");
+      assert.equal(record.fact("Due date").datetime, "2026-02-28");
+      assert.equal(JSON.parse(committed(started)).tasks.length, 1, "the committed document holds the one task");
+    });
+  });
+});
+
+describe("operations: create D3 — an invalid status through MCP leaves the workspace unchanged and the retry succeeds", () => {
+  it("answers Choose a valid status as one error text block and then saves waiting as task-1", async () => {
+    await withHarness(async (started) => {
+      await northBuild(started);
+      const before = JSON.stringify(started.store.snapshot());
+      const documentBefore = committed(started);
+      const eventsBefore = started.store.snapshot().activity?.length ?? 0;
+
+      const text = await callError(started, "create_task", {
+        engagementId: "engagement-1",
+        title: "Plan",
+        status: "active",
+      });
+      assert.equal(text, "Choose a valid status");
+      assert.equal(JSON.stringify(started.store.snapshot()), before, "the refusal leaves the snapshot unchanged");
+      assert.equal(committed(started), documentBefore, "the refusal leaves the committed document unchanged");
+      assert.equal(started.store.snapshot().tasks.length, 0);
+
+      const task = obj(
+        (
+          await callJson(started, "create_task", {
+            engagementId: "engagement-1",
+            title: "Plan",
+            status: "waiting",
+          })
+        )["task"],
+      );
+      assert.equal(task["id"], "task-1");
+      assert.equal(task["status"], "waiting");
+      assert.equal(started.store.snapshot().tasks.find((entry) => entry.id === "task-1")?.status, "waiting");
+      const document = JSON.parse(committed(started)) as { tasks: Json[]; nextIds: Record<string, number>; activity: Json[] };
+      assert.deepEqual(document.tasks.map((entry) => entry["id"]), ["task-1"]);
+      assert.equal(document.nextIds["tasks"], 2, "the one accepted create consumed one task id");
+      assert.equal(started.store.snapshot().activity?.length, eventsBefore + 1, "exactly one create event is appended");
+      const event = lastEvent(started.store);
+      assert.equal(event["action"], "create");
+      assert.equal(event["targetKind"], "task");
+      assert.equal(event["targetId"], "task-1");
+    });
+  });
+});
+
+describe("operations: create D4 — a corrected project selection after a malformed due date", () => {
+  it("refuses the malformed date on project-1, then links the task to project-2 and keeps project-1 empty", async () => {
+    await withHarness(async (started) => {
+      await northBuild(started);
+      await started.store.createProject({ engagementId: "engagement-1", name: "Launch" });
+      await started.store.createProject({ engagementId: "engagement-1", name: "Rollout" });
+      const before = JSON.stringify(started.store.snapshot());
+      const documentBefore = committed(started);
+      const eventsBefore = started.store.snapshot().activity?.length ?? 0;
+
+      const refused = await postJson(started.origin, {
+        operation: "create_task",
+        arguments: { projectId: "project-1", title: "Plan", dueDate: "21/12/2026" },
+      });
+      assert.equal(refused.status, 400);
+      assert.deepEqual(JSON.parse(refused.body), { error: "Enter a valid date for due date" });
+      assert.equal(JSON.stringify(started.store.snapshot()), before, "the refusal leaves the snapshot unchanged");
+      assert.equal(committed(started), documentBefore, "the refusal leaves the committed document unchanged");
+
+      const accepted = await postJson(started.origin, {
+        operation: "create_task",
+        arguments: { projectId: "project-2", title: "Plan", dueDate: "2026-12-21" },
+      });
+      assert.equal(accepted.status, 200);
+      const acceptedBody = obj(JSON.parse(accepted.body));
+      const task = obj(obj(obj(acceptedBody["result"])["task"]));
+      assert.equal(task["id"], "task-1");
+      assert.equal(task["projectId"], "project-2");
+      assert.equal(started.store.snapshot().tasks.find((entry) => entry.id === "task-1")?.projectId, "project-2");
+      const document = JSON.parse(committed(started)) as { nextIds: Record<string, number> };
+      assert.equal(document.nextIds["tasks"], 2, "the accepted create consumed exactly one task id");
+      assert.equal(started.store.snapshot().activity?.length, eventsBefore + 1, "exactly one create event is appended");
+      assert.equal(lastEvent(started.store)["targetId"], "task-1");
+
+      const onProject = await postJson(started.origin, {
+        operation: "get_project",
+        arguments: { projectId: "project-1" },
+      });
+      assert.equal(onProject.status, 200);
+      const project = obj(obj(JSON.parse(onProject.body))["result"]);
+      assert.deepEqual(obj(project)["tasks"], [], "the corrected task links only to project-2");
     });
   });
 });
