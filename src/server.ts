@@ -43,7 +43,7 @@ import {
   type LayoutContext,
 } from "./layout.ts";
 import { MissingRecordError, ValidationError, type Store } from "./store.ts";
-import { runOperation, type OpsOperationResult } from "./ops-api.ts";
+import { prepareOperationBody, runOperation, runPreparedOperation, type OpsOperationResult } from "./ops-api.ts";
 import { acceptsOpsContentType } from "./ops-media-type.ts";
 import { PassagePageMissingError } from "./transcript-source-pages.ts";
 import {
@@ -198,27 +198,16 @@ function acceptsAttachTranscriptPrefix(prefix: string): boolean {
 
 /**
  * Confirm a completed oversized body establishes the attach_transcript
- * operation: fatal UTF-8 decoding, JSON parsing and an own top-level
- * `operation` equal to that name. The complete envelope and schema validation
- * still run afterwards in the operation entry point. A body that cannot
- * establish the operation is refused through the shell's 413 path.
+ * operation from its one prepared value: a non-null, non-array object with an
+ * own top-level `operation` equal to that name. The complete envelope and schema
+ * validation still run afterwards in the operation entry point. A body that
+ * cannot be prepared or does not establish that operation is refused through
+ * the shell's 413 path.
  */
-function establishesAttachTranscript(bytes: Uint8Array): boolean {
-  let text: string;
-  try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    return false;
-  }
-  let envelope: unknown;
-  try {
-    envelope = JSON.parse(text);
-  } catch {
-    return false;
-  }
-  if (typeof envelope !== "object" || envelope === null || Array.isArray(envelope)) return false;
-  if (!Object.prototype.hasOwnProperty.call(envelope, "operation")) return false;
-  return (envelope as { readonly operation?: unknown }).operation === ATTACH_TRANSCRIPT_OPERATION;
+function establishesAttachTranscript(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  if (!Object.prototype.hasOwnProperty.call(value, "operation")) return false;
+  return (value as { readonly operation?: unknown }).operation === ATTACH_TRANSCRIPT_OPERATION;
 }
 
 /**
@@ -410,6 +399,39 @@ export interface OpsOperationRoute {
    * shell awaits the result before it writes status and body.
    */
   run(bytes: Uint8Array): OpsOperationResult;
+}
+
+/**
+ * The private symbol that carries the built-in operations slot's prepared-body
+ * handler: a handler that runs one operation from an already-decoded, already-
+ * parsed body value, so a qualified oversized request is prepared exactly once.
+ * It follows the same private-property pattern as `ROUTE_CLOCK`, so the public
+ * byte-based `OpsOperationRoute` contract and custom byte-only slots are
+ * unchanged.
+ */
+const ROUTE_PREPARED_OPERATION = Symbol("routePreparedOperation");
+
+/**
+ * The private symbol that pairs the built-in operations slot's prepared-body
+ * handler with the built-in `run` function itself. The shell hands the parsed
+ * value to the prepared handler only while the route's `run` is still this
+ * exact function, so any replacement of `run` — a spread override included,
+ * which copies this enumerable property — removes eligibility for prepared
+ * dispatch and keeps the public byte-only contract.
+ */
+const ROUTE_OPS_RUN_FUNCTION = Symbol("routeOpsRunFunction");
+
+/**
+ * The internal operations-slot subtype carrying the optional prepared-value
+ * handler on the private symbol, paired with the built-in `run` function the
+ * handler was built beside. Only the built-in slot `appRoutes` registers
+ * supplies them; a custom slot with no such property, or one whose `run` has
+ * been replaced, keeps the ordinary byte path. The handler is bound to the same
+ * store and clock as `run`.
+ */
+interface PreparedOpsOperationRoute extends OpsOperationRoute {
+  readonly [ROUTE_PREPARED_OPERATION]?: (value: unknown) => OpsOperationResult;
+  readonly [ROUTE_OPS_RUN_FUNCTION]?: OpsOperationRoute["run"];
 }
 
 export interface ServerOptions {
@@ -1450,10 +1472,33 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
           hardLimit: ATTACH_TRANSCRIPT_MAX_BODY_BYTES,
           acceptsPrefix: acceptsAttachTranscriptPrefix,
         });
-        if (bytes.byteLength > DEFAULT_MAX_BODY_BYTES && !establishesAttachTranscript(bytes)) {
-          throw new Rejection(413);
+        // A qualified oversized body is prepared exactly once here: the parsed
+        // value qualifies the operation, and the built-in slot's prepared-body
+        // handler runs from that same request-local value. A preparation
+        // failure or any other operation is refused through the shell's 413
+        // path. An ordinary body, and every custom byte-only slot, keeps
+        // `run(bytes)` unchanged.
+        let prepared: { readonly value: unknown } | undefined = undefined;
+        if (bytes.byteLength > DEFAULT_MAX_BODY_BYTES) {
+          const qualified = prepareOperationBody(bytes);
+          if (!qualified.ok || !establishesAttachTranscript(qualified.value)) {
+            throw new Rejection(413);
+          }
+          prepared = { value: qualified.value };
         }
-        const reply = await opsRoute.run(bytes);
+        // Prepared dispatch is associated with the built-in run function
+        // itself: the slot supplies that function on its private symbol beside
+        // the prepared handler, so a route whose `run` has been replaced keeps
+        // the byte-based contract and receives the original bytes.
+        const internalOps = opsRoute as PreparedOpsOperationRoute;
+        const builtInRun = internalOps[ROUTE_OPS_RUN_FUNCTION];
+        const preparedHandler =
+          builtInRun !== undefined && opsRoute.run === builtInRun ? internalOps[ROUTE_PREPARED_OPERATION] : undefined;
+        const reply = await (
+          prepared !== undefined && preparedHandler !== undefined
+            ? preparedHandler(prepared.value)
+            : opsRoute.run(bytes)
+        );
         if (!claimReply(req, res, state)) return;
         send(res, reply.status, reply.body, "application/json; charset=utf-8");
         return;
@@ -1880,11 +1925,14 @@ export function appRoutes(
     },
   };
 
-  const ops: OpsOperationRoute = {
+  const opsRun: OpsOperationRoute["run"] = (bytes) => runOperation(store, clock, bytes);
+  const ops: PreparedOpsOperationRoute = {
     method: "POST",
-    run(bytes) {
-      return runOperation(store, clock, bytes);
+    run: opsRun,
+    [ROUTE_PREPARED_OPERATION](value) {
+      return runPreparedOperation(store, clock, value);
     },
+    [ROUTE_OPS_RUN_FUNCTION]: opsRun,
   };
 
   const table: ClockedRoutes = {
