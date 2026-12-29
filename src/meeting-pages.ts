@@ -19,7 +19,7 @@ import { archiveNotice, visibleRecords } from "./archive-pages.ts";
 import { meetingHeadings } from "./meeting-labels.ts";
 import {
   escapeHtml,
-  fieldErrorsFor,
+  recordFormFieldErrors,
   FormError,
   redirect,
   renderForm,
@@ -561,6 +561,7 @@ function formFailure(
   fields: readonly FieldSpec[],
   action: string,
   record: Readonly<Record<string, string>> | undefined,
+  submittedProjectId: string | undefined,
   notice: string,
   presentation: FormPresentation,
 ): FormError | null {
@@ -578,17 +579,8 @@ function formFailure(
       filled[field.name] = base[field.name];
     }
   }
-  // The meeting's own project choice, when the submission gave one, is the
-  // visible project control, named by its field identity: a refusal about that
-  // value (an unknown project, on a create or an edit) is associated with it,
-  // while a refusal about the meeting's identity or parent chain names a hidden
-  // link and stays in the summary alone.
-  const selectedProject = values["projectId"];
-  const selected = selectedProject === undefined || selectedProject === ""
-    ? undefined
-    : { field: "projectId", value: selectedProject };
-  const errors = fieldErrorsFor(error.message, filled, fields, selected);
-  return new FormError(error.message, filled, errors, fields, action)
+  const errors = recordFormFieldErrors(error, "meeting", filled, fields, submittedProjectId);
+  return new FormError(error.message, filled, errors, fields, action, error.diagnostic)
     .withNotice(notice)
     .withPresentation(presentation);
 }
@@ -733,13 +725,31 @@ export function meetingRoutes(store: Store): MeetingRoutes {
       Object.hasOwn(form, "engagementId") &&
       form["engagementId"] !== scope.engagement.id
     ) {
+      const submitted = form["engagementId"];
       return new ValidationError(
-        `Submitted engagementId ${JSON.stringify(form["engagementId"])} is not the parent engagement of this form`,
+        `Submitted engagementId ${JSON.stringify(submitted)} is not the parent engagement of this form`,
+        {
+          kind: "placement",
+          reason: "conflicting_parents",
+          selector: "engagementId",
+          family: "engagement",
+          id: submitted,
+          links: [submitted, scope.engagement.id],
+        },
       );
     }
     if (Object.hasOwn(form, "clientId") && form["clientId"] !== scope.client.id) {
+      const submitted = form["clientId"];
       return new ValidationError(
-        `Submitted clientId ${JSON.stringify(form["clientId"])} is not the client of this engagement`,
+        `Submitted clientId ${JSON.stringify(submitted)} is not the client of this engagement`,
+        {
+          kind: "placement",
+          reason: "conflicting_parents",
+          selector: "clientId",
+          family: "client",
+          id: submitted,
+          links: [submitted, scope.client.id],
+        },
       );
     }
     return null;
@@ -765,7 +775,15 @@ export function meetingRoutes(store: Store): MeetingRoutes {
     if (project === undefined) {
       // The submitted project is the form's own visible choice, so the refusal
       // is associated with that control; the summary carries the same message.
-      throw new ValidationError(`projectId: ${JSON.stringify(projectId)} is not a project of this engagement`);
+      throw new ValidationError(
+        `projectId: ${JSON.stringify(projectId)} is not a project of this engagement`,
+        {
+          kind: "record_field",
+          family: "meeting",
+          field: "projectId",
+          reason: "invalid_project_id",
+        },
+      );
     }
     if (project.engagementId !== scope.engagement.id) {
       // An existing project of another engagement is not this form's choice: the
@@ -897,6 +915,7 @@ export function meetingRoutes(store: Store): MeetingRoutes {
         fields,
         action,
         undefined,
+        undefined,
         createFormNotice(snap, scope, text(request.form, "projectId"), urlProject),
         MEETING_CREATE,
       );
@@ -932,7 +951,14 @@ export function meetingRoutes(store: Store): MeetingRoutes {
     const submitted = request.form["id"];
     let conflict: ValidationError | null =
       submitted !== undefined && submitted !== "" && submitted !== record.id
-        ? new ValidationError("The submitted meeting id does not match this URL")
+        ? new ValidationError("The submitted meeting id does not match this URL", {
+            kind: "placement",
+            reason: "link_mismatch",
+            selector: "id",
+            family: "meeting",
+            id: submitted,
+            links: [submitted, record.id],
+          })
         : null;
     if (conflict === null) {
       // The record's own parents are immutable: a supplied parent that differs
@@ -969,6 +995,7 @@ export function meetingRoutes(store: Store): MeetingRoutes {
         target.fields,
         target.action,
         stored,
+        values["projectId"],
         archiveNotice(target.snap, target.record),
         MEETING_SAVE,
       );
