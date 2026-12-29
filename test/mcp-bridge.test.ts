@@ -12,7 +12,8 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createServer } from "node:net";
+import { createServer as createHttpServer } from "node:http";
+import { createServer, type Socket } from "node:net";
 import { after, describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -47,6 +48,91 @@ function freePort(): Promise<number> {
       const address = probe.address();
       const port = typeof address === "object" && address !== null ? address.port : 0;
       probe.close((error) => (error ? reject(error) : resolve(port)));
+    });
+  });
+}
+
+/** One request the recording loopback listener captured before replying. */
+interface RecordedForward {
+  readonly method: string;
+  readonly url: string;
+  readonly headers: Readonly<Record<string, string | string[] | undefined>>;
+  readonly body: string;
+}
+
+/** One scripted reply the recording listener sends for a request, in order. */
+interface ScriptedReply {
+  readonly status: number;
+  readonly body: string;
+}
+
+/** The recording listener's bound port, captured requests and idempotent shutdown. */
+interface RecordingListener {
+  readonly port: number;
+  readonly requests: RecordedForward[];
+  shutdown(): Promise<void>;
+}
+
+/** The three forwarding headers every recorded request must carry. */
+function forwardedHeaders(request: RecordedForward): Record<string, string | string[] | undefined> {
+  return {
+    host: request.headers["host"],
+    origin: request.headers["origin"],
+    "content-type": request.headers["content-type"],
+  };
+}
+
+/**
+ * Bind a recording HTTP listener to one ephemeral loopback port. Every request
+ * is captured with its method, URL, headers and complete UTF-8 body before the
+ * next scripted reply is sent; once the script runs out the listener answers
+ * the `{"result":{"clients":[]}}` success envelope. `shutdown` closes the
+ * listener and destroys its connections once, and may be called again or from
+ * the test body to simulate a stopped web application.
+ */
+function startRecordingListener(replies: readonly ScriptedReply[]): Promise<RecordingListener> {
+  const requests: RecordedForward[] = [];
+  const sockets = new Set<Socket>();
+  let closing: Promise<void> | undefined;
+
+  return new Promise((resolve, reject) => {
+    const server = createHttpServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => { chunks.push(chunk); });
+      request.on("error", () => undefined);
+      request.on("end", () => {
+        requests.push({
+          method: request.method ?? "",
+          url: request.url ?? "",
+          headers: { ...request.headers },
+          body: Buffer.concat(chunks).toString("utf8"),
+        });
+        const reply = replies[requests.length - 1] ?? { status: 200, body: JSON.stringify({ result: { clients: [] } }) };
+        response.writeHead(reply.status, { "content-type": "application/json" });
+        response.end(reply.body);
+      });
+    });
+    server.on("connection", (socket: Socket) => {
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
+    });
+    server.once("error", reject);
+
+    const shutdown = (): Promise<void> => {
+      if (closing === undefined) {
+        closing = new Promise<void>((done) => {
+          for (const socket of sockets) socket.destroy();
+          sockets.clear();
+          server.close(() => done());
+        });
+      }
+      return closing;
+    };
+
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      resolve({ port, requests, shutdown });
     });
   });
 }
@@ -155,6 +241,92 @@ describe("MCP stdio bridge", () => {
       );
     } finally {
       await harness.close();
+    }
+  });
+
+  it("forwards every tool call to the single loopback endpoint URL and survives a refusal and a stopped listener", async () => {
+    const listener = await startRecordingListener([
+      { status: 200, body: JSON.stringify({ result: { clients: [] } }) },
+      { status: 400, body: JSON.stringify({ error: "Title is required" }) },
+      { status: 200, body: JSON.stringify({ result: { clients: [] } }) },
+    ]);
+    let bridge: Awaited<ReturnType<typeof connectBridge>> | undefined;
+    try {
+      bridge = await connectBridge(listener.port);
+      const origin = `http://127.0.0.1:${listener.port}`;
+
+      // D1: list_clients with omitted arguments reaches the listener once as the fixed envelope.
+      const first = await bridge.client.callTool({ name: "list_clients" });
+      assert.notEqual(first.isError, true, "the recorded 200 reply succeeds");
+      assert.equal(singleText(first), JSON.stringify({ clients: [] }), "the text block is the result value");
+      assert.equal(listener.requests.length, 1, "one tool call sends exactly one HTTP request");
+      const firstRequest = listener.requests[0];
+      assert.equal(firstRequest.method, "POST", "the forwarded call is a POST");
+      assert.equal(firstRequest.url, "/api/ops", "the forwarded call uses the fixed operation path");
+      assert.equal(firstRequest.headers["host"], `127.0.0.1:${listener.port}`, "Host names the loopback endpoint");
+      assert.equal(firstRequest.headers["origin"], origin, "Origin is the canonical loopback origin");
+      assert.equal(firstRequest.headers["content-type"], "application/json", "the request carries JSON");
+      assert.deepEqual(
+        JSON.parse(firstRequest.body),
+        { operation: "list_clients", arguments: {} },
+        "the wire body is the operation envelope with empty arguments",
+      );
+
+      // D2: create_task reaches the same endpoint with its literal title, and its refusal is readable.
+      const refused = await bridge.client.callTool({
+        name: "create_task",
+        arguments: { engagementId: "engagement-1", title: "  Plan & review  " },
+      });
+      assert.equal(refused.isError, true, "a 400 reply is an error result");
+      assert.equal(singleText(refused), "Title is required", "the error block is the API's own reason");
+      assert.equal(listener.requests.length, 2, "the refused call still sent exactly one request");
+      const secondRequest = listener.requests[1];
+      assert.equal(secondRequest.method, firstRequest.method, "the refused call uses the same method");
+      assert.equal(secondRequest.url, firstRequest.url, "the refused call uses the same endpoint path");
+      assert.deepEqual(
+        forwardedHeaders(secondRequest),
+        forwardedHeaders(firstRequest),
+        "the refused call sends the same Host, Origin and Content-Type",
+      );
+      assert.deepEqual(
+        JSON.parse(secondRequest.body),
+        { operation: "create_task", arguments: { engagementId: "engagement-1", title: "  Plan & review  " } },
+        "the complete arguments reach the endpoint unchanged",
+      );
+      assert.ok(secondRequest.body.includes("  Plan & review  "), "the literal padded title reaches the endpoint intact");
+
+      // D2: the same session still works and the third call is another list_clients at the same endpoint.
+      const third = await bridge.client.callTool({ name: "list_clients" });
+      assert.notEqual(third.isError, true, "the session is usable after a refusal");
+      assert.equal(singleText(third), JSON.stringify({ clients: [] }), "the next list_clients succeeds");
+      assert.deepEqual(
+        listener.requests.map((recorded) => JSON.parse(recorded.body).operation),
+        ["list_clients", "create_task", "list_clients"],
+        "exactly three requests arrived in call order",
+      );
+      assert.deepEqual(
+        forwardedHeaders(listener.requests[2]),
+        forwardedHeaders(firstRequest),
+        "every call sends the same Host, Origin and Content-Type",
+      );
+
+      // D3: with only the listener stopped, the same session reports the exact message.
+      await listener.shutdown();
+      const unreachable = await bridge.client.callTool({ name: "list_clients" });
+      assert.equal(unreachable.isError, true, "a stopped listener is an error result");
+      assert.equal(
+        singleText(unreachable),
+        `Cannot reach client-ops at ${origin}. Start the web app and try again.`,
+        "the stopped-listener message names the endpoint origin",
+      );
+
+      // D3: discovery still works on the same stdio session.
+      const listed = await bridge.client.listTools();
+      assert.equal(listed.tools.length, 35, "the session still lists all 35 tools");
+      assert.ok(listed.tools.some((tool) => tool.name === "list_clients"), "list_clients is still advertised");
+    } finally {
+      await bridge?.close();
+      await listener.shutdown();
     }
   });
 
