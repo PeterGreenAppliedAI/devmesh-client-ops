@@ -678,6 +678,25 @@ function legacyAliases(
     .map((boundary) => boundary.anchor);
 }
 
+/**
+ * The compatibility accounting for the previously published continuation
+ * boundaries a row reaches: every legacy boundary offset after the row's own
+ * start and up to and including its end. This is the set the earlier reader
+ * measured its rows with, so under an unchanged layout the split positions stay
+ * exactly where they were published; it is never emitted, because a boundary at
+ * the row's end is already the next row's own fragment (`legacyAliases` owns
+ * what is emitted, and is always a subset of this accounting).
+ */
+function legacyAccountedAliases(
+  boundaries: readonly LegacyBoundary[],
+  start: number,
+  end: number,
+): readonly string[] {
+  return boundaries
+    .filter((boundary) => boundary.start > start && boundary.start <= end)
+    .map((boundary) => boundary.anchor);
+}
+
 function buildPassageRows(
   source: PassageSourceMetadata,
   linkHref: string,
@@ -721,12 +740,16 @@ function buildPassageRows(
       // fragment, marked on the row that holds its text.
       let end = sourceStart + relativeEnd;
       let aliases = legacyAliases(boundaries, start, end);
+      // Measured with the previously published boundary accounting, so the row
+      // sizes — and therefore every split position — stay where the earlier
+      // reader put them; the emitted alias set is never wider than this.
+      let accounted = legacyAccountedAliases(boundaries, start, end);
       // The exact row size is the fixed markup with its actual displayed range,
       // its alias fragments and the escaped text cost, so no quotation text is
       // rendered here and nothing rendered can grow the row past its allowance.
       let bytes =
         Buffer.byteLength(
-          rowMarkup(passage, source.format, "", start, end, partIndex, anchor, linkHref, aliases),
+          rowMarkup(passage, source.format, "", start, end, partIndex, anchor, linkHref, accounted),
           "utf8",
         ) + escapedBytes;
       // The fixed measurement above should already bound the row. If a stored
@@ -743,9 +766,10 @@ function buildPassageRows(
         relativeEnd = lastStart;
         end = sourceStart + relativeEnd;
         aliases = legacyAliases(boundaries, start, end);
+        accounted = legacyAccountedAliases(boundaries, start, end);
         bytes =
           Buffer.byteLength(
-            rowMarkup(passage, source.format, "", start, end, partIndex, anchor, linkHref, aliases),
+            rowMarkup(passage, source.format, "", start, end, partIndex, anchor, linkHref, accounted),
             "utf8",
           ) + escapedBytes;
       }
