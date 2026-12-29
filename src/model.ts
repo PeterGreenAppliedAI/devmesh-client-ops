@@ -160,12 +160,55 @@ export interface PlacementDiagnostic {
   readonly links?: readonly string[];
 }
 
+/**
+ * The stable reasons a transcript submission refusal carries as structured
+ * information: the submission-only decisions the shared record vocabulary
+ * cannot express without ambiguity.
+ */
+export type TranscriptFieldReason =
+  | "project_outside_engagement"
+  | "omitted_create_controls"
+  | "conflicting_assertion"
+  | "source_exclusivity"
+  | "input_refused"
+  | "blank_date";
+
+/**
+ * A transcript submission refusal: its stable reason and the exact context the
+ * validation boundary knew: the submitted project and engagement scope, the
+ * omitted create controls in title/date order, the asserted key and compared
+ * identities, the source kind, or the adapter's refusal code.
+ */
+export interface TranscriptFieldDiagnostic {
+  readonly kind: "transcript_field";
+  readonly reason: TranscriptFieldReason;
+  /** The visible control the refusal is shown beside, when one is known. */
+  readonly field?: string;
+  /** The omitted create controls, in title/date order. */
+  readonly missing?: readonly string[];
+  /** The asserted control key a conflicting assertion named. */
+  readonly assertedKey?: string;
+  /** The supplied value a refusal compared (an assertion or exclusivity kind). */
+  readonly supplied?: string;
+  /** The derived value a conflicting assertion compared against. */
+  readonly expected?: string;
+  /** The exact submitted project id the scope check refused. */
+  readonly projectId?: string;
+  /** The engagement scope the submitted project id was checked against. */
+  readonly engagementId?: string;
+  /** Which transcript source an input refusal concerns. */
+  readonly source?: "paste" | "file";
+  /** The adapter's classified refusal code for a content refusal. */
+  readonly code?: string;
+}
+
 /** Structured validation information carried beside the readable message. */
 export type ValidationDiagnostic =
   | RecordFieldDiagnostic
   | MissingRecordDiagnostic
   | PlacementDiagnostic
-  | TimerFieldDiagnostic;
+  | TimerFieldDiagnostic
+  | TranscriptFieldDiagnostic;
 
 /** The record family and exact field key a validator is reporting on. */
 export interface RecordFieldContext {

@@ -910,6 +910,7 @@ describe("record forms: translated refusals and their values", () => {
       ],
       fields,
       "/tasks/task-1/edit",
+      { kind: "record_field", family: "task", field: "title", reason: "required" },
     ).withEnctype("multipart/form-data").withPresentation({
       groups: [{ legend: "Task details", fields: ["title", "notes"] }],
       submitLabel: "Save task",
@@ -1004,36 +1005,71 @@ describe("record forms: translated refusals and their values", () => {
         ],
       },
     ];
-    const translate = (message: string, field?: string): string => {
+    const translate = (
+      message: string,
+      field?: string,
+      diagnostic?: import("../src/model.ts").ValidationDiagnostic,
+    ): string => {
       const error = new FormError(
         message,
         { name: "", dueDate: "x", title: "", status: "active" },
         field === undefined ? [] : [{ field, message }],
         fields,
         "/x",
+        diagnostic,
       ).withPresentation({ submitLabel: "Save" });
       const page = renderFormError(error);
       const block = /<div role="alert">([\s\S]*?)<\/div>/.exec(page.body!)![1];
       return unescapeHtml(block.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
     };
     // The complete validator messages become the user's instructions.
-    assert.equal(translate("task.title must be nonblank", "title"), "Title is required");
-    assert.equal(translate("name must be nonblank", "name"), "Name is required");
-    assert.equal(translate("task.dueDate must be a YYYY-MM-DD date", "dueDate"), "Enter a valid date for due date");
-    assert.equal(translate("task.dueDate must be a real calendar date", "dueDate"), "Enter a valid date for due date");
+    const required = (family: "task" | "client", field: string) =>
+      ({ kind: "record_field", family, field, reason: "required" }) as const;
+    const date = (family: "task", field: string) =>
+      ({ kind: "record_field", family, field, reason: "invalid_date" }) as const;
+    const choice = (family: "task", field: string, allowed: readonly string[]) =>
+      ({ kind: "record_field", family, field, reason: "invalid_choice", allowed }) as const;
+    assert.equal(
+      translate("task.title must be nonblank", "title", required("task", "title")),
+      "Title is required",
+    );
+    assert.equal(
+      translate("name must be nonblank", "name", required("client", "name")),
+      "Name is required",
+    );
+    assert.equal(
+      translate("task.dueDate must be a YYYY-MM-DD date", "dueDate", date("task", "dueDate")),
+      "Enter a valid date for due date",
+    );
+    assert.equal(
+      translate("task.dueDate must be a real calendar date", "dueDate", date("task", "dueDate")),
+      "Enter a valid date for due date",
+    );
     // An enum refusal is an instruction only when it lists this select's own
     // offered values; a value from another enum keeps the label substitution
     // and its own quoted detail, never a `Choose a valid` instruction.
+    const statusVocabulary = ["open", "in_progress", "waiting", "done"];
     assert.equal(
-      translate("task.status must be one of open, in_progress, waiting, done", "status"),
+      translate(
+        "task.status must be one of open, in_progress, waiting, done",
+        "status",
+        choice("task", "status", statusVocabulary),
+      ),
       "Choose a valid status",
     );
-    const foreign = translate("task.status must be one of planned, active", "status");
+    const foreign = translate(
+      "task.status must be one of planned, active",
+      "status",
+      choice("task", "status", ["planned", "active"]),
+    );
     assert.doesNotMatch(foreign, /Choose a valid/, "an unoffered enum list is not an instruction");
     assert.match(foreign, /Status must be one of planned, active/);
     // A message that only resembles the shape, or that quotes submitted text,
     // keeps the quote-aware substitution instead of becoming an instruction.
-    assert.doesNotMatch(translate("task.title must be nonblank because it is empty", "title"), /is required/);
+    assert.doesNotMatch(
+      translate("task.title must be nonblank because it is empty", "title"),
+      /is required/,
+    );
     // A plain form with no presentation metadata suppresses its summary sentence
     // on the same test: the listed status error carries the raw message, so the
     // alert reads one instruction and never repeats it as a raw sentence.
@@ -1043,6 +1079,7 @@ describe("record forms: translated refusals and their values", () => {
       [{ field: "status", message: "task.status must be one of open, in_progress, waiting, done" }],
       fields,
       "/tasks/task-1/move",
+      choice("task", "status", statusVocabulary),
     );
     const plainPage = renderFormError(plainStatus);
     assert.match(plainPage.body!, /<div role="alert"><ul><li>Choose a valid status<\/li><\/ul><\/div>/);
@@ -1058,10 +1095,14 @@ describe("record forms: translated refusals and their values", () => {
       [{ field: "date", message: "date must be a real calendar date" }],
       [{ name: "date", label: "Date", type: "date" as const, required: true }],
       "/meetings/m-1/transcripts/import",
+      { kind: "record_field", family: "meeting", field: "date", reason: "invalid_date" },
     );
     const plainDatePage = renderFormError(plainDate);
     assert.match(plainDatePage.body!, /real calendar date/);
     assert.doesNotMatch(plainDatePage.body!, /Enter a valid date for date/);
-    assert.equal(translate("task.title must be one of \"a b\"", "title"), 'Title must be one of "a b"');
+    assert.equal(
+      translate("task.title must be one of \"a b\"", "title"),
+      'Title must be one of "a b"',
+    );
   });
 });
