@@ -21,7 +21,7 @@ import { escapeHtml } from "../src/html.ts";
 import { layoutContextFor, renderLayoutDocument } from "../src/layout.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { unescapeHtml, parseForm } from "./fixtures/transcript-http.ts";
-import { homeCard, homeGroup, homeGroupId, homeIdsOf, homeRange, readHome } from "./home-groups.ts";
+import { homeCard, homeGroup, homeGroupId, homeIdsOf, homeRange, homeRowsOf, homeText, readHome } from "./home-groups.ts";
 import { readDue, type CollectionRow, type DueRowLayout } from "./collection-page.ts";
 import { visibleText } from "./page-reader.ts";
 import { attrOf, Page } from "./page-reader.ts";
@@ -1260,6 +1260,196 @@ describe("due: clock rollover", () => {
       );
     } finally {
       await yearApp.close();
+    }
+  });
+
+  it("keeps the shared Due soon window apart from the Monday–Sunday Time report across midnight", async () => {
+    const dir = tempDir();
+    const ticks = countedClock(new Date(2026, 11, 22, 12, 0, 0));
+    const app = await running(dir, ticks.clock);
+    try {
+      const client = await app.store.createClient({ name: "Acme" });
+      const engagement = await app.store.createEngagement({
+        clientId: client.id,
+        name: "Delivery",
+        status: "active",
+      });
+      const saved: readonly { readonly title: string; readonly dueDate: string }[] = [
+        { title: "Call", dueDate: "2026-12-22" },
+        { title: "Close", dueDate: "2026-12-27" },
+        { title: "Send", dueDate: "2026-12-28" },
+        { title: "Review", dueDate: "2026-12-29" },
+        { title: "Plan", dueDate: "2026-12-30" },
+        { title: "Later", dueDate: "2026-12-31" },
+      ];
+      const ids: string[] = [];
+      for (const one of saved) {
+        const task = await app.store.createTask({
+          clientId: client.id,
+          engagementId: engagement.id,
+          title: one.title,
+          status: "open",
+          priority: "normal",
+          dueDate: one.dueDate,
+        });
+        ids.push(task.id);
+      }
+      assert.deepEqual(ids, ["task-1", "task-2", "task-3", "task-4", "task-5", "task-6"]);
+
+      /** One day's literal expectation: nothing here reads `selectDueTasks` or a rendered date. */
+      const observe = async (expected: {
+        readonly day: string;
+        readonly range: string;
+        readonly endpoints: readonly string[];
+        readonly dueToday: string;
+        readonly hint: string;
+        readonly isoDays: readonly string[];
+        readonly dayTasks: readonly number[];
+        readonly markedDays: readonly string[];
+        readonly dueSoonIds: readonly string[];
+        readonly dueSoonTitles: readonly string[];
+        readonly overdueIds: readonly string[];
+        readonly overdueTitles: readonly string[];
+      }): Promise<void> => {
+        const homeReply = await send(app.origin, { path: "/" });
+        assert.equal(homeReply.status, 200, `Home is served on ${expected.day}`);
+        const dueReply = await send(app.origin, { path: "/due" });
+        assert.equal(dueReply.status, 200, `Due is served on ${expected.day}`);
+        const home = readHome(homeReply.body);
+        const due = readDue(dueReply.body);
+
+        // The Home tile: its label, count, full hint and both endpoint days.
+        const card = homeCard(home, "due");
+        assert.ok(card !== undefined, "Home draws its due soon tile");
+        assert.equal(card.label, "Due soon", `the tile label on ${expected.day}`);
+        assert.equal(card.count, 4, `the tile count on ${expected.day}`);
+        assert.equal(card.hint, expected.hint, `the tile hint on ${expected.day}`);
+        assert.equal(card.rangeText, expected.range, `the tile range words on ${expected.day}`);
+        assert.deepEqual(card.rangeDays, expected.endpoints, `the tile range days on ${expected.day}`);
+
+        // The Home agenda group: its heading, ordered rows and range.
+        const homeSoon = homeGroupOf(home, "Tasks due soon");
+        assert.ok(homeSoon !== undefined, "Home draws its Tasks due soon group");
+        assert.equal(homeSoon.heading, "Due soon", `the Home group heading on ${expected.day}`);
+        assert.deepEqual(homeIdsOf(home, "Tasks due soon"), expected.dueSoonIds, `Home order on ${expected.day}`);
+        assert.deepEqual(
+          homeRowsOf(home, "Tasks due soon").map((row) => homeText(row, "title")),
+          expected.dueSoonTitles,
+          `Home titles on ${expected.day}`,
+        );
+        assert.equal(homeRange(home, "Tasks due soon").text, expected.range, `Home group range on ${expected.day}`);
+        assert.deepEqual(homeRange(home, "Tasks due soon").days, expected.endpoints, `Home group days on ${expected.day}`);
+        assert.deepEqual(homeIdsOf(home, "Overdue tasks"), expected.overdueIds, `Home overdue ids on ${expected.day}`);
+        assert.deepEqual(
+          homeRowsOf(home, "Overdue tasks").map((row) => homeText(row, "title")),
+          expected.overdueTitles,
+          `Home overdue titles on ${expected.day}`,
+        );
+
+        // The Due page: its group, count, range and overdue rows.
+        const dueSoon = due.group("Due soon");
+        assert.ok(dueSoon !== undefined, "Due draws its Due soon group");
+        assert.equal(dueSoon.title, "Due soon", `the Due group heading on ${expected.day}`);
+        assert.equal(dueSoon.printedCount, "4", `the Due group count on ${expected.day}`);
+        assert.deepEqual(dueSoon.rows.map((row) => row.id), expected.dueSoonIds, `Due order on ${expected.day}`);
+        assert.deepEqual(
+          dueSoon.rows.map((row) => row.title),
+          expected.dueSoonTitles,
+          `Due titles on ${expected.day}`,
+        );
+        assert.equal(dueSoon.range, expected.range, `the Due group range on ${expected.day}`);
+        assert.deepEqual(dueSoon.days, expected.endpoints, `the Due group range days on ${expected.day}`);
+        assert.deepEqual(due.idsOf("Overdue"), expected.overdueIds, `Due overdue ids on ${expected.day}`);
+        const overdue = due.group("Overdue");
+        assert.deepEqual(
+          (overdue?.rows ?? []).map((row) => row.title),
+          expected.overdueTitles,
+          `Due overdue titles on ${expected.day}`,
+        );
+
+        // The Due calendar: its repaired reader, eight tiles, markers and footer.
+        const calendar = due.calendar;
+        assert.equal(calendar.heading, "Due soon", `the calendar heading on ${expected.day}`);
+        assert.equal(calendar.range, expected.range, `the calendar range on ${expected.day}`);
+        assert.deepEqual(calendar.rangeDays, expected.endpoints, `the calendar range days on ${expected.day}`);
+        assert.equal(calendar.total, "4 tasks due", `the calendar total on ${expected.day}`);
+        assert.equal(calendar.dueToday, expected.dueToday, `the calendar today subtotal on ${expected.day}`);
+        assert.deepEqual(calendar.days.map((tile) => tile.date), expected.isoDays, `the calendar dates on ${expected.day}`);
+        assert.deepEqual(calendar.days.map((tile) => tile.tasks), expected.dayTasks, `the calendar counts on ${expected.day}`);
+        assert.deepEqual(
+          calendar.days.filter((tile) => tile.marker).map((tile) => tile.date),
+          expected.markedDays,
+          `the calendar markers on ${expected.day}`,
+        );
+        assert.deepEqual(
+          calendar.days.filter((tile) => tile.tasks > 0).map((tile) => tile.date),
+          expected.markedDays,
+          `markers on exactly the occupied dates on ${expected.day}`,
+        );
+
+        // Home's Monday–Sunday Time report is a different window from Due soon.
+        const weekPanel = home.page.having("data-week-panel", "home")[0];
+        assert.ok(weekPanel !== undefined, "Home draws its Time this week panel");
+        const weekHeading = home.page.descendants(weekPanel).find((element) => element.tag === "h2");
+        assert.equal(visibleText(weekHeading), "Time this week", `the Time heading on ${expected.day}`);
+        assert.equal(
+          visibleText(home.page.first(weekPanel, "data-week-range")),
+          "21–27 Dec",
+          `the Time week range on ${expected.day}`,
+        );
+      };
+
+      await observe({
+        day: "22 Dec 2026",
+        range: "22 Dec 2026 – 29 Dec 2026",
+        endpoints: ["2026-12-22", "2026-12-29"],
+        dueToday: "1 due today",
+        hint: "1 due today · 22 Dec 2026 – 29 Dec 2026",
+        isoDays: [
+          "2026-12-22",
+          "2026-12-23",
+          "2026-12-24",
+          "2026-12-25",
+          "2026-12-26",
+          "2026-12-27",
+          "2026-12-28",
+          "2026-12-29",
+        ],
+        dayTasks: [1, 0, 0, 0, 0, 1, 1, 1],
+        markedDays: ["2026-12-22", "2026-12-27", "2026-12-28", "2026-12-29"],
+        dueSoonIds: ["task-1", "task-2", "task-3", "task-4"],
+        dueSoonTitles: ["Call", "Close", "Send", "Review"],
+        overdueIds: [],
+        overdueTitles: [],
+      });
+
+      // The same running server and the same seeded rows, after local midnight.
+      ticks.set(new Date(2026, 11, 23, 12, 0, 0));
+      await observe({
+        day: "23 Dec 2026",
+        range: "23 Dec 2026 – 30 Dec 2026",
+        endpoints: ["2026-12-23", "2026-12-30"],
+        dueToday: "0 due today",
+        hint: "0 due today · 23 Dec 2026 – 30 Dec 2026",
+        isoDays: [
+          "2026-12-23",
+          "2026-12-24",
+          "2026-12-25",
+          "2026-12-26",
+          "2026-12-27",
+          "2026-12-28",
+          "2026-12-29",
+          "2026-12-30",
+        ],
+        dayTasks: [0, 0, 0, 0, 1, 1, 1, 1],
+        markedDays: ["2026-12-27", "2026-12-28", "2026-12-29", "2026-12-30"],
+        dueSoonIds: ["task-2", "task-3", "task-4", "task-5"],
+        dueSoonTitles: ["Close", "Send", "Review", "Plan"],
+        overdueIds: ["task-1"],
+        overdueTitles: ["Call"],
+      });
+    } finally {
+      await app.close();
     }
   });
 });
