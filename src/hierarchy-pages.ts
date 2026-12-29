@@ -296,6 +296,19 @@ function idFromPath(path: string): string {
 const STATUS_OPTIONS: readonly { readonly value: string; readonly label: string }[] =
   ENGAGEMENT_STATUSES.map((status) => ({ value: status, label: status }));
 
+/**
+ * The six client profile text controls the create and edit handlers accept, in
+ * the shared field order. One tuple, so the two allowlists cannot drift apart.
+ */
+const CLIENT_TEXT_FIELDS = [
+  "name",
+  "background",
+  "contacts",
+  "stakeholders",
+  "requirements",
+  "objectives",
+] as const;
+
 const CLIENT_FIELDS: readonly FieldSpec[] = [
   { name: "name", label: "Name", required: true },
   {
@@ -2259,7 +2272,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
     const values = suppliedFields(form, CLIENT_FIELDS);
     try {
       const client = await store.createClient({
-        ...pickFields(values, ["name", "background", "contacts", "stakeholders", "requirements", "objectives"]),
+        ...pickFields(values, CLIENT_TEXT_FIELDS),
         ...hourlyRateInput(values, "create", undefined, rateSettings(snapshot())),
       } as ClientCreate);
       return redirect(`/clients/${encodeURIComponent(client.id)}`);
@@ -2292,7 +2305,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
     try {
       if (refusal !== null) throw refusal;
       const edit = {
-        ...pickFields(values, ["name", "background", "contacts", "stakeholders", "requirements", "objectives"]),
+        ...pickFields(values, CLIENT_TEXT_FIELDS),
         ...hourlyRateInput(values, "edit", client.hourlyRate, rateSettings(snapshot())),
       } as ClientEdit;
       await store.updateClient(client.id, edit);
