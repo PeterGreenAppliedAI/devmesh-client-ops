@@ -14,7 +14,14 @@
  * always carry two, individual entry hours come from `formatTimeHours` and
  * aggregate hours are rounded to two decimals with redundant zeros removed.
  */
-import { requireDate, requireRateCents, ValidationError } from "./model.ts";
+import {
+  recordFieldDiagnostic,
+  requireDate,
+  requireRateCents,
+  ValidationError,
+  type RecordFieldContext,
+  type RecordFieldReason,
+} from "./model.ts";
 import { requireInvoiceLine } from "./time-entries.ts";
 import { formatTimeHours } from "./time-math.ts";
 import {
@@ -69,6 +76,48 @@ export interface InvoiceStampReview {
 
 /** The fixed message a guarded stamp raises when the preview no longer matches. */
 export const INVOICE_REVIEW_CHANGED = "Time entries changed. Update the preview.";
+
+/** The stable reason a reviewed-selection refusal carries beside its message. */
+export type InvoiceReviewReason = "reviewed_selection_changed";
+
+/** The one reviewed-selection reason: the reviewed preview no longer matches. */
+export const INVOICE_REVIEW_CHANGED_REASON: InvoiceReviewReason = "reviewed_selection_changed";
+
+/** An error carrying the reviewed-selection reason, whatever its wording. */
+export interface InvoiceReviewTagged {
+  readonly reviewReason?: InvoiceReviewReason;
+}
+
+/**
+ * Tag one failure with the reviewed-selection reason, so a route or a page
+ * recognises a stale review by its structured identity rather than by the
+ * sentence it happens to carry. The message is untouched, and a later reword
+ * leaves the reason in place.
+ */
+export function tagInvoiceReview<T extends object>(
+  error: T,
+  reason: InvoiceReviewReason = INVOICE_REVIEW_CHANGED_REASON,
+): T {
+  Object.defineProperty(error, "reviewReason", {
+    value: reason,
+    enumerable: false,
+    configurable: true,
+    writable: true,
+  });
+  return error;
+}
+
+/** The reviewed-selection reason of one error, or undefined when it carries none. */
+export function invoiceReviewReasonOf(error: unknown): InvoiceReviewReason | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const reason = (error as InvoiceReviewTagged).reviewReason;
+  return reason === INVOICE_REVIEW_CHANGED_REASON ? reason : undefined;
+}
+
+/** True when the error carries the reviewed-selection reason. */
+export function isReviewedSelectionChanged(error: unknown): boolean {
+  return invoiceReviewReasonOf(error) === INVOICE_REVIEW_CHANGED_REASON;
+}
 
 /** One validated YYYY-MM-DD day as unpadded `M/D` calendar parts. */
 function monthDay(date: string): string {
@@ -165,6 +214,56 @@ function renderInvoice(
   return { invoiceNumber, from, to, list, memo: lines.join("\n") };
 }
 
+
+/**
+ * The invoice family every period field reports under. The shared diagnostic
+ * union has no separate invoice family, so the period and prefix controls keep
+ * the existing time-entry family beside their own exact field keys.
+ */
+const INVOICE_DIAGNOSTIC_FAMILY = "time entry" as const;
+const SUFFIX_CONTEXT: RecordFieldContext = Object.freeze({
+  family: INVOICE_DIAGNOSTIC_FAMILY,
+  field: "suffix",
+});
+const PREFIX_CONTEXT: RecordFieldContext = Object.freeze({
+  family: INVOICE_DIAGNOSTIC_FAMILY,
+  field: "invoice_prefix",
+});
+const FROM_CONTEXT: RecordFieldContext = Object.freeze({
+  family: INVOICE_DIAGNOSTIC_FAMILY,
+  field: "from",
+});
+const TO_CONTEXT: RecordFieldContext = Object.freeze({
+  family: INVOICE_DIAGNOSTIC_FAMILY,
+  field: "to",
+});
+
+/** The structured reason of one shared invoice-line refusal. */
+function invoiceLineReason(message: string): Exclude<RecordFieldReason, "invalid_choice"> {
+  if (/single-line text$/.test(message)) return "multiline_description";
+  if (/nonblank$/.test(message)) return "required";
+  return "invalid_field";
+}
+
+/**
+ * Require one single-line invoice value through the shared line validator and
+ * attach this field's structured identity to its refusal, keeping the shared
+ * validator's message and propagating every other failure untouched.
+ */
+function invoiceLine(value: unknown, what: string, context: RecordFieldContext): string {
+  try {
+    return requireInvoiceLine(value, what);
+  } catch (error) {
+    if (error instanceof ValidationError && error.diagnostic === undefined) {
+      throw new ValidationError(
+        error.message,
+        recordFieldDiagnostic(context, invoiceLineReason(error.message)),
+      );
+    }
+    throw error;
+  }
+}
+
 /**
  * Validate one submitted invoice identity and period against the snapshot: the
  * input object itself, the literal suffix, both inclusive days, the configured
@@ -180,13 +279,16 @@ export function validateInvoicePeriod(
     throw new ValidationError("invoice preview input must be an object");
   }
   const record = input as unknown as Record<string, unknown>;
-  const suffix = requireInvoiceLine(record.suffix, "invoice suffix");
-  const from = requireDate(record.from, "from");
-  const to = requireDate(record.to, "to");
-  const prefix = requireInvoiceLine(snapshot.settings?.invoice_prefix, "invoice_prefix");
+  const suffix = invoiceLine(record.suffix, "invoice suffix", SUFFIX_CONTEXT);
+  const from = requireDate(record.from, "from", FROM_CONTEXT);
+  const to = requireDate(record.to, "to", TO_CONTEXT);
+  const prefix = invoiceLine(snapshot.settings?.invoice_prefix, "invoice_prefix", PREFIX_CONTEXT);
   const invoiceNumber = `${prefix}-${suffix}`;
   if (from > to) {
-    throw new ValidationError("from must not be after to");
+    throw new ValidationError(
+      "from must not be after to",
+      recordFieldDiagnostic(FROM_CONTEXT, "invalid_date"),
+    );
   }
   return { invoiceNumber, from, to };
 }

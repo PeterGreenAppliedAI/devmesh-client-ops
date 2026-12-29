@@ -25,7 +25,7 @@
  */
 import { createHash } from "node:crypto";
 import {
-  fieldErrorsFor,
+  fieldErrorsForDiagnostic,
   FormError,
   redirect,
   type FieldError,
@@ -35,7 +35,9 @@ import {
 } from "./html.ts";
 import {
   INVOICE_REVIEW_CHANGED,
+  isReviewedSelectionChanged,
   selectInvoicePreview,
+  tagInvoiceReview,
   validateInvoicePeriod,
   type InvoicePreview,
 } from "./invoice-memo.ts";
@@ -279,8 +281,8 @@ function placementFieldErrors(
  * digits; a settings refusal naming one hourly-rate bound is attached to that
  * bound's supplied control, preferring the bound the policy named and falling
  * back to the other bound when only that one was supplied. Anything else,
- * including a refusal whose control this form does not show, falls back to the
- * ordinary message scan.
+ * including a refusal whose control this form does not show, answers undefined
+ * so the shared structured conversion decides the association.
  */
 function limitFieldErrors(
   error: ValidationError,
@@ -349,7 +351,9 @@ function correctable(
     return new FormError(
       error.message,
       values,
-      limitFieldErrors(error, values, fields, context) ?? placementFieldErrors(error, values, fields) ?? fieldErrorsFor(error.message, values, fields),
+      limitFieldErrors(error, values, fields, context) ??
+        placementFieldErrors(error, values, fields) ??
+        fieldErrorsForDiagnostic(error.diagnostic, error.message, values, fields),
       fields,
       target,
       error.diagnostic,
@@ -807,11 +811,11 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
               to: form.to,
             });
           } catch {
-            throw markRefusal(form, INVOICE_REVIEW_CHANGED);
+            throw tagInvoiceReview(markRefusal(form, INVOICE_REVIEW_CHANGED));
           }
           const digest = previewDigest(preview, form.suffix);
           if (digest !== form.digest || preview.invoiceNumber !== form.invoiceNumber) {
-            throw markRefusal(form, INVOICE_REVIEW_CHANGED);
+            throw tagInvoiceReview(markRefusal(form, INVOICE_REVIEW_CHANGED));
           }
           try {
             await store.setTimeEntriesInvoice(
@@ -820,8 +824,8 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
               reviewedSelection(preview, form.suffix),
             );
           } catch (error) {
-            if (error instanceof ValidationError && error.message === INVOICE_REVIEW_CHANGED) {
-              throw markRefusal(form, INVOICE_REVIEW_CHANGED);
+            if (error instanceof ValidationError && isReviewedSelectionChanged(error)) {
+              throw tagInvoiceReview(markRefusal(form, INVOICE_REVIEW_CHANGED));
             }
             if (error instanceof ValidationError) {
               throw formFailure("/time/invoice-memo/mark", form.values, INVOICE_MARK_FIELDS, error.message);
