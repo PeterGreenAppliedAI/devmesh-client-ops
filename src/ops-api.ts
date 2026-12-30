@@ -8,7 +8,7 @@
  * operation runs, and its result is a plain JSON value built by a projection,
  * never a snapshot, journal, transcript or exception detail.
  */
-import { MissingRecordError, ValidationError } from "./model.ts";
+import { MissingRecordError, ValidationError, type RecordFamily } from "./model.ts";
 import type { Store } from "./store.ts";
 import {
   findOperation,
@@ -56,6 +56,7 @@ import {
   pauseTimerOperation,
   resumeTimerOperation,
   setTimeEntriesInvoiceOperation,
+  missingTimeEntryId,
   startTimerOperation,
   stopTimerOperation,
   updateTimeEntryOperation,
@@ -94,17 +95,69 @@ function errorReply(status: number, error: string): OpsReply {
   return reply(status, { error });
 }
 
-/** True when a missing-record failure came from the placement resolver's own
- * readable unknown-target messages, which name the supplied family and id. */
-function placementMissingMessage(error: MissingRecordError): string | undefined {
-  const message = error.message;
-  if (!message.endsWith(".")) return undefined;
-  for (const family of ["client", "engagement", "project", "task", "work item", "meeting", "time entry"] as const) {
-    if (message.startsWith(`Unknown ${family} `) && message.length > `Unknown ${family} .`.length) {
-      return message;
-    }
+/** The three time-entry mutations that report a missing target from its validated record identity. */
+const TIME_ENTRY_MUTATIONS: readonly string[] = [
+  "update_time_entry",
+  "set_time_entries_invoice",
+  "clear_time_entry_invoice",
+];
+
+/**
+ * The record families one write operation may name in a caller-facing
+ * missing-target reply: a placement-based create or timer start may name any
+ * level of the resolved placement chain, a hierarchy create only its single
+ * direct parent, and a record operation only its own family. Any other family
+ * belongs to an unrelated internal lookup and keeps the generic reply.
+ */
+function publicMissingFamilies(operation: string): readonly RecordFamily[] {
+  switch (operation) {
+    case "create_task":
+    case "create_work_item":
+    case "create_meeting":
+    case "create_time_entry":
+    case "start_timer":
+      return ["client", "engagement", "project"];
+    case "create_engagement":
+      return ["client"];
+    case "create_project":
+      return ["engagement"];
+    case "set_task_status":
+    case "add_task_note":
+    case "patch_task":
+      return ["task"];
+    case "set_work_item_state":
+    case "patch_work_item":
+      return ["work item"];
+    case "patch_meeting":
+    case "attach_transcript":
+      return ["meeting"];
+    case "set_client_rate":
+      return ["client"];
+    case "set_engagement_rate":
+      return ["engagement"];
+    default:
+      return [];
   }
-  return undefined;
+}
+
+/**
+ * The caller-facing `Unknown <family> <id>.` reason for a missing target the
+ * declared operation may publicly report, or undefined for an unclassified
+ * store failure. The three time-entry mutations read only the validated
+ * `time entry` record identity, never the exception prose; every other write
+ * accepts only a `missing_record` diagnostic whose family the operation may
+ * name and whose id is a nonblank string, echoed untrimmed.
+ */
+function publicMissingMessage(error: MissingRecordError, operation: string): string | undefined {
+  if (TIME_ENTRY_MUTATIONS.includes(operation)) {
+    const id = missingTimeEntryId(error);
+    return id === undefined ? undefined : unknownRecord("time entry", id);
+  }
+  const diagnostic = error.diagnostic;
+  if (diagnostic === undefined || diagnostic.kind !== "missing_record") return undefined;
+  if (typeof diagnostic.id !== "string" || diagnostic.id.trim() === "") return undefined;
+  if (!publicMissingFamilies(operation).includes(diagnostic.family)) return undefined;
+  return unknownRecord(diagnostic.family, diagnostic.id);
 }
 
 /**
@@ -175,10 +228,11 @@ function transcriptRefusal(error: ValidationError): { readonly status: number; r
  * Map a refused or failed write to the API's own reply: a classified transcript
  * content refusal answers `413` for `too_large` and `400` otherwise with the
  * refusal's own readable message, a record or placement refusal answers `400`
- * with its readable reason, a missing target answers `404` with the resolver's
- * known unknown-target message or, for anything else, the generic
- * `Not found.`, and any other failure answers `500` with the fixed generic
- * reason so no exception message, path or store detail leaks.
+ * with its readable reason, a missing target the declared operation may name
+ * answers `404` with `Unknown <family> <id>.` built from the structured
+ * diagnostic or validated record identity and, for anything else, answers `404`
+ * with the generic `Not found.`, and any other failure answers `500` with the
+ * fixed generic reason so no exception message, path or store detail leaks.
  */
 function writeFailure(error: unknown, operation: string): OpsReply {
   if (error instanceof ValidationError) {
@@ -187,7 +241,7 @@ function writeFailure(error: unknown, operation: string): OpsReply {
     return errorReply(400, validationReason(error, operation));
   }
   if (error instanceof MissingRecordError) {
-    return errorReply(404, placementMissingMessage(error) ?? "Not found.");
+    return errorReply(404, publicMissingMessage(error, operation) ?? "Not found.");
   }
   return errorReply(500, OPS_GENERIC_FAILURE);
 }

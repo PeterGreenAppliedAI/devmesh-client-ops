@@ -110,7 +110,11 @@ function resolveParents(store: Store, args: Record<string, unknown>): Placement 
 function visibleClient(snapshot: Snapshot, clientId: string): Client {
   const client = snapshot.clients.find((entry) => entry.id === clientId);
   if (client === undefined || isEffectivelyArchived(snapshot, client)) {
-    throw new MissingRecordError(`Unknown client ${clientId}.`);
+    throw new MissingRecordError(`Unknown client ${clientId}.`, undefined, {
+      kind: "missing_record",
+      family: "client",
+      id: clientId,
+    });
   }
   return client;
 }
@@ -123,7 +127,11 @@ function visibleClient(snapshot: Snapshot, clientId: string): Client {
 function visibleEngagement(snapshot: Snapshot, engagementId: string): Engagement {
   const engagement = snapshot.engagements.find((entry) => entry.id === engagementId);
   if (engagement === undefined || isEffectivelyArchived(snapshot, engagement)) {
-    throw new MissingRecordError(`Unknown engagement ${engagementId}.`);
+    throw new MissingRecordError(`Unknown engagement ${engagementId}.`, undefined, {
+      kind: "missing_record",
+      family: "engagement",
+      id: engagementId,
+    });
   }
   return engagement;
 }
@@ -268,7 +276,11 @@ export async function createMeetingOperation(
 function visibleTask(snapshot: Snapshot, taskId: string): Task {
   const task = snapshot.tasks.find((entry) => entry.id === taskId);
   if (task === undefined || isEffectivelyArchived(snapshot, task)) {
-    throw new MissingRecordError(`Unknown task ${taskId}.`);
+    throw new MissingRecordError(`Unknown task ${taskId}.`, undefined, {
+      kind: "missing_record",
+      family: "task",
+      id: taskId,
+    });
   }
   return task;
 }
@@ -277,7 +289,11 @@ function visibleTask(snapshot: Snapshot, taskId: string): Task {
 function visibleItem(snapshot: Snapshot, itemId: string): WorkItem {
   const item = snapshot.items.find((entry) => entry.id === itemId);
   if (item === undefined || isEffectivelyArchived(snapshot, item)) {
-    throw new MissingRecordError(`Unknown work item ${itemId}.`);
+    throw new MissingRecordError(`Unknown work item ${itemId}.`, undefined, {
+      kind: "missing_record",
+      family: "work item",
+      id: itemId,
+    });
   }
   return item;
 }
@@ -378,7 +394,11 @@ function projectSelection(
   }
   const project = snapshot.projects.find((entry) => entry.id === supplied);
   if (project === undefined || isEffectivelyArchived(snapshot, project)) {
-    throw new ValidationError(`No project with id ${JSON.stringify(supplied)}`);
+    throw new ValidationError(`No project with id ${JSON.stringify(supplied)}`, {
+      kind: "missing_record",
+      family: "project",
+      id: supplied,
+    });
   }
   edit.projectId = supplied;
   return supplied;
@@ -884,7 +904,11 @@ export async function setWorkItemStateOperation(
 function visibleMeeting(snapshot: Snapshot, meetingId: string): Meeting {
   const meeting = snapshot.meetings.find((entry) => entry.id === meetingId);
   if (meeting === undefined || isEffectivelyArchived(snapshot, meeting)) {
-    throw new MissingRecordError(`Unknown meeting ${meetingId}.`);
+    throw new MissingRecordError(`Unknown meeting ${meetingId}.`, undefined, {
+      kind: "missing_record",
+      family: "meeting",
+      id: meetingId,
+    });
   }
   return meeting;
 }

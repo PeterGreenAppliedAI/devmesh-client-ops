@@ -53,27 +53,17 @@ function timeEntryRecordIn(
 }
 
 /**
- * One store refusal's API wording for the invoice mutations. A
- * `MissingRecordError` carrying structured time-entry identity is rewritten to
- * the same readable `Unknown time entry <id>.` reason the update operation
- * gives, which the API maps to `404`; the identity, never the exception prose,
- * supplies the id. A missing-record refusal without valid time-entry metadata
- * becomes the fresh generic `MissingRecordError("Not found.")`, so the API's
- * placement-message recognizer cannot forward misleading prose. Every
- * `ValidationError` reason — a draft in the batch, a conflicting invoice
- * number, a missing prefix — and every other failure is passed through
- * unchanged.
+ * The validated missing time-entry identity of a store refusal: the exact
+ * nonblank string id when the error carries a `record` naming a `time entry`,
+ * and undefined for any other or malformed metadata. The caller supplies the
+ * readable wording, so no id is recovered from the exception prose.
  */
-function invoiceFailure(error: unknown): unknown {
-  if (!(error instanceof MissingRecordError)) return error;
+export function missingTimeEntryId(error: MissingRecordError): string | undefined {
   const record = error.record as unknown;
-  if (typeof record === "object" && record !== null) {
-    const { kind, id } = record as { readonly kind?: unknown; readonly id?: unknown };
-    if (kind === "time entry" && typeof id === "string" && id.trim() !== "") {
-      return new MissingRecordError(`Unknown time entry ${id}.`);
-    }
-  }
-  return new MissingRecordError("Not found.");
+  if (typeof record !== "object" || record === null) return undefined;
+  const { kind, id } = record as { readonly kind?: unknown; readonly id?: unknown };
+  if (kind !== "time entry" || typeof id !== "string" || id.trim() === "") return undefined;
+  return id;
 }
 
 /**
@@ -115,8 +105,8 @@ export async function createTimeEntryOperation(
  * the seven editable fields the caller supplied are copied, and an edit that
  * names none of them is refused with the store's own empty-edit reason before
  * any mutation is queued. A missing or effectively archived entry is reported
- * with the family's readable unknown-target wording; the store keeps the
- * invoiced-entry lock and every record validator.
+ * from the refused store error's structured record identity by the API; the
+ * store keeps the invoiced-entry lock and every record validator.
  */
 export async function updateTimeEntryOperation(
   store: Store,
@@ -147,15 +137,8 @@ export async function updateTimeEntryOperation(
   if (Object.keys(edit).length === 0) {
     throw new ValidationError("time entry edit must supply at least one field");
   }
-  try {
-    const entry = await store.updateTimeEntry(timeEntryId, edit as TimeEntryEdit);
-    return { timeEntry: timeEntryRecord(store, entry) };
-  } catch (error) {
-    if (error instanceof MissingRecordError) {
-      throw new MissingRecordError(`Unknown time entry ${timeEntryId}.`);
-    }
-    throw error;
-  }
+  const entry = await store.updateTimeEntry(timeEntryId, edit as TimeEntryEdit);
+  return { timeEntry: timeEntryRecord(store, entry) };
 }
 
 /**
@@ -227,13 +210,9 @@ export async function setTimeEntriesInvoiceOperation(
 ): Promise<{ readonly timeEntries: readonly TimeEntryRecord[] }> {
   const timeEntryIds = args["timeEntryIds"] as readonly string[];
   const invoiceNumber = args["invoiceNumber"] as string;
-  try {
-    const committed = await store.setTimeEntriesInvoice(timeEntryIds, invoiceNumber);
-    const snapshot = store.snapshot();
-    return { timeEntries: committed.map((entry) => timeEntryRecordIn(snapshot, entry)) };
-  } catch (error) {
-    throw invoiceFailure(error);
-  }
+  const committed = await store.setTimeEntriesInvoice(timeEntryIds, invoiceNumber);
+  const snapshot = store.snapshot();
+  return { timeEntries: committed.map((entry) => timeEntryRecordIn(snapshot, entry)) };
 }
 
 /**
@@ -246,12 +225,8 @@ export async function clearTimeEntryInvoiceOperation(
   args: Record<string, unknown>,
 ): Promise<{ readonly timeEntry: TimeEntryRecord }> {
   const timeEntryId = args["timeEntryId"] as string;
-  try {
-    const entry = await store.clearTimeEntryInvoice(timeEntryId);
-    return { timeEntry: timeEntryRecord(store, entry) };
-  } catch (error) {
-    throw invoiceFailure(error);
-  }
+  const entry = await store.clearTimeEntryInvoice(timeEntryId);
+  return { timeEntry: timeEntryRecord(store, entry) };
 }
 
 /** One ISO instant: a calendar day, a time of day, optional milliseconds and an explicit zone. */
