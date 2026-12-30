@@ -44,6 +44,7 @@ import {
   attachTranscriptOperation,
   addTaskNoteOperation,
   TASK_STATUS_CHOICE,
+  hasRecordFieldDiagnostic,
   taskValidationMessage,
 } from "./ops-writes.ts";
 import {
@@ -107,36 +108,52 @@ function placementMissingMessage(error: MissingRecordError): string | undefined 
 }
 
 /**
- * The store's validators' own reasons, mapped to the wording the same record
- * forms show a person. The task title, status and due-date reasons come from the
- * shared task translation that the task edit refusal uses too; the two other
- * status operations' enum reasons and the hierarchy status validators' enum
- * reasons share one choice prompt; the three hierarchy name validators share
- * one required-name prompt. Every other validation reason passes through
- * unchanged.
+ * The store's validators' own structured refusals, mapped to the wording the
+ * same record forms show a person, scoped to the operation that raised them so
+ * an identical diagnostic from another operation keeps its raw reason. The
+ * task title, status and due-date diagnostics come from the shared task
+ * translation that the patch handler uses too; a hierarchy create maps its own
+ * family's required name and closed status vocabulary; the task and item state
+ * setters map their own family's closed status choice. Every other refusal,
+ * tagged or untagged, passes through unchanged with its own message.
  */
-const ITEM_STATE_REASON = "work item.state must be one of open, closed";
-const STATUS_VOCABULARY_SUFFIX = "must be one of planned, active, on_hold, completed";
-const HIERARCHY_STATUS_REASONS: readonly string[] = [
-  `engagement.status ${STATUS_VOCABULARY_SUFFIX}`,
-  `project.status ${STATUS_VOCABULARY_SUFFIX}`,
-];
 const ITEM_STATE_CHOICE = "Choose a valid state";
 const HIERARCHY_NAME_REQUIRED = "Name is required";
-const HIERARCHY_NAME_REASONS: readonly string[] = [
-  "client.name must be nonblank",
-  "engagement.name must be nonblank",
-  "project.name must be nonblank",
-];
 
-/** One validation failure's API wording: the form's choice prompt or the reason as is. */
-function validationReason(message: string): string {
-  const task = taskValidationMessage(message);
-  if (task !== undefined) return task;
-  if (message === ITEM_STATE_REASON) return ITEM_STATE_CHOICE;
-  if (HIERARCHY_STATUS_REASONS.includes(message)) return TASK_STATUS_CHOICE;
-  if (HIERARCHY_NAME_REASONS.includes(message)) return HIERARCHY_NAME_REQUIRED;
-  return message;
+/** One hierarchy create's form wording for its own family's name and status refusals. */
+function hierarchyReason(error: ValidationError, family: "client" | "engagement" | "project"): string | undefined {
+  if (family !== "client" && hasRecordFieldDiagnostic(error, family, "status", "invalid_choice")) {
+    return TASK_STATUS_CHOICE;
+  }
+  if (hasRecordFieldDiagnostic(error, family, "name", "required")) return HIERARCHY_NAME_REQUIRED;
+  return undefined;
+}
+
+/** One validation failure's API wording for the operation that raised it, or the reason as is. */
+function validationReason(error: ValidationError, operation: string): string {
+  if (operation === "create_task") {
+    const task = taskValidationMessage(error);
+    if (task !== undefined) return task;
+  }
+  if (operation === "set_task_status" && hasRecordFieldDiagnostic(error, "task", "status", "invalid_choice")) {
+    return TASK_STATUS_CHOICE;
+  }
+  if (operation === "set_work_item_state" && hasRecordFieldDiagnostic(error, "work item", "state", "invalid_choice")) {
+    return ITEM_STATE_CHOICE;
+  }
+  if (operation === "create_client") {
+    const client = hierarchyReason(error, "client");
+    if (client !== undefined) return client;
+  }
+  if (operation === "create_engagement") {
+    const engagement = hierarchyReason(error, "engagement");
+    if (engagement !== undefined) return engagement;
+  }
+  if (operation === "create_project") {
+    const project = hierarchyReason(error, "project");
+    if (project !== undefined) return project;
+  }
+  return error.message;
 }
 
 /**
@@ -163,11 +180,11 @@ function transcriptRefusal(error: ValidationError): { readonly status: number; r
  * `Not found.`, and any other failure answers `500` with the fixed generic
  * reason so no exception message, path or store detail leaks.
  */
-function writeFailure(error: unknown): OpsReply {
+function writeFailure(error: unknown, operation: string): OpsReply {
   if (error instanceof ValidationError) {
     const refusal = transcriptRefusal(error);
     if (refusal !== undefined) return errorReply(refusal.status, refusal.message);
-    return errorReply(400, validationReason(error.message));
+    return errorReply(400, validationReason(error, operation));
   }
   if (error instanceof MissingRecordError) {
     return errorReply(404, placementMissingMessage(error) ?? "Not found.");
@@ -176,11 +193,11 @@ function writeFailure(error: unknown): OpsReply {
 }
 
 /** The settled reply of one write, never rejecting so its failure is a reply. */
-async function settleWrite(work: Promise<unknown>): Promise<OpsReply> {
+async function settleWrite(work: Promise<unknown>, operation: string): Promise<OpsReply> {
   try {
     return reply(200, { result: await work });
   } catch (error) {
-    return writeFailure(error);
+    return writeFailure(error, operation);
   }
 }
 
@@ -193,9 +210,9 @@ async function settleWrite(work: Promise<unknown>): Promise<OpsReply> {
  * every synchronous read keeps its plain `OpsReply`. Its declared type is
  * only the awaitable member, so every caller awaits or narrows before reading.
  */
-function pendingWriteReply(work: Promise<unknown>): PromiseLike<OpsReply> {
+function pendingWriteReply(work: Promise<unknown>, operation: string): PromiseLike<OpsReply> {
   let settled: OpsReply | undefined;
-  const settlement = settleWrite(work).then((value) => {
+  const settlement = settleWrite(work, operation).then((value) => {
     settled = value;
     return value;
   });
@@ -532,7 +549,7 @@ export function runPreparedOperation(store: Store, clock: () => Date, value: unk
         return reply(200, { result });
       }
       case "add_task_note":
-        return pendingWriteReply(addTaskNoteOperation(store, args));
+        return pendingWriteReply(addTaskNoteOperation(store, args), declared.name);
       case "list_task_notes": {
         const taskId = stringArgument(args, "taskId");
         const result = lookupTaskNotes(store.snapshot(), taskId);
@@ -540,54 +557,54 @@ export function runPreparedOperation(store: Store, clock: () => Date, value: unk
         return reply(200, { result });
       }
       case "create_client":
-        return pendingWriteReply(createClientOperation(store, args));
+        return pendingWriteReply(createClientOperation(store, args), declared.name);
       case "create_engagement":
-        return pendingWriteReply(createEngagementOperation(store, args));
+        return pendingWriteReply(createEngagementOperation(store, args), declared.name);
       case "create_project":
-        return pendingWriteReply(createProjectOperation(store, args));
+        return pendingWriteReply(createProjectOperation(store, args), declared.name);
       case "create_task":
-        return pendingWriteReply(createTaskOperation(store, args));
+        return pendingWriteReply(createTaskOperation(store, args), declared.name);
       case "create_work_item":
-        return pendingWriteReply(createWorkItemOperation(store, args));
+        return pendingWriteReply(createWorkItemOperation(store, args), declared.name);
       case "create_meeting":
-        return pendingWriteReply(createMeetingOperation(store, args));
+        return pendingWriteReply(createMeetingOperation(store, args), declared.name);
       case "set_task_status":
-        return pendingWriteReply(setTaskStatusOperation(store, args));
+        return pendingWriteReply(setTaskStatusOperation(store, args), declared.name);
       case "patch_task":
-        return pendingWriteReply(patchTaskOperation(store, args));
+        return pendingWriteReply(patchTaskOperation(store, args), declared.name);
       case "patch_work_item":
-        return pendingWriteReply(patchWorkItemOperation(store, args));
+        return pendingWriteReply(patchWorkItemOperation(store, args), declared.name);
       case "patch_meeting":
-        return pendingWriteReply(patchMeetingOperation(store, args));
+        return pendingWriteReply(patchMeetingOperation(store, args), declared.name);
       case "set_work_item_state":
-        return pendingWriteReply(setWorkItemStateOperation(store, args));
+        return pendingWriteReply(setWorkItemStateOperation(store, args), declared.name);
       case "set_client_rate":
-        return pendingWriteReply(setClientRateOperation(store, args));
+        return pendingWriteReply(setClientRateOperation(store, args), declared.name);
       case "set_engagement_rate":
-        return pendingWriteReply(setEngagementRateOperation(store, args));
+        return pendingWriteReply(setEngagementRateOperation(store, args), declared.name);
       case "attach_transcript":
-        return pendingWriteReply(attachTranscriptOperation(store, args));
+        return pendingWriteReply(attachTranscriptOperation(store, args), declared.name);
       case "create_time_entry":
-        return pendingWriteReply(createTimeEntryOperation(store, args));
+        return pendingWriteReply(createTimeEntryOperation(store, args), declared.name);
       case "update_time_entry":
-        return pendingWriteReply(updateTimeEntryOperation(store, args));
+        return pendingWriteReply(updateTimeEntryOperation(store, args), declared.name);
       case "set_time_entries_invoice":
-        return pendingWriteReply(setTimeEntriesInvoiceOperation(store, args));
+        return pendingWriteReply(setTimeEntriesInvoiceOperation(store, args), declared.name);
       case "clear_time_entry_invoice":
-        return pendingWriteReply(clearTimeEntryInvoiceOperation(store, args));
+        return pendingWriteReply(clearTimeEntryInvoiceOperation(store, args), declared.name);
       case "start_timer":
-        return pendingWriteReply(startTimerOperation(store, args));
+        return pendingWriteReply(startTimerOperation(store, args), declared.name);
       case "pause_timer":
-        return pendingWriteReply(pauseTimerOperation(store));
+        return pendingWriteReply(pauseTimerOperation(store), declared.name);
       case "resume_timer":
-        return pendingWriteReply(resumeTimerOperation(store));
+        return pendingWriteReply(resumeTimerOperation(store), declared.name);
       case "stop_timer":
-        return pendingWriteReply(stopTimerOperation(store, args));
+        return pendingWriteReply(stopTimerOperation(store, args), declared.name);
       case "get_running_timer": {
         try {
           return reply(200, { result: getRunningTimerOperation(store, clock()) });
         } catch (error) {
-          if (error instanceof ValidationError) return errorReply(400, validationReason(error.message));
+          if (error instanceof ValidationError) return errorReply(400, validationReason(error, declared.name));
           throw error;
         }
       }
@@ -595,7 +612,7 @@ export function runPreparedOperation(store: Store, clock: () => Date, value: unk
         try {
           return reply(200, { result: buildInvoiceMemoOperation(store, args) });
         } catch (error) {
-          if (error instanceof ValidationError) return errorReply(400, validationReason(error.message));
+          if (error instanceof ValidationError) return errorReply(400, validationReason(error, declared.name));
           throw error;
         }
       }
@@ -603,7 +620,7 @@ export function runPreparedOperation(store: Store, clock: () => Date, value: unk
         try {
           return reply(200, { result: listTimeEntriesOperation(store, args) });
         } catch (error) {
-          if (error instanceof ValidationError) return errorReply(400, validationReason(error.message));
+          if (error instanceof ValidationError) return errorReply(400, validationReason(error, declared.name));
           throw error;
         }
       }
