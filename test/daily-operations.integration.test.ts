@@ -1248,7 +1248,7 @@ describe("F2 daily operations integration", () => {
       // Recent activity now shows the movement as its newest action, linking
       // the task's current record.
       const newest = afterHome.activityRows[0]!;
-      assert.equal(homeText(newest, "action"), "Edited", "the movement is the newest action");
+      assert.equal(homeText(newest, "action"), "Moved to Waiting", "the movement names the destination it moved to");
       assert.ok(newest.links.some((one) => one.href === `/tasks/${ids.high}`), "it links the task's current record");
       assert.equal(
         homeField(newest, "meta").datetime,
@@ -1366,6 +1366,18 @@ describe("F2 daily operations integration", () => {
           "the restarted dashboard hides the done task from the attention area",
         );
         assert.ok(sectionOf(restartedHome.body, "Recent activity").includes(`href="/tasks/${ids.high}"`));
+        // The restarted feed distinguishes the earlier movement from the later
+        // one: both are edit rows for the task, newest first, each naming its
+        // own saved destination.
+        const restartedFeed = readHome(restartedHome.body);
+        const movedRows = [...restartedFeed.activityRows, ...restartedFeed.earlierActivityRows].filter(
+          (row) => homeField(row, "title").href === `/tasks/${ids.high}` && homeText(row, "action").startsWith("Moved to "),
+        );
+        assert.deepEqual(
+          movedRows.map((row) => homeText(row, "action")),
+          ["Moved to Done", "Moved to Waiting"],
+          "the two movements read their own destinations, newest first after a restart",
+        );
         // The temporary workspace holds its store document.
         assert.ok(existsSyncCompat(dir, "workspace.json"));
         // The journal clock was read once per recorded event, and never more.

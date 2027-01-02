@@ -9,7 +9,7 @@ import { startApplication, type Application } from "../src/index.ts";
 import { BusyStoreError, openStore, PersistenceError } from "../src/store.ts";
 import { openTranscriptStore } from "../src/transcript-store.ts";
 import { docxBytes } from "./fixtures/transcript-docx.ts";
-import { HOME_GROUP_IDS, homeGroup, homeGroupId, readHome, homeText } from "./home-groups.ts";
+import { HOME_GROUP_IDS, homeGroup, homeGroupId, homeField, readHome, homeText } from "./home-groups.ts";
 import { ClientPage, type ClientEngagement, type ClientSection, type CountPhrase } from "./client-page.ts";
 import { Page, attrOf, visibleText } from "./page-reader.ts";
 import { readRecord } from "./record-page.ts";
@@ -1183,8 +1183,35 @@ describe("workspace integration: linked overview and restart", () => {
         homeFeed.activityRows.some((one) => one.links.some((link) => link.href === `/engagements/${alpha}`)),
         "the feed links the engagement it names",
       );
+      // The bounded vocabulary of past-tense actions this walk earns: the four
+      // original labels plus the saved descriptions of the edits and movements
+      // it actually performed.
+      const earnedActions: readonly (readonly [string, string])[] = [
+        ["Changed state to Closed", `/items/${ids.items[2]}`],
+        ["Changed title, date and notes", `/meetings/${ids.meetings[0]}`],
+        ["Changed title", `/meetings/${ids.probe}`],
+        ["Moved to Done", `/tasks/${ids.tasks[2]}`],
+      ];
+      const vocabulary = new Set([
+        "Created", "Edited", "Archived", "Restored",
+        ...earnedActions.map(([action]) => action),
+      ]);
       for (const row of [...homeFeed.activityRows, ...homeFeed.earlierActivityRows]) {
-        assert.match(homeText(row, "action"), /^(Created|Edited|Archived|Restored)$/);
+        assert.ok(
+          vocabulary.has(homeText(row, "action")),
+          `${homeText(row, "action")} is inside the walk's bounded vocabulary`,
+        );
+      }
+      // Each earned description sits on the row of the current record that
+      // edit names, whichever portion of the feed it has moved to.
+      const feedRows = [...homeFeed.activityRows, ...homeFeed.earlierActivityRows];
+      for (const [action, href] of earnedActions) {
+        assert.ok(
+          feedRows.some(
+            (row) => homeText(row, "action") === action && homeField(row, "title").href === href,
+          ),
+          `${action} is earned by the edit that names ${href}`,
+        );
       }
       // The page offers each workspace creation destination once, in its one
       // compact action area rather than under any group heading.

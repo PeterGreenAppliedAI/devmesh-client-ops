@@ -722,7 +722,7 @@ describe("home recent activity: past-tense actions and full instants", () => {
       const byAction = (label: string): typeof rows => rows.filter((one) => homeText(one, "action") === label);
       for (const [label, action] of [
         ["Created", "create"],
-        ["Edited", "edit"],
+        ["Changed title", "edit"],
         ["Archived", "archive"],
         ["Restored", "restore"],
       ] as const) {
@@ -742,7 +742,10 @@ describe("home recent activity: past-tense actions and full instants", () => {
       for (const row of rows) {
         const at = homeField(row, "meta").datetime;
         assert.match(at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/, "each activity row carries its stored instant");
-        const age = homeText(row, "meta").replace(/^[A-Z][a-z]+ \u00b7 /, "");
+        const meta = homeText(row, "meta");
+        const separator = `${homeText(row, "action")} \u00b7 `;
+        assert.ok(meta.startsWith(separator), "the row leads with its own action and one separator");
+        const age = meta.slice(separator.length);
         assert.match(age, /^(just now|in \d+ (min|hr|days?)|\d+ (min|hr|days?) ago)$/);
         assert.doesNotMatch(age, /UTC/, "the visible timestamp carries no absolute UTC clock");
       }
