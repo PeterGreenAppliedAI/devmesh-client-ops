@@ -392,8 +392,8 @@ describe("each effective create, edit, archive and restore records one event", (
         assert.equal(journal.length, before + 1, `${family} edit records one event`);
         const detail =
           family === "client" || family === "engagement" || family === "project"
-            ? { fields: ["name"] }
-            : { fields: ["title"] };
+            ? ({ fields: ["name"] } as const)
+            : ({ fields: ["title"] } as const);
         assert.deepEqual(
           journal.at(-1),
           event({
