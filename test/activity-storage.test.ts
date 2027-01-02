@@ -1192,6 +1192,7 @@ describe("activity journal storage", () => {
           action: "edit",
           targetKind: "meeting",
           targetId: "meeting-1",
+          detail: { fields: ["transcript"] },
         }),
       );
       assert.equal(store.snapshot().transcripts?.length, 1);

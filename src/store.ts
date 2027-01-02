@@ -64,6 +64,7 @@ import {
 } from "./kanban.ts";
 import {
   allocateActivityId,
+  changedEditDetail,
   parseActivity,
   parseActivityEvent,
   retainedActivity,
@@ -1988,6 +1989,7 @@ interface MutationChange<T> {
     readonly action: ActivityAction;
     readonly targetKind: ActivityTargetKind;
     readonly targetId: string;
+    readonly detail?: ActivityEvent["detail"];
   };
   /**
    * The draft record that is entering its finished state in this mutation. Its
@@ -2034,14 +2036,6 @@ export interface TranscriptCommit {
  * archival flag and `false` as equivalent: that is the only difference the two
  * spellings may show.
  */
-function recordsMatch(before: object, after: object): boolean {
-  const normalize = (record: object) => ({
-    ...(record as Record<string, unknown>),
-    archived: (record as { archived?: boolean }).archived === true,
-  });
-  return JSON.stringify(normalize(before)) === JSON.stringify(normalize(after));
-}
-
 /**
  * Attach the completion stamp to an edit that genuinely enters the finished
  * state. The same record object is named as the returned value and as the
@@ -2067,11 +2061,12 @@ function editedChange<T extends object & { id: string }>(
   updated: T,
   current: object,
 ): MutationChange<T> {
-  return recordsMatch(current, updated)
+  const detail = changedEditDetail(targetKind, current, updated);
+  return detail === undefined
     ? { value: updated }
     : {
         value: updated,
-        event: { action: "edit", targetKind, targetId: updated.id },
+        event: { action: "edit", targetKind, targetId: updated.id, detail },
       };
 }
 
@@ -2729,6 +2724,9 @@ class StoreImpl implements Store {
         action: change.event.action,
         targetKind: change.event.targetKind,
         targetId: change.event.targetId,
+        ...(change.event.action === "edit"
+          ? { detail: { fields: ["transcript" as const] } }
+          : {}),
       });
     }
     await this.persist(draft);
@@ -2989,6 +2987,9 @@ class StoreImpl implements Store {
           action: change.event.action,
           targetKind: change.event.targetKind,
           targetId: change.event.targetId,
+          ...(change.event.detail === undefined
+            ? {}
+            : { detail: clone(change.event.detail) }),
         });
       }
     }
@@ -3268,7 +3269,12 @@ class StoreImpl implements Store {
             value: (updated.notes ?? []).find(
               (n) => n.text === note.text && n.at === note.at,
             ) ?? note,
-            event: { action: "edit", targetKind: "task", targetId: current.id },
+            event: {
+              action: "edit",
+              targetKind: "task",
+              targetId: current.id,
+              detail: { fields: ["notes"] },
+            },
           };
         },
         { usesClock: true },

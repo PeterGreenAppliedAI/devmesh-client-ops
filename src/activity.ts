@@ -74,6 +74,33 @@ const ACTIVITY_EDIT_FIELDS = {
   meeting: ["title", "date", "notes", "projectId"],
 } as const satisfies Record<ActivityTargetKind, readonly string[]>;
 
+/**
+ * The detail an ordinary edit earned: the changed field identifiers in the
+ * family's own order, and, only when a workflow field (`status` or `state`)
+ * changed, the validated destination the replacement holds. A comparison of
+ * two validated records only: identity, ancestry, archive flags, `finishedOn`
+ * and task note arrays are outside the allowlist, and strict inequality keeps a
+ * zero rate distinct from an absent one. An empty difference is undefined.
+ */
+export function changedEditDetail(
+  targetKind: ActivityTargetKind,
+  current: object,
+  updated: object,
+): { fields: ActivityEditField[]; to?: ActivityDestination } | undefined {
+  const before = current as Record<string, unknown>;
+  const after = updated as Record<string, unknown>;
+  const fields: ActivityEditField[] = [];
+  for (const field of ACTIVITY_EDIT_FIELDS[targetKind] as readonly string[]) {
+    if (before[field] !== after[field]) fields.push(field as ActivityEditField);
+  }
+  if (fields.length === 0) return undefined;
+  const destination = after.status ?? after.state;
+  if (fields.includes("status") || fields.includes("state")) {
+    return { fields, to: destination as ActivityDestination };
+  }
+  return { fields };
+}
+
 /** One edit field identifier a stored detail may name. */
 export type ActivityEditField =
   | (typeof ACTIVITY_EDIT_FIELDS)[ActivityTargetKind][number]
