@@ -240,7 +240,15 @@ describe("activity journal storage", () => {
       await store.updateClient("client-1", { name: "Renamed" });
       const edited = store.snapshot().activity!;
       assert.deepEqual(edited.slice(0, journal.length), journal);
-      assert.deepEqual(edited.at(-1), event({ id: 8, action: "edit", targetId: "client-1" }));
+      assert.deepEqual(
+        edited.at(-1),
+        event({
+          id: 8,
+          action: "edit",
+          targetId: "client-1",
+          detail: { fields: ["name"] },
+        }),
+      );
     } finally {
       await store.close();
     }
@@ -464,7 +472,13 @@ describe("activity journal storage", () => {
         const saved = JSON.parse(readFileSync(storePath(dir), "utf8"));
         assert.equal(saved.schemaVersion, 7);
         assert.deepEqual(saved.activity, [
-          event({ id: 1, action: "edit", targetKind: "client", targetId: "client-1" }),
+          event({
+            id: 1,
+            action: "edit",
+            targetKind: "client",
+            targetId: "client-1",
+            detail: { fields: ["name"] },
+          }),
         ]);
         assert.equal(saved.nextActivityId, 2);
       }
@@ -911,7 +925,13 @@ describe("activity journal storage", () => {
       assert.deepEqual(grown.slice(0, count), journal);
       assert.deepEqual(
         grown.at(-1),
-        event({ id: count + 1, action: "edit", targetKind: "client", targetId: "client-1" }),
+        event({
+          id: count + 1,
+          action: "edit",
+          targetKind: "client",
+          targetId: "client-1",
+          detail: { fields: ["name"] },
+        }),
       );
       assert.equal(store.snapshot().clients[0].name, "Renamed");
     } finally {
@@ -940,7 +960,13 @@ describe("activity journal storage", () => {
       assert.deepEqual(retained.slice(0, -1), journal.slice(1));
       assert.deepEqual(
         retained.at(-1),
-        event({ id: journal.length + 1, action: "edit", targetKind: "client", targetId: "client-1" }),
+        event({
+          id: journal.length + 1,
+          action: "edit",
+          targetKind: "client",
+          targetId: "client-1",
+          detail: { fields: ["name"] },
+        }),
       );
       assert.equal(store.snapshot().clients[0].name, "Renamed");
     } finally {
@@ -1013,6 +1039,7 @@ describe("activity journal storage", () => {
         action: "edit",
         targetKind: "client",
         targetId: "client-1",
+        detail: { fields: ["name"] },
       });
       const expected = [...journal.slice(101), nextEvent];
       assert.deepEqual(store.snapshot().activity, expected);
@@ -1108,6 +1135,7 @@ describe("activity journal storage", () => {
         action: "edit",
         targetKind: "client",
         targetId: "client-1",
+        detail: { fields: ["name"] },
       });
       const expected = [...journal.slice(101), nextEvent];
       assert.deepEqual(store.snapshot().activity, expected);
