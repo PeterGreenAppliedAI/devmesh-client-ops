@@ -390,9 +390,19 @@ describe("each effective create, edit, archive and restore records one event", (
         const updated = (await edit(store, family, id)) as { id: string };
         const journal = store.snapshot().activity!;
         assert.equal(journal.length, before + 1, `${family} edit records one event`);
+        const detail =
+          family === "client" || family === "engagement" || family === "project"
+            ? ({ fields: ["name"] } as const)
+            : ({ fields: ["title"] } as const);
         assert.deepEqual(
           journal.at(-1),
-          event({ id: journal.length, action: "edit", targetKind: family, targetId: updated.id }),
+          event({
+            id: journal.length,
+            action: "edit",
+            targetKind: family,
+            targetId: updated.id,
+            detail,
+          }),
           `${family} edit event`,
         );
       } finally {
