@@ -368,7 +368,7 @@ describe("meeting activity identity: D2 refused edit, retry and disclosed creati
         "Second task",
         "First task",
       ], "the edit leads followed by the creation, each numbered");
-      assert.ok(homeText(after.activityRows[0]!, "meta").startsWith("Edited \u00b7 "), "the edit is marked Edited");
+      assert.ok(homeText(after.activityRows[0]!, "meta").startsWith("Changed notes \u00b7 "), "the notes edit is marked Changed notes");
       assert.ok(homeText(after.activityRows[1]!, "meta").startsWith("Created \u00b7 "), "the creation is marked Created");
       assert.deepEqual(after.activityRows.map((row) => row.id), ["46", "45", "44", "43", "42"],
         "the leading rows carry the edit event and the newest seeded events");

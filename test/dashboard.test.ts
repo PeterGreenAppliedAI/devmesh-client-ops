@@ -1045,7 +1045,7 @@ describe("dashboard rendering", () => {
       );
       assert.deepEqual(
         rows.map((one) => homeText(one, "action")).slice(0, 2),
-        ["Edited", "Created"],
+        ["Changed title", "Created"],
         "each task event reads its own past-tense action",
       );
       assert.ok(!rows.some((one) => homeText(one, "title") === "Renamed task"), "the stored old title is never shown");

@@ -23,7 +23,12 @@ import { activityAge } from "./activity-age.ts";
 import { isEffectivelyArchived, type ArchiveState } from "./archive.ts";
 import { visibleRecords } from "./archive-pages.ts";
 import { meetingHeadings } from "./meeting-labels.ts";
-import { selectRecentActivity, type ActivityEvent, type ActivityTargetKind } from "./activity.ts";
+import {
+  selectRecentActivity,
+  type ActivityEditField,
+  type ActivityEvent,
+  type ActivityTargetKind,
+} from "./activity.ts";
 import { createStartHref } from "./create-start-pages.ts";
 import {
   dataAttr,
@@ -634,6 +639,89 @@ const ACTION_LABELS: Readonly<Record<string, string>> = Object.freeze({
 });
 
 /**
+ * The plain-text wording of each saved edit field identifier, so one ordinary
+ * edit names the fields it changed in its own stored order and never their
+ * values. The table is a closed lookup built without a prototype: an identifier
+ * outside it falls through to itself rather than to a language built-in.
+ */
+const EDIT_FIELD_LABELS: ReadonlyMap<string, string> = new Map<string, string>([
+  ["name", "name"],
+  ["background", "background"],
+  ["contacts", "contacts"],
+  ["stakeholders", "stakeholders"],
+  ["requirements", "requirements"],
+  ["objectives", "objectives"],
+  ["title", "title"],
+  ["priority", "priority"],
+  ["owner", "owner"],
+  ["context", "context"],
+  ["kind", "kind"],
+  ["date", "date"],
+  ["notes", "notes"],
+  ["transcript", "transcript"],
+  ["dueDate", "due date"],
+  ["hourlyRate", "hourly rate"],
+  ["roundingRule", "rounding rule"],
+  ["projectId", "project"],
+  ["status", "status"],
+  ["state", "state"],
+] satisfies readonly (readonly [ActivityEditField, string])[]);
+
+/** A saved field identifier as the words a reader meets, in plain text. */
+function editFieldLabel(field: ActivityEditField): string {
+  return EDIT_FIELD_LABELS.get(field) ?? field;
+}
+
+/**
+ * One saved list of changed fields as plain text, in its own stored order and
+ * never sorted or rewritten: one label alone, two joined with " and ", and
+ * three or more with commas before a final " and ".
+ */
+function joinedFieldLabels(labels: readonly string[]): string {
+  if (labels.length === 0) return "";
+  if (labels.length === 1) return labels[0]!;
+  if (labels.length === 2) return `${labels[0]} and ${labels[1]}`;
+  return `${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1]}`;
+}
+
+/**
+ * The plain-text description of one recorded event, derived from the event's
+ * own saved detail and never from any current record value. A creation,
+ * archive or restore reads its past-tense label; an edit without detail keeps
+ * the legacy `Edited`; an edit with detail names the destination it moved a
+ * workflow field to and the ordinary fields it changed, in the saved order,
+ * with the movement first and the two phrases joined by a period. A task's
+ * standalone note reads `Added note`; a meeting's transcript attachment reads
+ * `Changed transcript`. The whole result is plain text, escaped by the caller.
+ */
+function activityActionText(event: ActivityEvent): string {
+  const plain = ACTION_LABELS[event.action] ?? event.action;
+  const detail = event.detail;
+  if (event.action !== "edit" || detail === undefined) return plain;
+  const fields = detail.fields;
+  if (event.targetKind === "task" && fields.length === 1 && fields[0] === "notes") {
+    return "Added note";
+  }
+  const movementField = fields.includes("status")
+    ? "status"
+    : fields.includes("state")
+      ? "state"
+      : undefined;
+  const movement =
+    movementField === undefined || detail.to === undefined
+      ? ""
+      : `${movementField === "status" ? "Moved to" : "Changed state to"} ${enumLabel(detail.to)}`;
+  const ordinary = fields
+    .filter((field) => field !== movementField && field !== "status" && field !== "state")
+    .map(editFieldLabel);
+  const changed = ordinary.length === 0 ? "" : `Changed ${joinedFieldLabels(ordinary)}`;
+  if (movement === "" && changed === "") return plain;
+  if (movement === "") return changed;
+  if (changed === "") return movement;
+  return `${movement}. ${changed}`;
+}
+
+/**
  * The request-local record lookups a dashboard render needs: the typed records
  * the selector's rows name, resolved once from the same snapshot the selection
  * read, so a row is rendered from its record's own fields and never from a
@@ -1134,7 +1222,7 @@ function renderActivityRow(row: DashboardRow, event: ActivityEvent, context: Ren
     `<span class="target" data-field="title">${target}</span>`,
     ancestry === "" ? "" : `<span class="ancestry" data-field="ancestry">${ancestry}</span>`,
     `<small class="activity-meta" data-field="meta">`,
-    `<span class="action" data-field="action">${escapeHtml(ACTION_LABELS[event.action] ?? event.action)}</span> \u00b7 `,
+    `<span class="action" data-field="action">${escapeHtml(activityActionText(event))}</span> \u00b7 `,
     `<time datetime="${escapeHtml(at)}">${escapeHtml(age)}</time>`,
     `</small>`,
     `</span>`,
