@@ -16,6 +16,14 @@ import {
   type WorkItem,
 } from "./model.ts";
 import { isEffectivelyArchived, type ArchiveState } from "./archive.ts";
+import {
+  ENGAGEMENT_STATUSES,
+  ITEM_STATES,
+  TASK_STATUSES,
+  type EngagementStatus,
+  type ItemState,
+  type TaskStatus,
+} from "./model.ts";
 
 /** The actions a journal event can describe. */
 export type ActivityAction = "create" | "edit" | "archive" | "restore";
@@ -44,9 +52,53 @@ export const ACTIVITY_TARGET_KINDS: readonly ActivityTargetKind[] = [
 ];
 
 /**
+ * The ordered edit fields each record family offers, written once and shared by
+ * the identifiers below and by the parser's order check. The sequences are
+ * closed: a stored detail names a subset of its own family's sequence, in this
+ * order, and nothing else.
+ */
+const ACTIVITY_EDIT_FIELDS = {
+  client: [
+    "name",
+    "background",
+    "contacts",
+    "stakeholders",
+    "requirements",
+    "objectives",
+    "hourlyRate",
+  ],
+  engagement: ["status", "name", "objectives", "hourlyRate", "roundingRule"],
+  project: ["status", "name", "objectives"],
+  task: ["status", "title", "priority", "owner", "dueDate", "context", "projectId"],
+  item: ["state", "kind", "title", "context", "projectId"],
+  meeting: ["title", "date", "notes", "projectId"],
+} as const satisfies Record<ActivityTargetKind, readonly string[]>;
+
+/** One edit field identifier a stored detail may name. */
+export type ActivityEditField =
+  | (typeof ACTIVITY_EDIT_FIELDS)[ActivityTargetKind][number]
+  | "transcript";
+
+/** The destination a status or state edit moved its target to. */
+export type ActivityDestination = EngagementStatus | TaskStatus | ItemState;
+
+/** The longest ordinary field sequence any one target family offers. */
+const MAX_EDIT_FIELDS = 7;
+
+/** The destinations each target family's status or state edit may name. */
+const ACTIVITY_DESTINATIONS: Partial<Record<ActivityTargetKind, readonly ActivityDestination[]>> = {
+  engagement: ENGAGEMENT_STATUSES,
+  project: ENGAGEMENT_STATUSES,
+  task: TASK_STATUSES,
+  item: ITEM_STATES,
+};
+
+/**
  * One recorded change: a locally assigned identity, a canonical UTC timestamp,
  * the action performed and the record it targeted. IDs never repeat and are
- * never reused; events are kept in the order they were recorded.
+ * never reused; events are kept in the order they were recorded. An edit may
+ * carry the closed, target-specific detail of the fields it changed; a legacy
+ * event carries the five keys alone and keeps that exact shape.
  */
 export interface ActivityEvent {
   id: number;
@@ -54,6 +106,7 @@ export interface ActivityEvent {
   action: ActivityAction;
   targetKind: ActivityTargetKind;
   targetId: string;
+  detail?: { fields: readonly ActivityEditField[]; to?: ActivityDestination };
 }
 
 /**
@@ -77,6 +130,12 @@ const ACTIVITY_EVENT_KEYS = [
   "targetKind",
   "targetId",
 ] as const;
+
+/** The one optional key an edit event may carry beside the five required ones. */
+const ACTIVITY_DETAIL_KEY = "detail";
+
+/** The exact keys a present detail may carry: `fields` and, for a movement, `to`. */
+const ACTIVITY_DETAIL_KEYS = ["fields", "to"] as const;
 
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
@@ -164,7 +223,10 @@ export function parseActivityEvent(value: unknown, what = "activity event"): Act
   }
   const record = value as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (!(ACTIVITY_EVENT_KEYS as readonly string[]).includes(key)) {
+    if (
+      !(ACTIVITY_EVENT_KEYS as readonly string[]).includes(key) &&
+      key !== ACTIVITY_DETAIL_KEY
+    ) {
       throw new ValidationError(`${what} has unsupported field ${JSON.stringify(key)}`);
     }
   }
@@ -186,13 +248,133 @@ export function parseActivityEvent(value: unknown, what = "activity event"): Act
       `${what} cannot ${action} a meeting: meetings are never archived`,
     );
   }
-  return {
+  // Detail is an edit's alone: a create, archive or restore that names it is
+  // refused, and an event without it keeps exactly its five keys.
+  const hasDetail = Object.hasOwn(record, ACTIVITY_DETAIL_KEY);
+  if (hasDetail && action !== "edit") {
+    throw new ValidationError(`${what} cannot carry detail: only an edit does`);
+  }
+  const parsed: ActivityEvent = {
     id: requireEventId(record.id, `${what}.id`),
     at: requireTimestamp(record.at, `${what}.at`),
     action,
     targetKind,
     targetId: requireText(record.targetId, `${what}.targetId`),
   };
+  if (hasDetail) {
+    parsed.detail = requireEditDetail(record.detail, targetKind, `${what}.detail`);
+  }
+  return parsed;
+}
+
+/**
+ * Parse a stored edit detail for one target family. The value is a fresh object
+ * carrying exactly `fields` and, for a movement, `to`, and nothing of the input
+ * is kept: a client edit names its own fields, a task note is the standalone
+ * `["notes"]` sequence and a meeting transcript the standalone
+ * `["transcript"]`, and any other list must be a strictly ordered subset of
+ * its family's own sequence. A movement (`status` or `state`) requires a
+ * destination from that family's enum, and a detail without one refuses a
+ * destination outright.
+ */
+function requireEditDetail(
+  value: unknown,
+  targetKind: ActivityTargetKind,
+  what: string,
+): { fields: readonly ActivityEditField[]; to?: ActivityDestination } {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ValidationError(`${what} must be an object`);
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!(ACTIVITY_DETAIL_KEYS as readonly string[]).includes(key)) {
+      throw new ValidationError(`${what} has unsupported field ${JSON.stringify(key)}`);
+    }
+  }
+  if (!Object.hasOwn(record, "fields")) {
+    throw new ValidationError(`${what} is missing field \"fields\"`);
+  }
+  const raw = record.fields;
+  if (!Array.isArray(raw)) {
+    throw new ValidationError(`${what}.fields must be an array`);
+  }
+  if (raw.length === 0) {
+    throw new ValidationError(`${what}.fields must name at least one field`);
+  }
+  if (raw.length > MAX_EDIT_FIELDS) {
+    throw new ValidationError(`${what}.fields names too many fields`);
+  }
+  const named: string[] = [];
+  for (let index = 0; index < raw.length; index += 1) {
+    if (!Object.hasOwn(raw, index)) {
+      throw new ValidationError(`${what}.fields must be a dense array of names`);
+    }
+    const entry: unknown = raw[index];
+    if (typeof entry !== "string") {
+      throw new ValidationError(`${what}.fields must contain strings only`);
+    }
+    named.push(entry);
+  }
+  const fields = orderedEditFields(named, targetKind, what);
+  const movements = fields.includes("status") || fields.includes("state");
+  const allowed = ACTIVITY_DESTINATIONS[targetKind];
+  const carriesTo = Object.hasOwn(record, "to");
+  if (!movements) {
+    if (carriesTo) {
+      throw new ValidationError(`${what} cannot carry a destination without a status or state`);
+    }
+    return { fields };
+  }
+  if (allowed === undefined) {
+    throw new ValidationError(`${what} cannot name a destination for a ${targetKind}`);
+  }
+  const to = requireEnum(record.to, allowed, `${what}.to`);
+  return { fields, to };
+}
+
+/**
+ * Check one family's field list against its closed sequence. The task note and
+ * the meeting transcript are standalone sequences of their own; every other
+ * list is a strictly increasing subset of the family's ordered tuple, which
+ * refuses an unknown field, a field from another family, a duplicate and any
+ * out-of-order list at once.
+ */
+function orderedEditFields(
+  named: readonly string[],
+  targetKind: ActivityTargetKind,
+  what: string,
+): readonly ActivityEditField[] {
+  if (named.length === 1) {
+    const single = named[0];
+    if (single === "transcript") {
+      if (targetKind !== "meeting") {
+        throw new ValidationError(`${what}.fields names transcript, which only a meeting has`);
+      }
+      return ["transcript"];
+    }
+    if (single === "notes" && targetKind === "task") {
+      return ["notes"];
+    }
+  }
+  const sequence = ACTIVITY_EDIT_FIELDS[targetKind] as readonly string[];
+  const fields: ActivityEditField[] = [];
+  let previous = -1;
+  for (const entry of named) {
+    const position = sequence.indexOf(entry);
+    if (position === -1) {
+      throw new ValidationError(
+        `${what}.fields names ${JSON.stringify(entry)}, which a ${targetKind} edit does not offer`,
+      );
+    }
+    if (position <= previous) {
+      throw new ValidationError(
+        `${what}.fields must be distinct and in ${targetKind} order`,
+      );
+    }
+    previous = position;
+    fields.push(entry as ActivityEditField);
+  }
+  return fields;
 }
 
 function targetExists(
