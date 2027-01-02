@@ -17,6 +17,7 @@ import {
   ACTIVITY_TARGET_KINDS,
   allocateActivityId,
   parseActivityEvent,
+  selectRecentActivity,
   type ActivityEvent,
 } from "../src/activity.ts";
 import {
@@ -255,6 +256,123 @@ describe("activity journal storage", () => {
       assert.equal(reopened.snapshot().clients[0].name, "Renamed");
     } finally {
       await reopened.close();
+    }
+  });
+
+  it("D1: opens and keeps a schema 7 workspace whose edit events mix legacy and detailed shapes", async () => {
+    const dir = tempDir();
+    const at = "2027-01-02T09:00:00.000Z";
+    const legacy = event({ id: 1, at, action: "edit", targetKind: "task", targetId: "task-1" });
+    const detailed = event({
+      id: 2,
+      at,
+      action: "edit",
+      targetKind: "task",
+      targetId: "task-1",
+      detail: { fields: ["status"], to: "waiting" },
+    });
+    const journal = [legacy, detailed];
+    const content = JSON.stringify(
+      documentWithEveryFamily({
+        schemaVersion: 7,
+        settings: { weekly_target_hours: 25, idle_prompt_minutes: 90, invoice_prefix: "" },
+        timeEntries: [],
+        runningTimer: null,
+        activity: journal,
+        nextActivityId: 3,
+      }),
+    );
+    writeFileSync(storePath(dir), content, "utf8");
+    const store = await openStore(dir, { now: clock(fixedAt) });
+    try {
+      assert.deepEqual(store.snapshot().activity, journal);
+      // Opening never rewrites the stored bytes.
+      assert.equal(readFileSync(storePath(dir), "utf8"), content);
+      // The no-op archive save persists the journal without allocating an event.
+      await store.setArchived("client", "client-1", false);
+    } finally {
+      await store.close();
+    }
+    const saved = JSON.parse(readFileSync(storePath(dir), "utf8"));
+    assert.equal(saved.schemaVersion, 7);
+    assert.deepEqual(saved.activity, journal);
+    assert.equal(saved.nextActivityId, 3);
+    // The legacy event keeps exactly its five keys: no detail key is invented.
+    assert.equal("detail" in saved.activity[0], false);
+    assert.deepEqual(saved.activity[1].detail, { fields: ["status"], to: "waiting" });
+
+    const reopened = await openStore(dir);
+    try {
+      assert.deepEqual(reopened.snapshot().activity, journal);
+      assert.equal("detail" in reopened.snapshot().activity![0], false);
+    } finally {
+      await reopened.close();
+    }
+  });
+
+  it("D2: reads stored edit details into the frozen snapshot and recent-activity selection", async () => {
+    const dir = tempDir();
+    const at = "2027-01-02T09:00:00.000Z";
+    const taskDetail = {
+      fields: ["status", "title", "priority"],
+      to: "in_progress",
+    };
+    const itemDetail = { fields: ["state"], to: "closed" };
+    const journal = [
+      event({
+        id: 1,
+        at,
+        action: "edit",
+        targetKind: "task",
+        targetId: "task-1",
+        detail: taskDetail,
+      }),
+      event({
+        id: 2,
+        at,
+        action: "edit",
+        targetKind: "item",
+        targetId: "item-1",
+        detail: itemDetail,
+      }),
+    ];
+    writeFileSync(
+      storePath(dir),
+      JSON.stringify(
+        documentWithEveryFamily({
+          schemaVersion: 7,
+          settings: { weekly_target_hours: 25, idle_prompt_minutes: 90, invoice_prefix: "" },
+          timeEntries: [],
+          runningTimer: null,
+          activity: journal,
+          nextActivityId: 3,
+        }),
+      ),
+      "utf8",
+    );
+    const store = await openStore(dir, { now: clock(fixedAt) });
+    try {
+      const snapshot = store.snapshot();
+      assert.deepEqual(snapshot.activity, journal);
+      // Equal timestamps order the selection by descending id.
+      const selection = selectRecentActivity(snapshot);
+      assert.deepEqual(
+        selection.map((entry) => entry.id),
+        [2, 1],
+      );
+      assert.deepEqual(selection[0].detail, itemDetail);
+      assert.deepEqual(selection[1].detail, taskDetail);
+      for (const result of [snapshot.activity!, selection]) {
+        for (const entry of result) {
+          assert.ok(Object.isFrozen(entry.detail));
+          assert.ok(Object.isFrozen(entry.detail!.fields));
+        }
+      }
+      // Each result detaches its nested detail from the other.
+      assert.notEqual(selection[0].detail, snapshot.activity![1].detail);
+      assert.notEqual(selection[0].detail!.fields, snapshot.activity![1].detail!.fields);
+    } finally {
+      await store.close();
     }
   });
 
@@ -550,6 +668,31 @@ describe("activity journal storage", () => {
     ]) {
       assert.equal(parseActivityEvent(event({ at })).at, at);
     }
+  });
+
+  it("D3: refuses a detailed edit whose destination belongs to another family", async () => {
+    const dir = tempDir();
+    await assertRefused(
+      dir,
+      documentWithEveryFamily({
+        schemaVersion: 7,
+        settings: { weekly_target_hours: 25, idle_prompt_minutes: 90, invoice_prefix: "" },
+        timeEntries: [],
+        runningTimer: null,
+        activity: [
+          event({
+            id: 1,
+            at: "2027-01-02T09:00:00.000Z",
+            action: "edit",
+            targetKind: "task",
+            targetId: "task-1",
+            detail: { fields: ["status"], to: "closed" },
+          }),
+        ],
+        nextActivityId: 2,
+      }),
+      /Stored activity journal is invalid/,
+    );
   });
 
   it("accepts a stored journal whose events are not in id order", async () => {
@@ -902,6 +1045,27 @@ describe("activity journal storage", () => {
       documentWithEveryFamily({
         activity: [event({ id: 6000 }), ...retained],
         nextActivityId: 5001,
+      }),
+      /Stored activity journal is invalid/,
+    );
+  });
+
+  it("refuses a malformed detailed edit in the discarded prefix of an oversized journal", async () => {
+    const dir = tempDir();
+    // The malformed detail sits only in the entry the retained window drops, so
+    // checking the exposed window alone would wrongly accept it.
+    const malformed = event({
+      id: 6000,
+      action: "edit",
+      targetKind: "task",
+      targetId: "task-1",
+      detail: { fields: ["status", "title"] },
+    });
+    await assertRefused(
+      dir,
+      documentWithEveryFamily({
+        activity: [malformed, ...journalOf(ACTIVITY_RETENTION_LIMIT)],
+        nextActivityId: 6001,
       }),
       /Stored activity journal is invalid/,
     );
